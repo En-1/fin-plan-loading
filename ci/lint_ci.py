@@ -10,7 +10,14 @@
    `jobs:X:script config should be a string or a nested array`.
    Лечится обрамлением строки в одинарные кавычки.
 
-Запуск: python ci/lint_ci.py [путь-к-.gitlab-ci.yml]
+Запуск:
+    python ci/lint_ci.py [путь]     # по умолчанию .gitlab-ci.yml
+    python ci/lint_ci.py -          # читать со стандартного ввода
+
+Вариант со stdin нужен в CI: раннер ходит в ХОСТОВЫЙ docker-сокет, поэтому
+`docker run -v "$PWD/файл:..."` резолвит путь на хосте, а не в рабочем каталоге
+job-а — файла там нет, и docker молча подставляет пустой каталог. Передача
+через stdin от способа запуска не зависит.
 """
 from __future__ import annotations
 
@@ -35,8 +42,7 @@ NOT_A_JOB = frozenset(
 SCRIPT_KEYS = ("script:", "before_script:", "after_script:")
 
 
-def lint(path: Path) -> list[str]:
-    raw = path.read_text(encoding="utf-8")
+def lint(raw: str) -> list[str]:
     problems: list[str] = []
 
     try:
@@ -95,12 +101,36 @@ def lint(path: Path) -> list[str]:
 
 
 def main() -> int:
-    path = Path(sys.argv[1] if len(sys.argv) > 1 else ".gitlab-ci.yml")
-    if not path.is_file():
-        print(f"файл не найден: {path}")
+    arg = sys.argv[1] if len(sys.argv) > 1 else ".gitlab-ci.yml"
+
+    # Читаем БАЙТЫ и декодируем UTF-8 сами. sys.stdin.read() опирается на локаль
+    # процесса, а в python:3.12-slim LANG не задан — при неудачном стечении
+    # обстоятельств кириллические комментарии в CI-файле уронили бы разбор.
+    # utf-8-sig заодно снимает BOM, который добавляют некоторые оболочки.
+    if arg == "-":
+        data = sys.stdin.buffer.read()
+        source = "stdin"
+    else:
+        path = Path(arg)
+        if not path.is_file():
+            print(f"файл не найден: {path}")
+            return 1
+        data = path.read_bytes()
+        source = str(path)
+
+    try:
+        raw = data.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        print(f"{source}: содержимое не в UTF-8 — {e}")
         return 1
 
-    problems = lint(path)
+    if not raw.strip():
+        print(f"{source}: пусто, проверять нечего")
+        return 1
+
+    print(f"источник: {source}")
+
+    problems = lint(raw)
     if problems:
         print("\nПРОБЛЕМЫ:")
         for p in problems:

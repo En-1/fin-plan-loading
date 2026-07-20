@@ -59,7 +59,10 @@ check:
     - docker run --rm "$IMAGE_NAME:test" pytest -q
     # Ловушки GitLab-YAML: незаявленная стадия, отсутствие script, строка
     # `- echo "TODO: ..."` в script (GitLab разберёт её как маппинг).
-    - docker run --rm -v "$PWD/.gitlab-ci.yml:/app/.gitlab-ci.yml:ro" "$IMAGE_NAME:test" python ci/lint_ci.py
+    # Файл передаём через stdin, а НЕ через -v: раннер ходит в хостовый
+    # docker-сокет, поэтому bind-mount резолвится на хосте, где рабочего
+    # каталога job-а нет — docker подставил бы пустой каталог вместо файла.
+    - docker run --rm -i "$IMAGE_NAME:test" python ci/lint_ci.py - < .gitlab-ci.yml
   after_script:
     - !reference [.cleanup_script, cleanup_after_job]
   rules:

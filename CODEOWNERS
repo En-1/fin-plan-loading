@@ -1,0 +1,16 @@
+# Владельцы кода fin-plan. Правило GitLab: последний совпавший паттерн выигрывает.
+
+* @vbelyakov
+
+# Инфраструктура и выкладка — изменения затрагивают прод.
+/Dockerfile          @vbelyakov
+/docker-compose.yml  @vbelyakov
+/.gitlab-ci.yml      @vbelyakov
+/scripts/            @vbelyakov
+
+# Схема БД: миграции необратимы на проде, ревью обязательно.
+/migrations/         @vbelyakov
+
+# Документация и правила для ИИ-агентов.
+/docs/               @vbelyakov
+/ai/                 @vbelyakov

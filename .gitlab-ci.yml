@@ -1,0 +1,235 @@
+# fin-plan CI/CD — внутренний контур: co-located runner с тегом int_service.
+#
+# Архитектура: Container Registry НЕ используется. Runner стоит на той же
+# машине, где работает сервис, и имеет mount /var/run/docker.sock. Образ
+# собирается job-ом `build` на хостовом докере и сразу виден job-у `deploy_prod` —
+# никаких push/pull в registry и никакого DinD (он на этом раннере не работает:
+# сокет уже занят хостовым докером).
+#
+# Конвейер:
+#   check        — ruff + pytest в test-стадии образа
+#   build        — runtime-образ fin-plan:$SHA (+ :latest), smoke реального контейнера
+#   deploy_prod  — только main, MANUAL → migrate + compose up + проверка здоровья
+#   cleanup      — MANUAL, чистка docker на runner-хосте
+#
+# Тестового контура нет: develop ограничивается check + build.
+
+stages:
+  - check
+  - build
+  - deploy_prod
+  - cleanup
+
+variables:
+  DOCKER_BUILDKIT: "1"
+  IMAGE_NAME: "$CI_PROJECT_NAME"
+  IMAGE_TAG: "$CI_COMMIT_SHORT_SHA"
+  KEEP_LAST_IMAGES: "3"
+
+default:
+  tags:
+    - int_service
+
+# -----------------------------------------------------------------------------
+# Reusable: чистка docker после job-а.
+# -----------------------------------------------------------------------------
+.cleanup_script:
+  cleanup_after_job:
+    - docker image prune -f || true
+    - |
+      docker images "$IMAGE_NAME" --format '{{.ID}}|{{.CreatedAt}}|{{.Tag}}' 2>/dev/null \
+        | grep -v '|latest$' \
+        | grep -v "|$IMAGE_TAG\$" \
+        | sort -t'|' -k2 -r \
+        | awk -F'|' -v keep="${KEEP_LAST_IMAGES:-3}" 'NR>keep{print $1}' \
+        | sort -u \
+        | xargs -r docker rmi -f || true
+    - docker builder prune -af --filter "until=24h" || true
+
+# -----------------------------------------------------------------------------
+# CHECK — линтер и тесты в том же образе, что поедет в прод.
+# -----------------------------------------------------------------------------
+check:
+  stage: check
+  script:
+    - docker build --target test -t "$IMAGE_NAME:test" .
+    - docker run --rm "$IMAGE_NAME:test" ruff check src tests
+    - docker run --rm "$IMAGE_NAME:test" pytest -q
+  after_script:
+    - !reference [.cleanup_script, cleanup_after_job]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "develop"
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# -----------------------------------------------------------------------------
+# BUILD — runtime-образ остаётся на хосте; push в registry НЕ делаем.
+# Зелёная сборка ≠ рабочий сервис, поэтому поднимаем контейнер и ждём healthy.
+# -----------------------------------------------------------------------------
+build:
+  stage: build
+  script:
+    - |
+      docker build --target runtime \
+        --build-arg GIT_SHA="$CI_COMMIT_SHORT_SHA" \
+        --build-arg BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        -t "$IMAGE_NAME:$IMAGE_TAG" \
+        -t "$IMAGE_NAME:latest" \
+        .
+    - docker image inspect "$IMAGE_NAME:$IMAGE_TAG" >/dev/null
+    # Smoke: контейнер должен реально стартовать и дойти до healthy.
+    # DATABASE_URL заведомо нерабочий — /healthz (liveness) от БД не зависит,
+    # проверяем именно то, что процесс поднялся и отвечает.
+    - docker rm -f "$IMAGE_NAME-smoke" >/dev/null 2>&1 || true
+    - |
+      docker run -d --name "$IMAGE_NAME-smoke" \
+        -e DATABASE_URL="mssql+pyodbc://smoke:smoke@127.0.0.1:1433/smoke?driver=ODBC+Driver+18+for+SQL+Server" \
+        -e RETAIL_USERS_JWKS_URL="https://example.invalid/jwks.json" \
+        "$IMAGE_NAME:$IMAGE_TAG"
+    - |
+      ok=0
+      for i in $(seq 1 30); do
+        state=$(docker inspect -f '{{.State.Health.Status}}' "$IMAGE_NAME-smoke" 2>/dev/null || echo starting)
+        if [ "$state" = "healthy" ]; then echo "healthy after ${i}s"; ok=1; break; fi
+        if [ "$state" = "unhealthy" ]; then break; fi
+        sleep 1
+      done
+      if [ "$ok" -ne 1 ]; then
+        echo "ERROR: контейнер не стал healthy; логи:"
+        docker logs "$IMAGE_NAME-smoke" --tail 100 || true
+        docker rm -f "$IMAGE_NAME-smoke" || true
+        exit 1
+      fi
+    - docker rm -f "$IMAGE_NAME-smoke" || true
+  after_script:
+    - docker rm -f "$IMAGE_NAME-smoke" >/dev/null 2>&1 || true
+    - !reference [.cleanup_script, cleanup_after_job]
+  rules:
+    - if: $CI_COMMIT_BRANCH == "develop"
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# -----------------------------------------------------------------------------
+# Reusable: рендер .env из CI/CD Variables.
+# ВАЖНО: GitLab НЕ раскрывает bash-дефолты ${VAR:-...} в блоке variables:,
+# поэтому значения по умолчанию собираем здесь, в shell.
+# -----------------------------------------------------------------------------
+.render_env:
+  render_env: &render_env
+    - |
+      umask 077
+      cat > .env <<EOF
+      APP_HOST=0.0.0.0
+      APP_PORT=8080
+      APP_ENV=${DEPLOY_ENV}
+      LOG_LEVEL=INFO
+
+      DATABASE_URL=${DATABASE_URL}
+
+      # JWT: сервис только проверяет подпись retail_users, токены не выпускает.
+      RETAIL_USERS_BASE_URL=${RETAIL_USERS_BASE_URL}
+      RETAIL_USERS_JWKS_URL=${RETAIL_USERS_JWKS_URL}
+      RETAIL_USERS_SERVICE_CODE=fin-plan
+
+      TAG=${IMAGE_TAG}
+      EOF
+
+# -----------------------------------------------------------------------------
+# Reusable: проверка переменных → .env → migrate → up → проверка здоровья.
+# -----------------------------------------------------------------------------
+.deploy_script: &deploy_script
+  # Падать здесь с внятным сообщением лучше, чем стектрейсом pyodbc в lifespan.
+  # Compose молча подставляет пустую строку и делает «зелёный» сломанный деплой.
+  - |
+    env_upper=$(echo "$DEPLOY_ENV" | tr '[:lower:]' '[:upper:]')
+    missing=""
+    for v in "DATABASE_URL_${env_upper}" PUBLIC_BASE_DOMAIN; do
+      eval "val=\$$v"
+      [ -z "$val" ] && missing="$missing $v"
+    done
+    if [ -n "$missing" ]; then
+      echo "ERROR: не заданы обязательные CI/CD переменные:$missing"
+      echo "Settings -> CI/CD -> Variables (Protected + Masked)."
+      exit 1
+    fi
+  - export TRAEFIK_CERT_RESOLVER="${TRAEFIK_CERT_RESOLVER:-letsencrypt}"
+  - *render_env
+  # Образ мог быть удалён с общего раннера (GC) между build и РУЧНЫМ deploy.
+  # Registry нет, поэтому пересобираем из того же коммита — сборка детерминирована.
+  - |
+    if ! docker image inspect "$IMAGE_NAME:$IMAGE_TAG" >/dev/null 2>&1; then
+      echo "Образ $IMAGE_NAME:$IMAGE_TAG не найден на хосте — пересобираю из $CI_COMMIT_SHORT_SHA"
+      docker build --target runtime \
+        --build-arg GIT_SHA="$CI_COMMIT_SHORT_SHA" \
+        --build-arg BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        -t "$IMAGE_NAME:$IMAGE_TAG" \
+        -t "$IMAGE_NAME:latest" \
+        .
+    fi
+  # Сеть web (Traefik) объявлена в docker-compose.yml как external.
+  - docker network inspect web >/dev/null 2>&1 || docker network create web
+  - TAG=$IMAGE_TAG docker compose --profile migrate run --rm migrate
+  - TAG=$IMAGE_TAG docker compose up -d --force-recreate --remove-orphans app
+  # Ждём именно health контейнера, а не «compose ps».
+  - |
+    ok=0
+    cid=$(TAG=$IMAGE_TAG docker compose ps -q app)
+    for i in $(seq 1 30); do
+      state=$(docker inspect -f '{{.State.Health.Status}}' "$cid" 2>/dev/null || echo starting)
+      if [ "$state" = "healthy" ]; then echo "healthy after $((i*2))s"; ok=1; break; fi
+      sleep 2
+    done
+    if [ "$ok" -ne 1 ]; then
+      echo "ERROR: сервис не стал healthy; логи:"
+      TAG=$IMAGE_TAG docker compose logs app --tail 100 || true
+      exit 1
+    fi
+  # Traefik должен реально знать про роутер — иначе снаружи будет 404.
+  - |
+    if ! wget -qO- "http://127.0.0.1:8080/api/http/routers/${CI_PROJECT_NAME}@docker" >/dev/null 2>&1; then
+      echo "WARNING: роутер ${CI_PROJECT_NAME}@docker не найден в Traefik API."
+      echo "Проверьте метки в docker-compose.yml и сеть web."
+    else
+      echo "Traefik router ${CI_PROJECT_NAME}@docker зарегистрирован."
+    fi
+
+deploy_prod:
+  stage: deploy_prod
+  variables:
+    DEPLOY_ENV: prod
+    DATABASE_URL: "$DATABASE_URL_PROD"
+    # Хост через ДЕФИС: '_' в hostname невалиден по RFC и ломает проверку
+    # wildcard-сертификата в Python/OpenSSL (httpx падает на hostname mismatch).
+    RETAIL_USERS_BASE_URL: "https://retail-users.${PUBLIC_BASE_DOMAIN}"
+    RETAIL_USERS_JWKS_URL: "https://retail-users.${PUBLIC_BASE_DOMAIN}/.well-known/jwks.json"
+  script:
+    - *deploy_script
+  after_script:
+    - !reference [.cleanup_script, cleanup_after_job]
+  environment:
+    name: prod
+    url: https://$CI_PROJECT_NAME.$PUBLIC_BASE_DOMAIN
+  when: manual
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# -----------------------------------------------------------------------------
+# CLEANUP — глубокая чистка runner-хоста (MANUAL).
+# -----------------------------------------------------------------------------
+cleanup_runner:
+  stage: cleanup
+  script:
+    - echo "=== before ==="
+    - df -h / | tail -1 || true
+    - docker system df
+    - echo "=== prune ==="
+    - docker container prune -f
+    - docker image prune -af --filter "until=72h"
+    - docker builder prune -af --filter "until=72h"
+    - docker network prune -f
+    - echo "=== after ==="
+    - df -h / | tail -1 || true
+    - docker system df
+  when: manual
+  rules:
+    - if: $CI_COMMIT_BRANCH == "develop"
+    - if: $CI_COMMIT_BRANCH == "main"

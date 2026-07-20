@@ -1,0 +1,105 @@
+# CLAUDE.md — инструкции агента для fin-plan
+
+Главный файл правил для Claude Code в этом репозитории. Читается первым.
+Стандарт разработки: <http://gitlab.karatov.co/ai_dev/standarts.git>.
+
+## О сервисе
+
+`fin-plan` — управление финансовым планом. Текущее состояние — заготовка:
+авторизация через `retail_users`, выход из сессии и раздел «Справочники».
+Подробности — [docs/project-profile.md](docs/project-profile.md).
+
+## Принципы, которые нельзя нарушать
+
+- **П1. Пользователи и пароли — в `retail_users`.** Сервис только проверяет JWT.
+  Не создавать локальную таблицу пользователей, не добавлять хеширование паролей.
+  См. [ADR-0001](docs/adr/0001-identity-retail-users.md).
+- **П2. Одна БД на сервис.** `app_fin_plan_db` на MS SQL. Схему меняет только
+  alembic; приложение при старте миграции не накатывает.
+- **П3. Секретов в репозитории нет.** Ни реальных, ни «примерных, но рабочих».
+- **П4. Весь код — под `src/`**, тесты — в `tests/`. В корне только конфиги.
+- **П5. Новый эндпоинт защищён по умолчанию.** Гард навешен на роутер
+  (`dependencies=[Depends(current_user)]`). Открывать эндпоинт наружу — только
+  осознанно и с обоснованием в MR.
+- **П6. Без спецификации не пишем код.** Сначала `specs/`, потом реализация.
+
+## Порядок работы (SDD)
+
+`/speckit-specify` → `/speckit-clarify` → `/speckit-plan` → `/speckit-tasks`
+→ `/speckit-implement` → `/speckit-git-commit`.
+
+В Phase 0 плана (`research.md`) обязательно проверить каталог сервисов — не
+реализуется ли нужная возможность где-то ещё.
+
+Скиллы установлены в `.claude/skills/` (14 обязательных из стандарта).
+SDD-артефакты — в `specs/NNN-<краткое-имя>/`.
+
+## Команды проверки
+
+Всё гоняем в контейнере, на хост ничего не ставим:
+
+```bash
+docker compose -f docker-compose.dev.yml exec app pytest -q
+docker compose -f docker-compose.dev.yml exec app ruff check src tests
+docker compose -f docker-compose.dev.yml --profile migrate run --rm migrate
+```
+
+Перед коммитом обязаны проходить и линтер, и тесты.
+
+## Коммиты и ветки
+
+- Ветки: `feature/<имя>` и `fix/<имя>` от `develop`; `hotfix/<имя>` от `main`.
+- Сообщения: `feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`
+  (допустим scope: `fix(ci): ...`).
+- Перед коммитом показать `git status --short`, объяснить `git diff`,
+  добавить в stage **только** файлы текущей задачи.
+- **Прямой push в `main` и `develop` запрещён** — только через MR.
+- После успешного push вывести строку:
+  `Создайте запрос на слияние и дождитесь проверки архитектора.`
+
+## Как устроен код
+
+| Что | Где |
+|---|---|
+| Проверка JWT, `CurrentUser`, `RequiredUser` | `src/app/auth.py` |
+| Прокси-логин, `/auth/me`, `/auth/logout` | `src/app/routers/auth_proxy.py` |
+| Настройки (pydantic-settings) | `src/app/config.py` |
+| Реестр справочников (мета для API и UI) | `src/app/dictionaries_meta.py` |
+| CRUD справочников | `src/app/routers/dictionaries.py` |
+| Модели и сессия | `src/db/` |
+| Оболочка UI, навигация, выход | `web/src/App.tsx` |
+| API-клиент и хранение токена | `web/src/api.ts` |
+
+**Добавить справочник:** модель в `src/db/models.py` → миграция → запись в
+`DICTIONARIES` в `src/app/dictionaries_meta.py`. Фронтенд править не нужно —
+формы и таблицы строятся по `GET /dictionaries/meta`.
+
+## Грабли, на которые уже наступали
+
+- **FastAPI + 204.** У обработчика с `status_code=204` нужно явно указать
+  `response_model=None`: иначе FastAPI выведет модель из аннотации `-> None`
+  (это `NoneType`, он «истинный») и откажется регистрировать маршрут.
+- **Пароль БД в URL.** Спецсимволы требуют percent-encoding, а `%` ломает
+  `configparser` внутри alembic. Пароли генерируем URL-safe (буквы и цифры).
+- **GitLab не раскрывает `${VAR:-default}`** в блоке `variables:` — незаданная
+  переменная станет литералом. Значения по умолчанию задаём в shell-скрипте job-а.
+- **Хосты только через дефис** (`retail-users`, `fin-plan`): `_` невалиден в
+  hostname по RFC, и Python/OpenSSL не сматчит wildcard-сертификат.
+- **`libgssapi-krb5-2` ставим явно** в Dockerfile: это runtime-зависимость
+  ODBC-драйвера, и `apt-get purge --auto-remove` уносит её вместе с `curl`.
+
+## Чего не делать
+
+- Не ставить пакеты глобально на хост (`pip install` без venv, `npm i -g`, `apt`).
+- Не менять настройки MCP и CI/CD переменные без явного указания.
+- Не выкладывать в прод самостоятельно — `deploy_prod` запускает человек.
+- Не расширять границы задачи молча: заметил смежную проблему — вынеси в TODO
+  или отдельную задачу.
+
+## Ограничения и эскалация
+
+Полные правила — в [`ai/`](ai/): `constraints.md`, `allowed-tools.md`,
+`self-checks.md`, `output-format.md`, `anti-patterns.md`, `escalation-rules.md`.
+
+Вспомогательные MCP (настраивает архитектор, в проект не коммитятся):
+GitLab MCP `http://10.0.3.71:8990/mcp`, Service Catalog MCP `http://10.0.3.71:8991/mcp`.

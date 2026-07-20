@@ -1,0 +1,9 @@
+-r requirements.txt
+
+# fin-plan — dev/CI dependencies
+pytest==8.3.3
+pytest-asyncio==0.24.0
+pytest-cov==5.0.0
+aiosqlite==0.20.0   # in-memory БД для тестов (без внешнего MSSQL)
+ruff==0.7.1
+mypy==1.13.0

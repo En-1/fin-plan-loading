@@ -1,0 +1,40 @@
+# Локальная разработка. Всё запускается в Docker — ставить Python/Node на хост не нужно.
+#
+# БД приложения — выделенный dev MSSQL (10.0.3.74), локального контейнера БД нет:
+# схема специфична для MS SQL, подменять её на Postgres/SQLite в dev нельзя.
+#
+# Запуск:
+#   cp .env.example .env      # и заполнить DATABASE_URL
+#   docker compose -f docker-compose.dev.yml --profile migrate run --rm migrate
+#   docker compose -f docker-compose.dev.yml up -d app
+#   открыть http://localhost:8080
+#
+# Проверки:
+#   docker compose -f docker-compose.dev.yml exec app pytest -q
+#   docker compose -f docker-compose.dev.yml exec app ruff check src tests
+
+services:
+  app:
+    build:
+      context: .
+      target: test   # dev-образ включает pytest/ruff — проверки гоняем в контейнере
+    env_file: .env
+    environment:
+      LOG_LEVEL: DEBUG
+      APP_ENV: dev
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--reload"]
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    volumes:
+      # Правки в src/ подхватываются uvicorn --reload без пересборки образа.
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+      - ./migrations:/app/migrations:ro
+
+  migrate:
+    build:
+      context: .
+      target: runtime
+    env_file: .env
+    profiles: ["migrate"]
+    command: ["alembic", "upgrade", "head"]

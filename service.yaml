@@ -1,0 +1,19 @@
+name: fin-plan
+type: backend-service
+owner: "@vbelyakov"
+domain: finance
+criticality: tier-3
+description: |
+  Управление финансовым планом: справочники финансового учёта, плановые
+  показатели и сопоставление плана с фактом.
+
+runtime:
+  language: python
+
+dependencies:
+  services:
+    - retail-users
+
+observability:
+  endpoints:
+    production: https://fin-plan.${PUBLIC_BASE_DOMAIN}

@@ -1,0 +1,93 @@
+id: fin-plan
+name: "Финансовый план"
+
+description: >
+  Сервис управления финансовым планом: ведение справочников финансового учёта
+  (центры финансовой ответственности, статьи бюджета, валюты) и — в развитии —
+  формирование плановых показателей и сопоставление плана с фактом.
+
+business_value: >
+  Единое место ведения плановой финансовой информации вместо разрозненных
+  таблиц. Справочники ЦФО и статей бюджета становятся общими и версионируемыми,
+  что убирает расхождения в аналитике между подразделениями и сокращает время
+  на сборку планового контура.
+
+audience:
+  - "финансовый блок: планово-экономический отдел"
+  - "руководители центров финансовой ответственности"
+  - "аналитики и BI (доступ на чтение к БД)"
+
+use_cases:
+  - "войти в систему по учётной записи платформы и выйти из сессии"
+  - "просмотреть и найти запись в справочнике ЦФО, статей бюджета или валют"
+  - "добавить, изменить или удалить запись справочника"
+  - "получить перечень справочников и описание их полей через API"
+
+functional_scope:
+  - "авторизация по JWT платформы retail_users"
+  - "справочник центров финансовой ответственности"
+  - "справочник статей бюджета (доходы/расходы)"
+  - "справочник валют"
+  - "REST API /api/v1/fin-plan/* и веб-интерфейс"
+
+out_of_scope:
+  - "хранение учётных записей и паролей — зона ответственности retail_users"
+  - "бухгалтерский и налоговый учёт, отчётность для регуляторов"
+  - "источник фактических данных — смежные учётные системы"
+  - "расчёт себестоимости — зона ответственности cost-bot"
+
+status: planned
+
+owner: "@vbelyakov"
+repository: "http://gitlab.karatov.co/ai_dev/fin-plan"
+spec: ""
+api_contract: ""
+
+environments:
+  local: "http://localhost:8080"
+  prod: "https://fin-plan.${PUBLIC_BASE_DOMAIN}"
+
+capabilities:
+  - "finance.dictionary.list"
+  - "finance.dictionary.get"
+  - "finance.dictionary.create"
+  - "finance.dictionary.update"
+  - "finance.dictionary.delete"
+  - "finance.dictionary.meta"
+
+consumers: []
+
+dependencies:
+  - service_id: "retail-users"
+    capability: "identity.token.issue"
+  - service_id: "retail-users"
+    capability: "identity.jwks.get"
+
+keywords:
+  - "финансовый план"
+  - "финплан"
+  - "бюджет"
+  - "статьи бюджета"
+  - "ЦФО"
+  - "центр финансовой ответственности"
+  - "планирование"
+  - "план-факт"
+  - "financial plan"
+  - "budget"
+  - "cost center"
+  - "planning"
+
+tags:
+  domain: "finance"
+  type: "backend"
+  stack: "python"
+  lifecycle: "in-development"
+  owner: "@vbelyakov"
+
+contacts:
+  chat: ""
+  email: "vbelyakov@jeroomjewelry.kz"
+
+meta:
+  registered_at: "2026-07-20"
+  last_reviewed_at: "2026-07-20"

@@ -1,0 +1,194 @@
+// API-клиент fin-plan. Базовый префикс — /api/v1/fin-plan
+// (Vite проксирует /api → :8080 в режиме разработки).
+
+const TOKEN_KEY = "fin_plan_jwt";
+const API = "/api/v1/fin-plan";
+
+export function getToken(): string {
+  return localStorage.getItem(TOKEN_KEY) ?? "";
+}
+export function saveToken(t: string): void {
+  localStorage.setItem(TOKEN_KEY, t);
+}
+export function clearToken(): void {
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+function authHeaders(json: boolean): Record<string, string> {
+  const h: Record<string, string> = {};
+  const t = getToken();
+  if (t) h["Authorization"] = `Bearer ${t}`;
+  if (json) h["Content-Type"] = "application/json";
+  return h;
+}
+
+/** Разбор ответа: 401 → чистим токен и уводим на логин. */
+async function handleResponse<T>(r: Response): Promise<T> {
+  if (r.status === 401) {
+    clearToken();
+    window.location.href = "/login";
+    throw new Error("Требуется вход");
+  }
+  if (!r.ok) throw new Error(await errorText(r));
+  if (r.status === 204) return undefined as T; // DELETE — тела нет
+  return (await r.json()) as T;
+}
+
+/** Вытащить человекочитаемое сообщение из ответа FastAPI ({"detail": "..."}). */
+async function errorText(r: Response): Promise<string> {
+  try {
+    const data = await r.json();
+    const detail = (data as { detail?: unknown }).detail;
+    if (typeof detail === "string") return detail;
+    if (detail) return JSON.stringify(detail);
+  } catch {
+    /* тело не JSON — покажем статус */
+  }
+  return `Ошибка ${r.status}`;
+}
+
+export async function apiGet<T>(path: string): Promise<T> {
+  return handleResponse<T>(await fetch(path, { headers: authHeaders(false) }));
+}
+
+export async function apiPost<T>(path: string, body: unknown): Promise<T> {
+  return handleResponse<T>(
+    await fetch(path, {
+      method: "POST",
+      headers: authHeaders(true),
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+export async function apiPut<T>(path: string, body: unknown): Promise<T> {
+  return handleResponse<T>(
+    await fetch(path, {
+      method: "PUT",
+      headers: authHeaders(true),
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+export async function apiDelete(path: string): Promise<void> {
+  await handleResponse<void>(
+    await fetch(path, { method: "DELETE", headers: authHeaders(false) }),
+  );
+}
+
+// ─── Авторизация ──────────────────────────────────────────────────────────────
+
+/** Логин через прокси сервиса → identity-сервис retail_users. */
+export async function login(email: string, password: string): Promise<void> {
+  const r = await fetch(`${API}/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!r.ok) throw new Error(await errorText(r));
+  const data = (await r.json()) as { access_token: string };
+  if (!data.access_token) throw new Error("Сервис авторизации не вернул токен");
+  saveToken(data.access_token);
+}
+
+/** Выход: уведомляем сервис (для аудита) и обязательно чистим токен локально. */
+export async function logout(): Promise<void> {
+  try {
+    await fetch(`${API}/auth/logout`, {
+      method: "POST",
+      headers: authHeaders(false),
+    });
+  } catch {
+    // Сеть недоступна — выход всё равно должен состояться локально.
+  }
+  clearToken();
+  window.location.href = "/login";
+}
+
+/** Email текущего пользователя из payload JWT — только для отображения. */
+export function getEmailFromToken(): string {
+  try {
+    const parts = getToken().split(".");
+    if (parts.length !== 3) return "";
+    const json = decodeURIComponent(
+      atob(parts[1].replace(/-/g, "+").replace(/_/g, "/"))
+        .split("")
+        .map((c) => "%" + c.charCodeAt(0).toString(16).padStart(2, "0"))
+        .join(""),
+    );
+    return (JSON.parse(json) as { email?: string }).email ?? "";
+  } catch {
+    return "";
+  }
+}
+
+// ─── Справочники ──────────────────────────────────────────────────────────────
+
+export interface DictFieldOption {
+  value: string;
+  label: string;
+}
+
+export interface DictField {
+  key: string;
+  label_ru: string;
+  type: "text" | "number" | "boolean" | "select";
+  required: boolean;
+  help: string;
+  options: DictFieldOption[];
+}
+
+export interface DictMeta {
+  name: string;
+  title_ru: string;
+  help: string;
+  fields: DictField[];
+}
+
+export type DictRow = Record<string, unknown> & { id: number };
+
+export interface DictPage {
+  name: string;
+  title_ru: string;
+  total: number;
+  limit: number;
+  offset: number;
+  items: DictRow[];
+}
+
+export async function getDictMeta(): Promise<DictMeta[]> {
+  const r = await apiGet<{ dictionaries: DictMeta[] }>(`${API}/dictionaries/meta`);
+  return r.dictionaries;
+}
+
+export async function listDict(
+  name: string,
+  opts: { q?: string; limit?: number; offset?: number } = {},
+): Promise<DictPage> {
+  const p = new URLSearchParams();
+  if (opts.q) p.set("q", opts.q);
+  if (opts.limit != null) p.set("limit", String(opts.limit));
+  if (opts.offset != null) p.set("offset", String(opts.offset));
+  const qs = p.toString();
+  return apiGet<DictPage>(`${API}/dictionaries/${name}${qs ? `?${qs}` : ""}`);
+}
+
+export async function createDictItem(
+  name: string,
+  payload: Record<string, unknown>,
+): Promise<DictRow> {
+  return apiPost<DictRow>(`${API}/dictionaries/${name}`, payload);
+}
+
+export async function updateDictItem(
+  name: string,
+  id: number,
+  payload: Record<string, unknown>,
+): Promise<DictRow> {
+  return apiPut<DictRow>(`${API}/dictionaries/${name}/${id}`, payload);
+}
+
+export async function deleteDictItem(name: string, id: number): Promise<void> {
+  await apiDelete(`${API}/dictionaries/${name}/${id}`);
+}

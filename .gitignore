@@ -1,0 +1,34 @@
+# --- секреты и локальное окружение ---
+.env
+.env.*
+!.env.example
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage/
+htmlcov/
+
+# --- Node / frontend ---
+node_modules/
+dist/
+build/
+web/dist/
+
+# --- ОС и редакторы ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# --- Claude Code ---
+# Скиллы стандарта КОММИТИМ (.claude/skills/), остальное локальное — нет.
+.claude/*
+!.claude/skills/

@@ -1,0 +1,18 @@
+# В репозитории всё хранится с LF. Разработчики на Windows работают с CRLF
+# (core.autocrlf=true), но файлы, которые исполняются внутри Linux-контейнера,
+# должны получать LF при любой настройке клиента: CRLF в shell-скрипте или
+# Dockerfile ломает сборку с невнятной ошибкой вида «\r: command not found».
+* text=auto eol=lf
+
+Dockerfile      text eol=lf
+*.sh            text eol=lf
+*.yml           text eol=lf
+*.yaml          text eol=lf
+*.py            text eol=lf
+*.sql           text eol=lf
+
+# Бинарные — не трогать.
+*.png binary
+*.jpg binary
+*.ico binary
+*.xlsx binary

@@ -19,3 +19,4 @@ specs
 templates
 ai
 .claude
+# ci/ НЕ игнорируем: ci/lint_ci.py копируется в test-стадию образа.

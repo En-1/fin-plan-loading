@@ -53,8 +53,13 @@ check:
   stage: check
   script:
     - docker build --target test -t "$IMAGE_NAME:test" .
+    # Всё гоняем ВНУТРИ образа: на shell-раннере ключ image: игнорируется, а
+    # ставить пакеты на хост стандарт запрещает.
     - docker run --rm "$IMAGE_NAME:test" ruff check src tests
     - docker run --rm "$IMAGE_NAME:test" pytest -q
+    # Ловушки GitLab-YAML: незаявленная стадия, отсутствие script, строка
+    # `- echo "TODO: ..."` в script (GitLab разберёт её как маппинг).
+    - docker run --rm -v "$PWD/.gitlab-ci.yml:/app/.gitlab-ci.yml:ro" "$IMAGE_NAME:test" python ci/lint_ci.py
   after_script:
     - !reference [.cleanup_script, cleanup_after_job]
   rules:
@@ -110,20 +115,28 @@ build:
 
 # -----------------------------------------------------------------------------
 # Reusable: рендер .env из CI/CD Variables.
+#
 # ВАЖНО: GitLab НЕ раскрывает bash-дефолты ${VAR:-...} в блоке variables:,
 # поэтому значения по умолчанию собираем здесь, в shell.
+#
+# DATABASE_URL собирается из частей, а не хранится целиком одной переменной.
+# Причина: GitLab маскирует только значения из алфавита base64 плюс @ : . ~ —
+# символы '?' и '&' из query-строки делают маскирование невозможным, и полный
+# DSN пришлось бы хранить немаскированным (пароль утёк бы в лог при любом
+# `set -x`). Пароль отдельной переменной маскируется штатно.
 # -----------------------------------------------------------------------------
 .render_env:
   render_env: &render_env
     - |
       umask 077
+      db_url="mssql+pyodbc://${DB_USER}:${DB_PASSWORD}@${DB_HOST}/${DB_NAME}?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes"
       cat > .env <<EOF
       APP_HOST=0.0.0.0
       APP_PORT=8080
       APP_ENV=${DEPLOY_ENV}
       LOG_LEVEL=INFO
 
-      DATABASE_URL=${DATABASE_URL}
+      DATABASE_URL=${db_url}
 
       # JWT: сервис только проверяет подпись retail_users, токены не выпускает.
       RETAIL_USERS_BASE_URL=${RETAIL_USERS_BASE_URL}
@@ -142,13 +155,14 @@ build:
   - |
     env_upper=$(echo "$DEPLOY_ENV" | tr '[:lower:]' '[:upper:]')
     missing=""
-    for v in "DATABASE_URL_${env_upper}" PUBLIC_BASE_DOMAIN; do
+    for v in "DB_HOST_${env_upper}" "DB_NAME_${env_upper}" "DB_USER_${env_upper}" \
+             "DB_PASSWORD_${env_upper}" PUBLIC_BASE_DOMAIN; do
       eval "val=\$$v"
       [ -z "$val" ] && missing="$missing $v"
     done
     if [ -n "$missing" ]; then
       echo "ERROR: не заданы обязательные CI/CD переменные:$missing"
-      echo "Settings -> CI/CD -> Variables (Protected + Masked)."
+      echo "Settings -> CI/CD -> Variables (Protected; пароль — ещё и Masked)."
       exit 1
     fi
   - export TRAEFIK_CERT_RESOLVER="${TRAEFIK_CERT_RESOLVER:-letsencrypt}"
@@ -196,7 +210,12 @@ deploy_prod:
   stage: deploy_prod
   variables:
     DEPLOY_ENV: prod
-    DATABASE_URL: "$DATABASE_URL_PROD"
+    # Части строки подключения. Целиком DSN одной переменной не храним — см.
+    # пояснение в .render_env (маскирование GitLab несовместимо с query-строкой).
+    DB_HOST: "$DB_HOST_PROD"
+    DB_NAME: "$DB_NAME_PROD"
+    DB_USER: "$DB_USER_PROD"
+    DB_PASSWORD: "$DB_PASSWORD_PROD"
     # Хост через ДЕФИС: '_' в hostname невалиден по RFC и ломает проверку
     # wildcard-сертификата в Python/OpenSSL (httpx падает на hostname mismatch).
     RETAIL_USERS_BASE_URL: "https://retail-users.${PUBLIC_BASE_DOMAIN}"

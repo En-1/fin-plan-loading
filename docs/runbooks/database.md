@@ -32,8 +32,10 @@ sqlcmd -S 10.0.3.74,1433 -U sa -P '<SA-ПАРОЛЬ>' -C \
 (`@` → `%40`, `$` → `%24`), а символ `%` дополнительно ломает `configparser`
 внутри alembic. URL-safe пароль снимает обе проблемы.
 
-После ротации `fin_plan_app`: обновить `DATABASE_URL_PROD` в GitLab и
-перевыложить сервис.
+После ротации `fin_plan_app`: обновить `DB_PASSWORD_PROD` в GitLab
+(Settings → CI/CD → Variables) и перевыложить сервис. Остальные части строки
+подключения (`DB_HOST_PROD`, `DB_NAME_PROD`, `DB_USER_PROD`) при ротации
+пароля не меняются.
 
 ## Миграции
 

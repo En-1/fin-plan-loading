@@ -86,5 +86,6 @@ COPY --from=builder /build/requirements.txt     /tmp/requirements.txt
 COPY --from=builder /build/requirements-dev.txt /tmp/requirements-dev.txt
 RUN pip install -r /tmp/requirements-dev.txt
 COPY tests/ ./tests/
+COPY ci/ ./ci/
 USER finplan
 CMD ["pytest", "-q"]

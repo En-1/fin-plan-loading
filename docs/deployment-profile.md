@@ -42,11 +42,29 @@ GitLab CI (int_service runner)
 
 Задаются в GitLab: Settings → CI/CD → Variables.
 
-### Секреты проекта (Protected + Masked)
+### Подключение к БД (переменные проекта)
 
-| Переменная | Назначение |
-|---|---|
-| `DATABASE_URL_PROD` | строка подключения к `app_fin_plan_db` под `fin_plan_app` |
+Строка подключения собирается в CI из частей, а не хранится целиком. Причина:
+GitLab маскирует только значения из алфавита base64 плюс `@ : . ~`, а символы
+`?` и `&` из query-строки DSN делают маскирование невозможным — полный URL
+пришлось бы хранить открытым, и пароль попал бы в лог при любом `set -x`.
+Отдельная переменная с паролем маскируется штатно.
+
+| Переменная | Protected | Masked | Значение |
+|---|---|---|---|
+| `DB_HOST_PROD` | да | нет | `10.0.3.74:1433` |
+| `DB_NAME_PROD` | да | нет | `app_fin_plan_db` |
+| `DB_USER_PROD` | да | нет | `fin_plan_app` |
+| `DB_PASSWORD_PROD` | да | **да** | пароль `fin_plan_app` |
+
+Итоговый `DATABASE_URL` формируется в job-е `deploy_prod`:
+
+```
+mssql+pyodbc://${DB_USER}:${DB_PASSWORD}@${DB_HOST}/${DB_NAME}?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes
+```
+
+Пароль генерируется URL-safe (буквы и цифры), поэтому percent-encoding не нужен
+и он проходит правила маскирования GitLab.
 
 ### Групповые переменные ai_dev (уже существуют)
 

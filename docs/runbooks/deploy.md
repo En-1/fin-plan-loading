@@ -24,7 +24,8 @@ curl -fsS https://fin-plan.${PUBLIC_BASE_DOMAIN}/version   # git_sha == заде
 
 - [ ] БД `app_fin_plan_db` существует, выполнен `scripts/init-db.sql`
       (логины `fin_plan_app` и `fin_plan_ro`).
-- [ ] В GitLab задана переменная `DATABASE_URL_PROD` (Protected + Masked).
+- [ ] В GitLab заданы `DB_HOST_PROD`, `DB_NAME_PROD`, `DB_USER_PROD` (Protected)
+      и `DB_PASSWORD_PROD` (Protected + Masked).
 - [ ] Групповые `PUBLIC_BASE_DOMAIN` и `TRAEFIK_CERT_RESOLVER` доступны проекту.
 - [ ] **Сервис `fin-plan` заведён в `retail_users`**, сотрудникам выдан доступ.
       Без этого вход даёт `403` при полностью исправном сервисе.

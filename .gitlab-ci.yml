@@ -141,7 +141,9 @@ build:
       # JWT: сервис только проверяет подпись retail_users, токены не выпускает.
       RETAIL_USERS_BASE_URL=${RETAIL_USERS_BASE_URL}
       RETAIL_USERS_JWKS_URL=${RETAIL_USERS_JWKS_URL}
-      RETAIL_USERS_SERVICE_CODE=fin-plan
+      # Код сервиса в retail_users — через ПОДЧЁРКИВАНИЕ, в отличие от
+      # CI_PROJECT_NAME (fin-plan), который используется для хоста и образа.
+      RETAIL_USERS_SERVICE_CODE=fin_plan
 
       TAG=${IMAGE_TAG}
       EOF

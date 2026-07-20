@@ -24,7 +24,11 @@ class Settings(BaseSettings):
     retail_users_base_url: str = ""        # HTTP-адрес для прокси-логина
     retail_users_jwks_url: str = ""        # предпочтительно: публичный ключ из JWKS
     retail_users_jwt_public_key: str = ""  # PEM-fallback, если JWKS не задан
-    retail_users_service_code: str = "fin-plan"
+    # ВНИМАНИЕ: код сервиса в retail_users — через ПОДЧЁРКИВАНИЕ (fin_plan),
+    # в отличие от имени репозитория, образа и поддомена (fin-plan). Это значение
+    # claim-а в токене, а не hostname, поэтому правило «хосты только через дефис»
+    # здесь не действует. Ошибка в символе даёт 403 при исправном сервисе.
+    retail_users_service_code: str = "fin_plan"
 
 
 _settings: Settings | None = None

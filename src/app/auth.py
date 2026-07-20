@@ -4,20 +4,24 @@
 - Только RS256 (асимметричная подпись retail_users).
 - Публичный ключ берётся:
   1) ПРЕДПОЧТИТЕЛЬНО — из JWKS retail_users (env RETAIL_USERS_JWKS_URL): ключ
-     ищется по `kid` из заголовка JWT, кешируется, рефетчится при промахе
-     (поддержка ротации). retail_users генерит пару сам — раздача PEM не нужна.
+     ищется по `kid` из заголовка JWT и кешируется. Кеш обновляется при промахе
+     по `kid` И по истечении часа (у retail_users kid статический — "main", так
+     что ротация ключа промах не вызовет; см. _JWKS_TTL_S).
+     retail_users генерит пару сам — раздача PEM не нужна.
   2) FALLBACK — PEM из env RETAIL_USERS_JWT_PUBLIC_KEY, иначе из файла
      RETAIL_USERS_JWT_PUBLIC_KEY_PATH (для сред без JWKS).
 - Обязательные claims: exp, sub, services.
-- claim services должен содержать settings.retail_users_service_code ("fin-plan").
+- claim services должен содержать settings.retail_users_service_code ("fin_plan" —
+  через подчёркивание, в отличие от имени сервиса fin-plan).
 - 401 — отсутствует/битый/просроченный токен / неизвестный kid;
-- 403 — токен валиден, но нет 'fin-plan' в services;
+- 403 — токен валиден, но нет 'fin_plan' в services;
 - 500/503 — публичный ключ/JWKS не настроены/недоступны (configuration error).
 """
 from __future__ import annotations
 
 import logging
 import os
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -67,6 +71,22 @@ def _load_public_key() -> str:
 # ── JWKS-режим (предпочтительный) ────────────────────────────────────────────
 _jwks_cache: dict[str | None, dict] = {}
 
+# Кеш живёт час — столько же, сколько кеширует ключи сам retail_users.
+# Только промаха по kid недостаточно: если ключ ротируют, СОХРАНИВ прежний kid
+# (у retail_users он статический — "main"), промаха не будет никогда, и сервис
+# продолжит проверять подпись устаревшим ключом, отвергая все токены с 401 до
+# перезапуска. TTL делает такую ротацию самовосстанавливающейся.
+_JWKS_TTL_S = 3600.0
+# Не долбим retail_users на каждом запросе, если он лежит, а кеш ещё есть.
+_JWKS_RETRY_AFTER_FAIL_S = 60.0
+
+_jwks_fetched_at = 0.0   # момент последнего УСПЕШНОГО обновления
+_jwks_attempted_at = 0.0  # момент последней попытки (успешной или нет)
+
+
+def _jwks_is_stale() -> bool:
+    return (time.monotonic() - _jwks_fetched_at) > _JWKS_TTL_S
+
 
 def _fetch_jwks() -> None:
     """Скачать JWKS retail_users и обновить кеш {kid: jwk}.
@@ -74,6 +94,9 @@ def _fetch_jwks() -> None:
     Сетевая ошибка при НЕпустом кеше — не критична (используем кеш). Если кеш
     пуст и JWKS недоступен — 503 (явный сигнал, а не «битый токен»).
     """
+    global _jwks_fetched_at, _jwks_attempted_at
+
+    _jwks_attempted_at = time.monotonic()
     url = get_settings().retail_users_jwks_url
     try:
         r = httpx.get(url, timeout=5.0)
@@ -91,9 +114,20 @@ def _fetch_jwks() -> None:
         new[None] = keys[0]
     _jwks_cache.clear()
     _jwks_cache.update(new)
+    _jwks_fetched_at = time.monotonic()
+
+
+def _refresh_if_stale() -> None:
+    """Обновить просроченный кеш, но не чаще, чем раз в минуту при сбоях."""
+    if not _jwks_is_stale():
+        return
+    if _jwks_cache and (time.monotonic() - _jwks_attempted_at) < _JWKS_RETRY_AFTER_FAIL_S:
+        return
+    _fetch_jwks()
 
 
 def _jwk_for_kid(kid: str | None) -> dict:
+    _refresh_if_stale()
     if kid in _jwks_cache:
         return _jwks_cache[kid]
     _fetch_jwks()  # промах → возможно ротация ключа, обновим кеш
@@ -106,8 +140,11 @@ def _jwk_for_kid(kid: str | None) -> dict:
 
 def reset_public_key_cache() -> None:
     """Утилита для тестов — сбросить кеши PEM и JWKS."""
+    global _jwks_fetched_at, _jwks_attempted_at
     _load_public_key.cache_clear()
     _jwks_cache.clear()
+    _jwks_fetched_at = 0.0
+    _jwks_attempted_at = 0.0
 
 
 def ensure_auth_config() -> None:

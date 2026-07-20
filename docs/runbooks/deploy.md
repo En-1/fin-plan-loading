@@ -27,8 +27,8 @@ curl -fsS https://fin-plan.${PUBLIC_BASE_DOMAIN}/version   # git_sha == заде
 - [ ] В GitLab заданы `DB_HOST_PROD`, `DB_NAME_PROD`, `DB_USER_PROD` (Protected)
       и `DB_PASSWORD_PROD` (Protected + Masked).
 - [ ] Групповые `PUBLIC_BASE_DOMAIN` и `TRAEFIK_CERT_RESOLVER` доступны проекту.
-- [ ] **Сервис `fin-plan` заведён в `retail_users`**, сотрудникам выдан доступ.
-      Без этого вход даёт `403` при полностью исправном сервисе.
+- [ ] **Сервис заведён в `retail_users`** под кодом `fin_plan` (подчёркивание!),
+      сотрудникам выдан доступ. Без этого вход даёт `403` при исправном сервисе.
 - [ ] Существует внешняя docker-сеть `web` (CI создаёт её идемпотентно).
 
 ## Откат
@@ -90,8 +90,17 @@ wget -qO- http://127.0.0.1:8080/api/http/routers/fin-plan@docker
 
 ### Пользователь получает 403 при верном пароле
 
-Токен валиден, но в claim `services` нет `fin-plan`. Это настройка на стороне
+Токен валиден, но в claim `services` нет `fin_plan`. Это настройка на стороне
 `retail_users`, а не сервиса — выдайте пользователю доступ к сервису.
+
+Проверьте написание: код сервиса — `fin_plan` **через подчёркивание**, тогда как
+репозиторий, образ и поддомен — `fin-plan` через дефис. Расшифровать полученный
+токен и посмотреть claim можно так:
+
+```bash
+# вторая часть JWT — payload в base64url
+echo '<токен>' | cut -d. -f2 | base64 -d 2>/dev/null | python3 -m json.tool
+```
 
 ## Чистка места на раннере
 

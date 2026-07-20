@@ -76,8 +76,12 @@ mssql+pyodbc://${DB_USER}:${DB_PASSWORD}@${DB_HOST}/${DB_NAME}?driver=ODBC+Drive
 ### Собираются в CI, отдельной переменной не требуют
 
 `RETAIL_USERS_BASE_URL` и `RETAIL_USERS_JWKS_URL` выводятся из
-`PUBLIC_BASE_DOMAIN` в job-е `deploy_prod`. `RETAIL_USERS_SERVICE_CODE`
-зафиксирован как `fin-plan`.
+`PUBLIC_BASE_DOMAIN` (= `srv-services.darlok.ru`) в job-е `deploy_prod`, давая
+`https://retail-users.srv-services.darlok.ru/.well-known/jwks.json`.
+
+`RETAIL_USERS_SERVICE_CODE` зафиксирован как `fin_plan` — **через
+подчёркивание**, в отличие от `CI_PROJECT_NAME` (`fin-plan`), который
+используется для хоста и имени образа.
 
 `.env` внутри job-а формируется под `umask 077` и в репозиторий не попадает.
 

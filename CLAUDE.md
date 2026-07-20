@@ -85,6 +85,10 @@ docker compose -f docker-compose.dev.yml --profile migrate run --rm migrate
   переменная станет литералом. Значения по умолчанию задаём в shell-скрипте job-а.
 - **Хосты только через дефис** (`retail-users`, `fin-plan`): `_` невалиден в
   hostname по RFC, и Python/OpenSSL не сматчит wildcard-сертификат.
+- **Но код сервиса в `retail_users` — `fin_plan`, через ПОДЧЁРКИВАНИЕ.** Это
+  значение claim-а `services` в токене, а не hostname, и правило выше на него
+  не распространяется. Перепутанный символ даёт 403 при исправном сервисе;
+  регрессия закрыта тестом `test_service_code_is_underscored_not_hyphenated`.
 - **`libgssapi-krb5-2` ставим явно** в Dockerfile: это runtime-зависимость
   ODBC-драйвера, и `apt-get purge --auto-remove` уносит её вместе с `curl`.
 

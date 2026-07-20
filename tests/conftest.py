@@ -20,7 +20,8 @@ from sqlalchemy.pool import StaticPool
 # --- окружение до импорта приложения ---------------------------------------
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite://"
 os.environ["RETAIL_USERS_BASE_URL"] = "http://retail-users-test:8090"
-os.environ["RETAIL_USERS_SERVICE_CODE"] = "fin-plan"
+# Код сервиса в retail_users — через ПОДЧЁРКИВАНИЕ (не как имя сервиса fin-plan).
+os.environ["RETAIL_USERS_SERVICE_CODE"] = "fin_plan"
 # Принудительно гасим JWKS-URL: верификация должна идти строго по локальному
 # PEM, иначе тест уйдёт в сеть за ключом.
 os.environ["RETAIL_USERS_JWKS_URL"] = ""
@@ -61,7 +62,7 @@ def make_token(
     payload = {
         "sub": sub,
         "email": email,
-        "services": ["fin-plan"] if services is None else services,
+        "services": ["fin_plan"] if services is None else services,
         "role": role,
         "exp": datetime.now(UTC) + expires_in,
     }

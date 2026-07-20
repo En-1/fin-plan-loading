@@ -32,10 +32,25 @@ async def test_expired_token_returns_401(client):
 
 
 async def test_token_without_service_code_returns_403(client):
-    """Токен валиден, но доступ к fin-plan не выдан — это 403, а не 401."""
+    """Токен валиден, но доступ к fin_plan не выдан — это 403, а не 401."""
     token = make_token(services=["adops"])
     r = await client.get(PROTECTED, headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 403
+
+
+async def test_service_code_is_underscored_not_hyphenated(client):
+    """Регрессия: код сервиса в retail_users — `fin_plan`, а не `fin-plan`.
+
+    Имя сервиса, репозитория, образа и поддомена пишется через дефис, и легко
+    machinally перепутать. Дефисный вариант доступа давать не должен.
+    """
+    token = make_token(services=["fin-plan"])
+    r = await client.get(PROTECTED, headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 403
+
+    token_ok = make_token(services=["fin_plan"])
+    r_ok = await client.get(PROTECTED, headers={"Authorization": f"Bearer {token_ok}"})
+    assert r_ok.status_code == 200
 
 
 async def test_valid_token_passes(client, auth_headers):

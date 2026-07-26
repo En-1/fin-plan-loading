@@ -16,3 +16,6 @@ Dockerfile      text eol=lf
 *.jpg binary
 *.ico binary
 *.xlsx binary
+
+# Node-хуки стандарта (.mjs) — всегда LF.
+*.mjs text eol=lf

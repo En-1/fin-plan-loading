@@ -1,50 +1,152 @@
-# [PROJECT_NAME] Constitution
-<!-- Example: Spec Constitution, TaskFlow Constitution, etc. -->
+<!--
+SYNC IMPACT REPORT — обновление конституции
+Версия: (шаблон, без версии) → 1.0.0  — первичная ратификация
+Тип: MAJOR (первичное принятие: шаблон заполнен конкретными принципами сервиса).
 
-## Core Principles
+Принципы (добавлены):
+  I.   Схема master-data — это контракт
+  II.  Единый путь записи; чтение потребителей — read-only
+  III. Безопасность записи — НЕ ДОГОВОРНОЙ (NON-NEGOTIABLE)
+  IV.  Загрузка сверяется с источником
+  V.   Изменение схемы — только миграцией; одна БД на сервис
+  VI.  Идентичность — во внешнем провайдере; защита по умолчанию
+  VII. Секретов в репозитории нет
 
-### [PRINCIPLE_1_NAME]
-<!-- Example: I. Library-First -->
-[PRINCIPLE_1_DESCRIPTION]
-<!-- Example: Every feature starts as a standalone library; Libraries must be self-contained, independently testable, documented; Clear purpose required - no organizational-only libraries -->
+Добавленные разделы:
+  - Разработка через спецификацию и два контура
+  - Управление и поправки
 
-### [PRINCIPLE_2_NAME]
-<!-- Example: II. CLI Interface -->
-[PRINCIPLE_2_DESCRIPTION]
-<!-- Example: Every library exposes functionality via CLI; Text in/out protocol: stdin/args → stdout, errors → stderr; Support JSON + human-readable formats -->
+Удалённые разделы: нет (первичное заполнение шаблона).
 
-### [PRINCIPLE_3_NAME]
-<!-- Example: III. Test-First (NON-NEGOTIABLE) -->
-[PRINCIPLE_3_DESCRIPTION]
-<!-- Example: TDD mandatory: Tests written → User approved → Tests fail → Then implement; Red-Green-Refactor cycle strictly enforced -->
+Синхронизация зависимых артефактов:
+  ✅ .specify/templates/plan-template.md — «Constitution Check» ссылается на конституцию
+     динамически ([Gates determined based on constitution file]); правок не требует.
+  ✅ .specify/templates/spec-template.md — согласован; правок не требует.
+  ✅ .specify/templates/tasks-template.md — согласован; правок не требует.
+  ✅ CLAUDE.md — принципы П1–П6 согласованы (конституция их разворачивает, не отменяет).
 
-### [PRINCIPLE_4_NAME]
-<!-- Example: IV. Integration Testing -->
-[PRINCIPLE_4_DESCRIPTION]
-<!-- Example: Focus areas requiring integration tests: New library contract tests, Contract changes, Inter-service communication, Shared schemas -->
+Отложенные TODO:
+  - Открытые вопросы архитектору (docs/skeleton-map.md §7) могут уточнить принципы I/III/IV
+    при первой task-spec; существенное уточнение → поправка конституции (MINOR).
+-->
 
-### [PRINCIPLE_5_NAME]
-<!-- Example: V. Observability, VI. Versioning & Breaking Changes, VII. Simplicity -->
-[PRINCIPLE_5_DESCRIPTION]
-<!-- Example: Text I/O ensures debuggability; Structured logging required; Or: MAJOR.MINOR.BUILD format; Or: Start simple, YAGNI principles -->
+# Конституция сервиса fin-plan
 
-## [SECTION_2_NAME]
-<!-- Example: Additional Constraints, Security Requirements, Performance Standards, etc. -->
+`fin-plan` — провайдер master-data финансового учёта: он владеет справочниками (ЦФО, статьи
+бюджета, валюты и последующими) и загружает их из утверждённых источников. Эти данные —
+общий ресурс нескольких потребителей. Конституция фиксирует принципы, защищающие этот ресурс
+и его потребителей. Принципы обязательны и имеют приоритет над удобством реализации.
 
-[SECTION_2_CONTENT]
-<!-- Example: Technology stack requirements, compliance standards, deployment policies, etc. -->
+## Базовые принципы
 
-## [SECTION_3_NAME]
-<!-- Example: Development Workflow, Review Process, Quality Gates, etc. -->
+### I. Схема master-data — это контракт
 
-[SECTION_3_CONTENT]
-<!-- Example: Code review requirements, testing gates, deployment approval process, etc. -->
+Схема справочников и регистров — публичный **контракт** для нескольких потребителей (ФинПлан
+и сторонние системы), а не внутренняя деталь сервиса.
 
-## Governance
-<!-- Example: Constitution supersedes all other practices; Amendments require documentation, approval, migration plan -->
+- Поля ОБЯЗАНЫ быть обобщёнными и стабильными: проектируются под несколько потребителей, а не
+  под одного заказчика.
+- Контракт версионируется (SemVer контракта master-data).
+- **Ломающее изменение** (переименование/удаление поля, сужение типа, смена семантики или
+  натурального ключа `code`) допускается только осознанно: новой MAJOR-версией контракта, с
+  уведомлением потребителей и планом миграции. Тихое ломающее изменение — инцидент.
+- Существующие поля ПЕРЕИСПОЛЬЗУЮТСЯ. Новое поле вводится только с обоснованием в MR — почему
+  не хватило существующих (кандидаты на добавление — `docs/skeleton-map.md §4`).
 
-[GOVERNANCE_RULES]
-<!-- Example: All PRs/reviews must verify compliance; Complexity must be justified; Use [GUIDANCE_FILE] for runtime development guidance -->
+_Обоснование: несколько систем зависят от формы этих данных; стабильность контракта — условие их работы._
 
-**Version**: [CONSTITUTION_VERSION] | **Ratified**: [RATIFICATION_DATE] | **Last Amended**: [LAST_AMENDED_DATE]
-<!-- Example: Version: 2.1.1 | Ratified: 2025-06-13 | Last Amended: 2025-07-16 -->
+### II. Единый путь записи; чтение потребителей — read-only
+
+Единственный путь записи в `app_fin_plan_db` — через этот сервис. Потребители master-data только читают.
+
+- Запись в справочники ОБЯЗАНА идти через сервис (аккаунт СУБД `fin_plan_app`); никакой другой
+  процесс не пишет в эти таблицы напрямую.
+- Потребители читают master-data через MCP **read-only** (аккаунт `fin_plan_ro`, которому
+  `db_denydatawriter` явно запрещает запись; DENY > GRANT — см. `scripts/init-db.sql`).
+- Единая точка записи = единая точка валидации, аудита и применения правил write-safety.
+
+_Обоснование: один вход для записи исключает рассинхрон и обход правил; DENY на read-аккаунте страхует технически._
+
+### III. Безопасность записи — НЕ ДОГОВОРНОЙ (NON-NEGOTIABLE)
+
+Любая операция записи/загрузки master-data ОБЯЗАНА быть безопасной:
+
+- **Транзакционной** — всё или ничего; частичная запись при ошибке запрещена.
+- **Идемпотентной** — повторная загрузка того же источника даёт тот же результат (upsert по
+  натуральному ключу `code`).
+- **Аудируемой и версионируемой** — каждая загрузка фиксирует кто/когда/источник/число строк/
+  статус; история загрузок сохраняется.
+- **Без тихой перезаписи** — массовая деактивация (`is_active=0`) или удаление строк,
+  отсутствующих в источнике, требует явного подтверждения, а не выполняется молча.
+- **Откатываемой** — есть возврат к предыдущей версии master-data.
+- `[Δ]`-изменения write-пути прикрываются golden-master на write-payload.
+
+_Обоснование: ошибочная запись в общий ресурс бьёт по всем потребителям; аудит и откат — условие доверия._
+
+### IV. Загрузка сверяется с источником
+
+Загрузка из Excel завершается **сверкой**: содержимое БД после загрузки соответствует
+утверждённому источнику.
+
+- Расхождение источника и БД ОБЯЗАНО давать отчёт о расхождениях, а не тихий успех.
+- Ошибки формата (неверные заголовки, типы, дубли `code`, битые строки) ОБЯЗАНЫ отклоняться
+  детерминированно и с понятным сообщением — без частичной записи (см. принцип III).
+
+_Обоснование: ценность master-data — в гарантии, что загруженное соответствует утверждённому источнику._
+
+### V. Изменение схемы — только миграцией; одна БД на сервис
+
+- У сервиса одна БД `app_fin_plan_db` (MS SQL). Схему меняет **только** alembic.
+- Приложение при старте миграции НЕ накатывает — это делает отдельный одноразовый контейнер `migrate`.
+- Ломающая миграция ОБЯЗАНА иметь обратную (`downgrade`) и план отката (согласуется с принципом III).
+
+_Обоснование: воспроизводимость и откат схемы; согласуется с контрактом (I) и write-safety (III)._
+
+### VI. Идентичность — во внешнем провайдере; защита по умолчанию
+
+- Пользователи и пароли живут в `retail_users` (ADR-0001). Сервис только проверяет JWT (RS256/JWKS);
+  локальной таблицы пользователей и хеширования паролей НЕТ.
+- Код сервиса в claim `services` — `fin_plan` (через подчёркивание, не дефис); регрессия закрыта
+  тестом `test_service_code_is_underscored_not_hyphenated`.
+- Новый эндпоинт защищён по умолчанию: гард на роутере (`dependencies=[Depends(current_user)]`).
+  Открывать наружу — осознанно и с обоснованием в MR.
+
+_Обоснование: единый источник идентичности платформы; забытая зависимость не должна открывать доступ._
+
+### VII. Секретов в репозитории нет
+
+- В репозитории НЕТ секретов — ни реальных, ни «примерных, но рабочих».
+- Секреты только в env / CI Variables (Masked + Protected); ротация — по `scripts/init-db.sql`.
+- `.mcp.json`, если содержит секрет БД, — в `.gitignore` и не коммитится.
+
+_Обоснование: секрет, попавший в историю git, скомпрометирован необратимо._
+
+## Разработка через спецификацию и два контура
+
+- **Без спецификации кода нет** (SDD): `specs/` → реализация. Порядок:
+  `/speckit-specify → /speckit-clarify → /speckit-plan → /speckit-tasks → /speckit-implement →
+  /speckit-verify → /speckit-review → MR`. Гейты `verify`/`review` — независимые проверяющие;
+  код они не правят.
+- **Раскладка**: весь код под `src/`, тесты в `tests/`, в корне — только конфиги. Прикладная
+  логика планирования — отдельным пакетом, без импорта FastAPI.
+- **Маркеры риска** в роадмапе и задачах: `[=]` — поведение-сохраняющая механика; `[Δ]` —
+  изменение схемы/поведения/расчёта (высокий риск; требует golden-master и явного отката).
+- **Модель по риску шага**: `[=]` → Sonnet; `[Δ]` и планирование → Opus; гейты критичных шагов — на Opus.
+- **Два контура**: `origin` — форк `eslavyaninov/fin-plan-loading` (здесь ведётся работа);
+  `upstream` — `ai_dev/fin-plan` (реальный сервис). Прямой push в `main`/`develop` запрещён —
+  только через MR. Релиз в upstream — MR с проверкой архитектора. Прод разворачивает человек.
+
+## Управление и поправки
+
+- Конституция имеет приоритет над остальными практиками репозитория. При конфликте с `CLAUDE.md`
+  или иным документом конституция выше; расхождение фиксируется и устраняется.
+- **Поправки** вносятся через MR с обоснованием и версией. Версионирование — SemVer:
+  MAJOR — несовместимое изменение или удаление принципа; MINOR — новый принцип либо существенное
+  расширение руководства; PATCH — уточнение формулировок без смены смысла.
+- Гейты `/speckit-verify` и `/speckit-review` ОБЯЗАНЫ проверять соответствие принципам.
+  Нарушение принципа III (write-safety) блокирует MR.
+- Отступление от принципа допустимо только как осознанное исключение, записанное в плане
+  (раздел «Complexity Tracking») и в MR.
+- Runtime-guidance для агента — `CLAUDE.md` и файлы каталога `ai/`.
+
+**Version**: 1.0.0 | **Ratified**: 2026-07-27 | **Last Amended**: 2026-07-27

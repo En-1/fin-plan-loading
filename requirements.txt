@@ -12,3 +12,4 @@ python-jose[cryptography]==3.3.0
 cryptography==43.0.3   # используется напрямую (RS256 в тестах), пиним явно
 python-multipart==0.0.12
 structlog==24.4.0
+openpyxl==3.1.5   # чтение .xlsx (F3, парсинг «План выпуска») — новая зависимость, см. specs/002-excel-parsing-plan-output/spec.md

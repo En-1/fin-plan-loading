@@ -24,7 +24,6 @@ from sqlalchemy import (
     Unicode,
     UniqueConstraint,
     func,
-    text,
 )
 from sqlalchemy.dialects import mssql
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -170,10 +169,13 @@ class LoadBatch(Base):
 
     Одна запись = одна загрузка = одна версия. Текущая версия строки регистра
     определяется через `max(loaded_at)` по кортежу измерений (status — аудит
-    исхода загрузки, НЕ флаг активной версии). Дефолт — SYSDATETIME() (DATETIME2,
-    100 нс), а не CURRENT_TIMESTAMP (~3.3 мс): грубая гранулярность рисковала бы
-    ничьёй `max(loaded_at)` между двумя быстрыми загрузками. Тай-брейк текущей
-    версии на чтении (F4) — по `(loaded_at, id)`; `id` монотонен (append-only).
+    исхода загрузки, НЕ флаг активной версии). Тай-брейк текущей версии на
+    чтении (F4) — по `(loaded_at, id)`; `id` монотонен (append-only).
+
+    Авторитетный дефолт реальной БД — SYSDATETIME() (DATETIME2, 100 нс), его
+    ставит миграция 0002; грубый CURRENT_TIMESTAMP (~3.3 мс) рисковал бы ничьёй
+    `max(loaded_at)`. Здесь server_default=func.now() — лишь кросс-диалектный
+    fallback для create_all в тестах (принцип V: схему реальной БД владеет alembic).
     """
 
     __tablename__ = "load_batch"
@@ -182,7 +184,7 @@ class LoadBatch(Base):
         _bigint_identity(), primary_key=True, autoincrement=True
     )
     loaded_at: Mapped[datetime] = mapped_column(
-        _loaded_at_type(), server_default=text("SYSDATETIME()"), nullable=False
+        _loaded_at_type(), server_default=func.now(), nullable=False
     )
     loaded_by: Mapped[str] = mapped_column(Unicode(255), nullable=False)
     source_file: Mapped[str] = mapped_column(Unicode(400), nullable=False)

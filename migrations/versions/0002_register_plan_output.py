@@ -132,7 +132,8 @@ def upgrade() -> None:
             sa.DateTime(timezone=False).with_variant(mssql.DATETIME2(), "mssql"),
             # SYSDATETIME() (100 нс), не CURRENT_TIMESTAMP (~3.3 мс): точность
             # нужна правилу «текущая версия = max(loaded_at)» (data-model §3).
-            server_default=sa.text("SYSDATETIME()"),
+            # В скобках — эквивалент на MS SQL и синтаксически валидно на SQLite.
+            server_default=sa.text("(SYSDATETIME())"),
             nullable=False,
         ),
         sa.Column("loaded_by", sa.Unicode(length=255), nullable=False),

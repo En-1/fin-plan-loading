@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -14,6 +15,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import ASGITransport, AsyncClient
 from jose import jwt
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -48,6 +50,7 @@ from app.config import reset_settings_cache  # noqa: E402
 from app.main import app  # noqa: E402
 from db.models import Base  # noqa: E402
 from db.session import get_session  # noqa: E402
+from tests.fixtures_planning import seed_dictionaries  # noqa: E402
 
 
 def make_token(
@@ -79,17 +82,34 @@ def _reset_caches():
     reset_public_key_cache()
 
 
-@pytest.fixture
-async def db_sessionmaker():
-    """In-memory SQLite со схемой из моделей.
+def _make_sqlite_engine():
+    """In-memory SQLite со включённой проверкой внешних ключей.
 
-    StaticPool — иначе каждое соединение получило бы свою пустую БД.
+    SQLite по умолчанию FK НЕ проверяет — без `PRAGMA foreign_keys=ON` негативные тесты записи
+    в регистр (неизвестное направление и т.п.) проходили бы «успешно» и доказывали не то.
     """
     engine = create_async_engine(
         "sqlite+aiosqlite://",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _enable_foreign_keys(dbapi_connection, _record):  # noqa: ANN001
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    return engine
+
+
+@pytest.fixture
+async def db_sessionmaker():
+    """In-memory SQLite со схемой из моделей.
+
+    StaticPool — иначе каждое соединение получило бы свою пустую БД.
+    """
+    engine = _make_sqlite_engine()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -97,18 +117,51 @@ async def db_sessionmaker():
 
 
 @pytest.fixture
-async def client(db_sessionmaker):
-    """HTTP-клиент поверх ASGI-приложения, с БД, подменённой на SQLite."""
+async def planning_sessionmaker():
+    """Тестовая БД регистра: схема из моделей + справочники, засеянные как в реальной.
+
+    Состояние соответствует применённым миграциям `0002` + `0003` (канон направлений — «ОПТ»);
+    согласованность фикстуры с миграциями закреплена `tests/test_migration_0003_directions.py`.
+    """
+    engine = _make_sqlite_engine()
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    sessionmaker = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    async with sessionmaker() as session:
+        await seed_dictionaries(session)
+    yield sessionmaker
+    await engine.dispose()
+
+
+@asynccontextmanager
+async def _asgi_client(sessionmaker):
+    """HTTP-клиент поверх ASGI-приложения с подменённой сессией БД."""
 
     async def _override_session():
-        async with db_sessionmaker() as session:
+        async with sessionmaker() as session:
             yield session
 
     app.dependency_overrides[get_session] = _override_session
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            yield ac
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def planning_client(planning_sessionmaker):
+    """HTTP-клиент с засеянной БД регистра (для тестов загрузки плана)."""
+    async with _asgi_client(planning_sessionmaker) as ac:
         yield ac
-    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def client(db_sessionmaker):
+    """HTTP-клиент с пустой БД (схема из моделей, без справочников)."""
+    async with _asgi_client(db_sessionmaker) as ac:
+        yield ac
 
 
 @pytest.fixture

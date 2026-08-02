@@ -20,6 +20,9 @@ extend-immutable-calls = [
     "fastapi.Header",
     "fastapi.Path",
     "fastapi.Body",
+    # multipart-загрузка плана выпуска (F4): та же идиома, что выше.
+    "fastapi.File",
+    "fastapi.Form",
 ]
 
 [tool.pytest.ini_options]

@@ -1,15 +1,22 @@
-"""Синтетические фикстуры `.xlsx` для тестов парсера «План выпуска» (F3).
+"""Синтетические фикстуры `.xlsx` и seed справочников для тестов «Плана выпуска» (F3/F4).
 
 Реальные образцы (`U:\\ФинПланГод26.xlsx`, `U:\\ФинПланОпер_21.07.xlsx`) НЕ используются и не
 коммитятся (specs/002-excel-parsing-plan-output/spec.md, Clarifications Q3) — фикстуры строятся
 здесь через `openpyxl.Workbook` и намеренно включают агрегаты (блок «ИТОГ», подытоги, столбец
 «Год»), чтобы тесты доказывали их отбрасывание, а не просто отсутствие в «чистом» файле.
+
+Для F4 здесь же лежит канон справочников (`DICT_INDICATORS` / `DICT_PLAN_KINDS` /
+`DICT_DIRECTIONS` / `DICT_ANALYTIC_GROUPS`) — состояние реальной БД после миграций `0002` + `0003`.
+Расхождение канона с миграциями ловит `tests/test_migration_0003_directions.py`.
 """
 from __future__ import annotations
 
 from io import BytesIO
 
 from openpyxl import Workbook
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from db.models import AnalyticGroup, PlanDirection, PlanIndicator, PlanKind
 
 
 def workbook_bytes(cells: dict[str, object], sheet_name: str = "Лист1") -> bytes:
@@ -119,3 +126,146 @@ def operational_fixture_unrecognized_header_cells() -> dict[str, object]:
     cells = operational_fixture_cells()
     cells["C1"] = "Сентбярь"  # реальная опечатка встречена в образце (research.md)
     return cells
+
+
+def operational_fixture_invalid_as_of_cells() -> dict[str, object]:
+    """«На 32.13» — формат метки верный, календарь нет (FR-023: отказ, а не ValueError)."""
+    cells = operational_fixture_cells()
+    cells["A2"] = "На 32.13"
+    return cells
+
+
+# ---------------------------------------------------------------------------
+# F4: фикстуры, согласованные со справочниками (канон «ОПТ» после миграции 0003)
+# ---------------------------------------------------------------------------
+
+
+def annual_fixture_canon_cells() -> dict[str, object]:
+    """Годовой файл в каноне справочников: ВЭД + «ОПТ заявки» + «ОПТ остатки» + агрегат «ИТОГ».
+
+    Направления «ОПТ …» — те самые, что вводит миграция `0003`: без неё запись упала бы по FK,
+    так что фикстура заодно доказывает необходимость миграции.
+    """
+    cells: dict[str, object] = {}
+    cells.update(
+        {
+            "A3": "ВЭД", "D3": "Январь", "E3": "Февраль", "P3": "Год",
+            "A4": "Бриллианты", "D4": 100.005, "E4": 200, "P4": 300,
+            "A5": "Обручалка - бескаменка", "D5": 50.1, "E5": 60.24, "P5": 110.34,
+            "D6": 150.1, "E6": 260.24, "P6": 410.34,  # подытог: A6 пусто
+        }
+    )
+    cells.update(
+        {
+            "A8": "ОПТ заявки", "D8": "Январь", "E8": "Февраль", "P8": "Год",
+            "A9": "Бриллианты", "D9": 10, "E9": 20, "P9": 30,
+            "A10": "Цепи", "D10": 5, "P10": 5,  # E10 пусто — PR-EMPTY
+        }
+    )
+    cells.update(
+        {
+            "A12": "ОПТ остатки", "D12": "Январь", "E12": "Февраль", "P12": "Год",
+            "A13": "Цепи", "D13": 1.234, "E13": 2, "P13": 3.234,
+        }
+    )
+    cells.update(
+        {
+            "A15": "ИТОГ", "D15": "Январь", "E15": "Февраль", "P15": "Год",
+            "A16": "Бриллианты", "D16": 110, "E16": 220, "P16": 330,
+        }
+    )
+    return cells
+
+
+def annual_fixture_unknown_group_cells() -> dict[str, object]:
+    """Метка группы, которой нет в зеркале, — reject-don't-map (FR-008)."""
+    cells = annual_fixture_canon_cells()
+    cells["A5"] = "Обручальные кольца"  # прежняя метка источника, в справочнике её нет
+    return cells
+
+
+def annual_fixture_case_mismatch_group_cells() -> dict[str, object]:
+    """Совпадение с точностью до регистра символов: «Серебро акция» ≠ «Серебро Акция» (Q1)."""
+    cells = annual_fixture_canon_cells()
+    cells["A5"] = "Серебро акция"
+    return cells
+
+
+def annual_fixture_unknown_direction_cells() -> dict[str, object]:
+    """Направление вне справочника — отказ приложения (FK остаётся лишь страховкой)."""
+    cells = annual_fixture_canon_cells()
+    cells["A8"] = "ОСП заявки"  # значение ДО миграции 0003 — после неё его в справочнике нет
+    return cells
+
+
+def annual_fixture_negative_mass_cells() -> dict[str, object]:
+    """Отрицательная масса — число, поэтому парсер её пропускает; ловит запись (INV-2)."""
+    cells = annual_fixture_canon_cells()
+    cells["D4"] = -100
+    return cells
+
+
+def annual_fixture_astronomic_mass_cells() -> dict[str, object]:
+    """Значение, на котором падает сама конвертация в Decimal (≥ 1e26) — отказ парсера.
+
+    Порог не умозрительный: `Decimal(str(1e300)).quantize(Decimal("0.01"))` бросает
+    `decimal.InvalidOperation`, то есть без проверки это была бы 500, а не 400.
+    """
+    cells = annual_fixture_canon_cells()
+    cells["D4"] = 1e300
+    return cells
+
+
+def annual_fixture_aggregates_only_cells() -> dict[str, object]:
+    """Только блок-агрегат «ИТОГ»: разбор проходит, листовых фактов 0 (FR-019)."""
+    return {
+        "A3": "ИТОГ", "D3": "Январь", "E3": "Февраль", "P3": "Год",
+        "A4": "Бриллианты", "D4": 110, "E4": 220, "P4": 330,
+    }
+
+
+# --- Справочники: состояние реальной БД после миграций 0002 + 0003 ----------
+
+DICT_INDICATORS: tuple[tuple[str, str], ...] = (("План выпуска", "План выпуска"),)
+
+DICT_PLAN_KINDS: tuple[tuple[str, str], ...] = (
+    ("Годовой", "Годовой"),
+    ("Оперативный", "Оперативный"),
+)
+
+#: Канон направлений: «ОПТ заявки»/«ОПТ остатки» вместо «ОСП заявки»/«Остатки ОСП» (0003).
+DICT_DIRECTIONS: tuple[tuple[str, str], ...] = (
+    ("ВЭД", "ВЭД"),
+    ("Сети", "Сети"),
+    ("ОПТ заявки", "ОПТ заявки"),
+    ("ОПТ остатки", "ОПТ остатки"),
+    ("Розница", "Розница"),
+    ("Е-ком", "Е-ком"),
+    ("Казахстан", "Казахстан"),
+    ("Итого", "Итого"),
+)
+
+#: Зеркало `Справочники.АналитическиеГруппы` — снимок источника из миграции 0002.
+DICT_ANALYTIC_GROUPS: tuple[tuple[str, str], ...] = (
+    ("00001", "Бриллианты"),
+    ("00002", "Массовка"),
+    ("00003", "Обручалка - бескаменка"),
+    ("00004", "Обручальные кольца с брил"),
+    ("00005", "Цепи"),
+    ("00006", "Серебро"),
+    ("00007", "Серебро цепи"),
+    ("00008", "_Комплектующие"),
+    ("00009", "Услуги"),
+    ("00010", "Серебро Акция"),
+)
+
+
+async def seed_dictionaries(session: AsyncSession) -> None:
+    """Засеять справочники измерений так, как их оставляют миграции 0002 + 0003."""
+    session.add_all(
+        [PlanIndicator(code=code, name=name) for code, name in DICT_INDICATORS]
+        + [PlanKind(code=code, name=name) for code, name in DICT_PLAN_KINDS]
+        + [PlanDirection(code=code, name=name) for code, name in DICT_DIRECTIONS]
+        + [AnalyticGroup(code=code, name=name) for code, name in DICT_ANALYTIC_GROUPS]
+    )
+    await session.commit()

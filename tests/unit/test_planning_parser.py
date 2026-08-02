@@ -21,6 +21,7 @@ from tests.fixtures_planning import (
     annual_fixture_unrecognized_header_cells,
     annual_fixture_with_empty_cell_cells,
     operational_fixture_cells,
+    operational_fixture_invalid_as_of_cells,
     operational_fixture_unrecognized_header_cells,
     operational_fixture_without_asof_cells,
     workbook_bytes,
@@ -137,6 +138,20 @@ class TestDeterministicRejection:
                 source_file="broken.xlsx",
             )
 
+    def test_rejects_invalid_as_of_date(self):
+        """«На 32.13»: форма метки верна, календарь — нет.
+
+        Регрессия F4 (FR-023 specs/003-zapis-plana-v-registr): раньше `date()` бросал
+        `ValueError` мимо контракта отказа — наружу ушла бы 500 вместо 400.
+        """
+        with pytest.raises(ParsingError, match="Некорректная дата версии"):
+            parse_plan_output(
+                workbook_bytes(operational_fixture_invalid_as_of_cells()),
+                plan_kind="Оперативный",
+                year=YEAR,
+                source_file="broken.xlsx",
+            )
+
     def test_rejects_empty_workbook_annual(self):
         with pytest.raises(ParsingError, match="ни одного блока-заголовка"):
             parse_plan_output(
@@ -193,20 +208,44 @@ class TestDeterministicRejection:
 
 
 # --------------------------------------------------------------------------------- Polish
-def test_planning_package_has_no_web_imports():
-    """SC-004 (spec.md): пакет планирования не импортирует FastAPI/SQLAlchemy."""
-    planning_dir = Path(__file__).resolve().parents[2] / "src" / "app" / "planning"
-    forbidden_roots = {"fastapi", "sqlalchemy"}
+PLANNING_DIR = Path(__file__).resolve().parents[2] / "src" / "app" / "planning"
 
-    for py_file in planning_dir.glob("*.py"):
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                modules = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                modules = [node.module]
-            else:
-                continue
-            for module in modules:
-                root = module.split(".")[0]
-                assert root not in forbidden_roots, f"{py_file}: запрещённый импорт {module}"
+#: Модули пакета, которым БД нужна по определению (запись — F4). Всё остальное в пакете —
+#: «чистое чтение»: к БД не обращается вовсе (SC-004 spec.md 002, Clarifications Q1: ссылочная
+#: валидация — за F4). Список задан ОТ ОБРАТНОГО: новый модуль парсера попадёт под проверку
+#: автоматически, а не будет молча пропущен из-за незаполненного перечня.
+DB_AWARE_MODULES = frozenset({"writer.py", "queries.py"})
+
+
+def _imported_roots(py_file: Path) -> set[str]:
+    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    roots: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules = [node.module]
+        else:
+            continue
+        roots.update(module.split(".")[0] for module in modules)
+    return roots
+
+
+def test_parser_modules_do_not_touch_web_or_db():
+    """SC-004 (spec.md 002): парсер — чистое чтение, без FastAPI и без SQLAlchemy."""
+    checked = [p for p in PLANNING_DIR.glob("*.py") if p.name not in DB_AWARE_MODULES]
+    assert checked, "не найдено ни одного модуля парсера — проверка потеряла смысл"
+    for py_file in checked:
+        roots = _imported_roots(py_file)
+        assert not roots & {"fastapi", "sqlalchemy"}, f"{py_file.name}: запрещённый импорт"
+
+
+def test_planning_package_has_no_web_imports():
+    """Пакет планирования целиком не импортирует FastAPI (раскладка CLAUDE.md, принцип VI).
+
+    Проверка расширена в F4: пакет пополнился модулями записи (`writer.py`, `queries.py`),
+    которым SQLAlchemy нужен по определению, — но веб-фреймворк остаётся вне пакета: HTTP
+    живёт только в `app/routers/plan_output.py`, что и позволяет тестировать запись без HTTP.
+    """
+    for py_file in PLANNING_DIR.glob("*.py"):
+        assert "fastapi" not in _imported_roots(py_file), f"{py_file}: запрещённый импорт fastapi"

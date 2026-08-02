@@ -1,0 +1,295 @@
+"""Формирование нагрузки на запись (F4) — golden-master и трансляция измерений.
+
+specs/003-zapis-plana-v-registr/spec.md: FR-006…FR-009 (трансляция), FR-019 (пустой файл),
+FR-020 (`as_of`), FR-021 (golden-master). Без БД и без HTTP: `build_write_payload` — чистая
+функция, поэтому эталон детерминирован (в него не попадают автоинкремент и время СУБД).
+"""
+from __future__ import annotations
+
+import json
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from app.planning.layouts import MASS_MAX
+from app.planning.models import BatchMeta, PlanOutputRow
+from app.planning.parser import parse_plan_output
+from app.planning.writer import (
+    STATUS_SUCCEEDED,
+    DimensionIndex,
+    LoadRejectedError,
+    build_analytic_group_index,
+    build_write_payload,
+    payload_to_jsonable,
+)
+from tests.fixtures_planning import (
+    DICT_ANALYTIC_GROUPS,
+    DICT_DIRECTIONS,
+    DICT_INDICATORS,
+    DICT_PLAN_KINDS,
+    annual_fixture_aggregates_only_cells,
+    annual_fixture_canon_cells,
+    annual_fixture_case_mismatch_group_cells,
+    annual_fixture_unknown_direction_cells,
+    annual_fixture_unknown_group_cells,
+    operational_fixture_cells,
+    workbook_bytes,
+)
+
+GOLDEN_DIR = Path(__file__).resolve().parents[1] / "golden"
+
+DIMENSIONS = DimensionIndex(
+    analytic_group=build_analytic_group_index(DICT_ANALYTIC_GROUPS),
+    indicators=frozenset(code for code, _ in DICT_INDICATORS),
+    plan_kinds=frozenset(code for code, _ in DICT_PLAN_KINDS),
+    directions=frozenset(code for code, _ in DICT_DIRECTIONS),
+)
+
+LOADED_BY = "analyst@karatov.co"
+
+
+def _payload(cells: dict[str, object], *, plan_kind: str, source_file: str, **kwargs):
+    rows, meta = parse_plan_output(
+        workbook_bytes(cells), plan_kind=plan_kind, year=2026, source_file=source_file
+    )
+    return build_write_payload(
+        rows, meta, loaded_by=LOADED_BY, dimensions=DIMENSIONS, **kwargs
+    )
+
+
+def _golden(name: str) -> dict:
+    return json.loads((GOLDEN_DIR / name).read_text(encoding="utf-8"))
+
+
+# --- golden-master (FR-021, принцип III) ------------------------------------
+
+
+def test_write_payload_annual_matches_golden() -> None:
+    """Годовая раскладка: эталон нагрузки на запись меняться молча не должен."""
+    payload = _payload(
+        annual_fixture_canon_cells(), plan_kind="Годовой", source_file="ФинПланГод26.xlsx"
+    )
+    assert payload_to_jsonable(payload) == _golden("write_payload_annual.json")
+
+
+def test_write_payload_operational_matches_golden() -> None:
+    """Оперативная раскладка: направление-сентинел «Итого», `as_of` из метки «На ДД.ММ»."""
+    payload = _payload(
+        operational_fixture_cells(),
+        plan_kind="Оперативный",
+        source_file="ФинПланОпер_21.07.xlsx",
+    )
+    assert payload_to_jsonable(payload) == _golden("write_payload_operational.json")
+
+
+# --- трансляция «имя → код» (FR-006…FR-009) ---------------------------------
+
+
+def test_analytic_group_translated_to_mirror_code() -> None:
+    """В регистр идёт КОД зеркала (NVARCHAR(5)), а не метка из Excel (блокер F4 №1)."""
+    payload = _payload(
+        annual_fixture_canon_cells(), plan_kind="Годовой", source_file="f.xlsx"
+    )
+    codes = {fact["analytic_group_code"] for fact in payload.facts}
+    assert codes == {"00001", "00003", "00005"}
+    assert all(len(code) == 5 for code in codes)
+
+
+def test_unknown_analytic_group_rejects_whole_load() -> None:
+    """Несопоставленная метка → отказ всей загрузки, без тихого пропуска строки."""
+    with pytest.raises(LoadRejectedError) as exc:
+        _payload(
+            annual_fixture_unknown_group_cells(), plan_kind="Годовой", source_file="f.xlsx"
+        )
+    assert "Обручальные кольца" in str(exc.value)
+
+
+def test_all_unmapped_labels_listed_at_once() -> None:
+    """В сообщении — ВСЕ несопоставленные метки: чинить источник по одной невыносимо."""
+    cells = annual_fixture_unknown_group_cells()
+    cells["A13"] = "Полный неизвестняк"
+    with pytest.raises(LoadRejectedError) as exc:
+        _payload(cells, plan_kind="Годовой", source_file="f.xlsx")
+    message = str(exc.value)
+    assert "Обручальные кольца" in message
+    assert "Полный неизвестняк" in message
+
+
+def test_case_mismatch_is_not_a_match() -> None:
+    """«Серебро акция» ≠ «Серебро Акция»: сверка регистра символов — в приложении (Q1).
+
+    Именно этот тест ломался бы, если бы сопоставление делал MS SQL с CI-collation: там метки
+    совпали бы, и поведение прода разошлось бы с тестами.
+    """
+    with pytest.raises(LoadRejectedError) as exc:
+        _payload(
+            annual_fixture_case_mismatch_group_cells(),
+            plan_kind="Годовой",
+            source_file="f.xlsx",
+        )
+    assert "Серебро акция" in str(exc.value)
+
+
+def test_duplicate_names_in_mirror_reject_translation() -> None:
+    """Дубль имени в справочнике: трансляция перестала быть функцией → отказ, а не «первое»."""
+    with pytest.raises(LoadRejectedError) as exc:
+        build_analytic_group_index(
+            (("00005", "Цепи"), ("00011", "Цепи")),
+        )
+    assert "00005" in str(exc.value)
+    assert "00011" in str(exc.value)
+
+
+# --- прочие измерения и ресурс проверяются ДО обращения к БД (FR-010, FR-024) -----
+
+
+def test_unknown_direction_rejected_by_application() -> None:
+    """Направление вне справочника отклоняет приложение, а не FK.
+
+    Опора на FK давала бы понятное сообщение лишь случайно, а метку длиннее NVARCHAR(50)
+    MS SQL встретил бы `DataError` (не `IntegrityError`) — то есть 500 вместо 400.
+    """
+    with pytest.raises(LoadRejectedError) as exc:
+        _payload(
+            annual_fixture_unknown_direction_cells(),
+            plan_kind="Годовой",
+            source_file="f.xlsx",
+        )
+    message = str(exc.value)
+    assert "Направления не найдены в справочнике" in message
+    assert "ОСП заявки" in message
+
+
+def test_overlong_direction_label_rejected_not_truncated() -> None:
+    """Метка длиннее колонки NVARCHAR(50) — отказ приложения, а не усечение/`DataError`."""
+    cells = annual_fixture_canon_cells()
+    cells["A3"] = "ВЭД " + "очень длинное уточнение направления " * 3  # > 50 символов
+    with pytest.raises(LoadRejectedError, match="Направления не найдены в справочнике"):
+        _payload(cells, plan_kind="Годовой", source_file="f.xlsx")
+
+
+def test_negative_mass_rejected() -> None:
+    """INV-2 контракта регистра: `mass_g >= 0`. Ни парсер, ни схема этого не ловят."""
+    cells = annual_fixture_canon_cells()
+    cells["D4"] = -100
+    with pytest.raises(LoadRejectedError) as exc:
+        _payload(cells, plan_kind="Годовой", source_file="f.xlsx")
+    message = str(exc.value)
+    assert "Масса вне допустимого диапазона" in message
+    assert "ВЭД / Бриллианты / 2026-01" in message  # координата в терминах измерений
+
+
+def test_mass_beyond_column_range_rejected() -> None:
+    """Значение больше DECIMAL(18,2) на MS SQL дало бы `DataError` → 500. Ловим до записи.
+
+    Через файл сюда уже не попасть — величину сверх `MASS_MAX` отсекает парсер (там есть
+    координаты ячейки, сообщение полезнее). Строку собираем руками: проверка записи —
+    страховка на случай, если payload придёт не из парсера (F6, автозагрузка).
+    """
+    rows = [
+        PlanOutputRow(
+            period=date(2026, 1, 1),
+            indicator_code="План выпуска",
+            plan_kind_code="Годовой",
+            direction_code="ВЭД",
+            analytic_group_code="Бриллианты",
+            mass_g=MASS_MAX + Decimal("0.01"),
+        )
+    ]
+    meta = BatchMeta(
+        param_year=2026, param_plan_kind="Годовой", source_file="f.xlsx", row_count=1
+    )
+    with pytest.raises(LoadRejectedError, match="Масса вне допустимого диапазона"):
+        build_write_payload(rows, meta, loaded_by=LOADED_BY, dimensions=DIMENSIONS)
+
+
+def test_zero_mass_is_allowed() -> None:
+    """Явно указанный ноль — значение, а не отсутствие строки (граница INV-2)."""
+    cells = annual_fixture_canon_cells()
+    cells["D4"] = 0
+    payload = _payload(cells, plan_kind="Годовой", source_file="f.xlsx")
+    assert Decimal("0.00") in [fact["mass_g"] for fact in payload.facts]
+
+
+def test_all_problem_classes_reported_together() -> None:
+    """Неизвестная группа и неизвестное направление в одном файле — одно сообщение на оба."""
+    cells = annual_fixture_unknown_direction_cells()
+    cells["A5"] = "Обручальные кольца"
+    with pytest.raises(LoadRejectedError) as exc:
+        _payload(cells, plan_kind="Годовой", source_file="f.xlsx")
+    message = str(exc.value)
+    assert "Аналитические группы не найдены" in message
+    assert "Направления не найдены" in message
+
+
+# --- поля версии (FR-017, FR-019, FR-020) -----------------------------------
+
+
+def test_row_count_equals_number_of_facts() -> None:
+    """INV-A на уровне payload: row_count журнала == числу строк регистра."""
+    payload = _payload(
+        annual_fixture_canon_cells(), plan_kind="Годовой", source_file="f.xlsx"
+    )
+    assert payload.batch["row_count"] == len(payload.facts)
+    assert payload.batch["status"] == STATUS_SUCCEEDED
+    assert payload.batch["loaded_by"] == LOADED_BY
+
+
+def test_as_of_parameter_overrides_file_label() -> None:
+    """Явный параметр перекрывает «На 21.07» из файла (Clarifications Q4)."""
+    payload = _payload(
+        operational_fixture_cells(),
+        plan_kind="Оперативный",
+        source_file="f.xlsx",
+        as_of_override=date(2026, 7, 25),
+    )
+    assert payload.batch["as_of"] == date(2026, 7, 25)
+
+
+def test_as_of_taken_from_file_when_parameter_absent() -> None:
+    payload = _payload(
+        operational_fixture_cells(), plan_kind="Оперативный", source_file="f.xlsx"
+    )
+    assert payload.batch["as_of"] == date(2026, 7, 21)
+
+
+def test_annual_as_of_is_null_without_parameter() -> None:
+    payload = _payload(
+        annual_fixture_canon_cells(), plan_kind="Годовой", source_file="f.xlsx"
+    )
+    assert payload.batch["as_of"] is None
+
+
+def test_file_without_plan_values_is_rejected() -> None:
+    """Только агрегаты → 0 листовых фактов → отказ, а не пустая версия (FR-019)."""
+    with pytest.raises(LoadRejectedError) as exc:
+        _payload(
+            annual_fixture_aggregates_only_cells(), plan_kind="Годовой", source_file="f.xlsx"
+        )
+    assert "ни одного планового значения" in str(exc.value)
+
+
+def test_source_file_normalized_to_column_length() -> None:
+    """Имя файла обрезается под NVARCHAR(400), пустое — заменяется, а не роняет загрузку."""
+    long_name = "и" * 500 + ".xlsx"
+    payload = _payload(
+        annual_fixture_canon_cells(), plan_kind="Годовой", source_file=long_name
+    )
+    assert len(payload.batch["source_file"]) == 400
+
+    payload_empty = _payload(
+        annual_fixture_canon_cells(), plan_kind="Годовой", source_file=""
+    )
+    assert payload_empty.batch["source_file"] == "unknown.xlsx"
+
+
+def test_mass_is_decimal_with_two_decimals() -> None:
+    """Ресурс — Decimal с 2 знаками (контракт), а не float: округление уже сделал парсер."""
+    payload = _payload(
+        annual_fixture_canon_cells(), plan_kind="Годовой", source_file="f.xlsx"
+    )
+    masses = [fact["mass_g"] for fact in payload.facts]
+    assert all(isinstance(mass, Decimal) for mass in masses)
+    assert all(-mass.as_tuple().exponent == 2 for mass in masses)

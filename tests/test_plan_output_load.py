@@ -1,0 +1,490 @@
+"""Эндпоинт загрузки плана выпуска (F4) — запись, версии, отказы.
+
+specs/003-zapis-plana-v-registr/spec.md: US1 (загрузка), US2 (версии и «текущий план»),
+US3 (отказ без частичной записи). Инварианты INV-A…INV-F — data-model.md §6.
+
+БД тестов — SQLite с включённым `PRAGMA foreign_keys` (фикстура `planning_sessionmaker`),
+справочники засеяны как после миграций 0002 + 0003.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import date, datetime
+from decimal import Decimal
+from unittest import mock
+
+import pytest
+from sqlalchemy import func, select, update
+
+from app.planning import writer
+from app.planning.parser import parse_plan_output
+from app.planning.queries import current_plan_statement
+from app.planning.writer import LoadRejectedError, load_dimension_index
+from db.models import LoadBatch, PlanOutputFact
+from tests.conftest import make_token
+from tests.fixtures_planning import (
+    annual_fixture_aggregates_only_cells,
+    annual_fixture_astronomic_mass_cells,
+    annual_fixture_canon_cells,
+    annual_fixture_case_mismatch_group_cells,
+    annual_fixture_duplicate_tuple_cells,
+    annual_fixture_negative_mass_cells,
+    annual_fixture_non_numeric_mass_cells,
+    annual_fixture_unknown_direction_cells,
+    annual_fixture_unknown_group_cells,
+    annual_fixture_unrecognized_header_cells,
+    operational_fixture_cells,
+    operational_fixture_invalid_as_of_cells,
+    workbook_bytes,
+)
+
+URL = "/api/v1/fin-plan/plan-output/load"
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _upload(cells: dict[str, object], filename: str = "ФинПланГод26.xlsx") -> dict:
+    return {"file": (filename, workbook_bytes(cells), XLSX_MIME)}
+
+
+async def _counts(sessionmaker) -> tuple[int, int]:
+    """(строк регистра, записей журнала) — обе величины нужны, чтобы доказать «нет следа»."""
+    async with sessionmaker() as session:
+        facts = (
+            await session.execute(select(func.count()).select_from(PlanOutputFact))
+        ).scalar_one()
+        batches = (
+            await session.execute(select(func.count()).select_from(LoadBatch))
+        ).scalar_one()
+    return facts, batches
+
+
+# --- US1: загрузка утверждённого плана --------------------------------------
+
+
+async def test_annual_load_writes_all_leaf_facts(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Годовой файл: записаны все листовые факты, агрегаты отброшены, сводка верна."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(annual_fixture_canon_cells()),
+        data={"year": "2026", "plan_kind": "Годовой"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["row_count"] == 9
+    assert body["param_year"] == 2026
+    assert body["param_plan_kind"] == "Годовой"
+    assert body["as_of"] is None
+    assert body["source_file"] == "ФинПланГод26.xlsx"
+    assert body["loaded_by"] == "user@karatov.co"  # из JWT, не из формы
+    assert body["loaded_at"]
+
+    async with planning_sessionmaker() as session:
+        rows = (await session.execute(select(PlanOutputFact))).scalars().all()
+        batch = (await session.get(LoadBatch, body["load_batch_id"]))
+
+    # INV-A: row_count журнала == фактическому числу строк версии.
+    assert len(rows) == batch.row_count == body["row_count"]
+    assert batch.status == "succeeded"
+    assert {row.load_batch_id for row in rows} == {body["load_batch_id"]}
+    # INV-F: в регистре КОД зеркала, а не метка из Excel (блокер F4 №1).
+    assert {row.analytic_group_code for row in rows} == {"00001", "00003", "00005"}
+    # Направления — канон «ОПТ» (миграция 0003), агрегатного «ИТОГ» в регистре нет.
+    assert {row.direction_code for row in rows} == {"ВЭД", "ОПТ заявки", "ОПТ остатки"}
+    assert Decimal("100.01") in {row.mass_g for row in rows}
+
+
+async def test_operational_load_uses_sentinel_direction_and_file_as_of(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Оперативный файл: направление-сентинел «Итого», дата версии из метки «На 21.07»."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(operational_fixture_cells(), "ФинПланОпер_21.07.xlsx"),
+        data={"year": "2026", "plan_kind": "Оперативный"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["as_of"] == "2026-07-21"
+
+    async with planning_sessionmaker() as session:
+        rows = (await session.execute(select(PlanOutputFact))).scalars().all()
+    assert len(rows) == 3
+    assert {row.direction_code for row in rows} == {"Итого"}
+
+
+async def test_as_of_parameter_overrides_file(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Clarifications Q4: явный параметр перекрывает дату из файла."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(operational_fixture_cells(), "оп.xlsx"),
+        data={"year": "2026", "plan_kind": "Оперативный", "as_of": "2026-07-25"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["as_of"] == "2026-07-25"
+
+    async with planning_sessionmaker() as session:
+        batch = (await session.execute(select(LoadBatch))).scalars().one()
+    assert batch.as_of == date(2026, 7, 25)
+
+
+async def test_load_requires_authentication(planning_client, planning_sessionmaker) -> None:
+    """Гард на роутере (принцип VI): без токена — 401 и ни одной записи."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(annual_fixture_canon_cells()),
+        data={"year": "2026", "plan_kind": "Годовой"},
+    )
+
+    assert response.status_code == 401
+    assert await _counts(planning_sessionmaker) == (0, 0)
+
+
+async def test_client_cannot_set_loaded_by(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """FR-003: автор — из токена. Поля формы `loaded_by`/`status` не существует, попытка
+    передать их не должна ни приниматься, ни ломать загрузку."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(annual_fixture_canon_cells()),
+        data={
+            "year": "2026",
+            "plan_kind": "Годовой",
+            "loaded_by": "самозванец@example.com",
+            "status": "failed",
+        },
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["loaded_by"] == "user@karatov.co"
+
+    async with planning_sessionmaker() as session:
+        batch = (await session.execute(select(LoadBatch))).scalars().one()
+    assert batch.loaded_by == "user@karatov.co"
+    assert batch.status == "succeeded"
+
+
+async def test_unknown_plan_kind_is_request_shape_error(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """422 остаётся за формой запроса — так клиент отличает её от «файл не принят» (400)."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(annual_fixture_canon_cells()),
+        data={"year": "2026", "plan_kind": "Квартальный"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 422
+    assert await _counts(planning_sessionmaker) == (0, 0)
+
+
+# --- US2: версии и «текущий план» -------------------------------------------
+
+
+async def _load_annual(client, auth_headers) -> dict:
+    response = await client.post(
+        URL,
+        files=_upload(annual_fixture_canon_cells()),
+        data={"year": "2026", "plan_kind": "Годовой"},
+        headers=auth_headers,
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def test_repeated_load_creates_new_version_keeping_previous(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """INV-C: append-only — прежняя версия цела, новая добавлена (принцип III)."""
+    first = await _load_annual(planning_client, auth_headers)
+    second = await _load_annual(planning_client, auth_headers)
+
+    assert first["load_batch_id"] != second["load_batch_id"]
+
+    async with planning_sessionmaker() as session:
+        total = (
+            await session.execute(select(func.count()).select_from(PlanOutputFact))
+        ).scalar_one()
+        first_version = (
+            await session.execute(
+                select(func.count())
+                .select_from(PlanOutputFact)
+                .where(PlanOutputFact.load_batch_id == first["load_batch_id"])
+            )
+        ).scalar_one()
+
+    assert total == 18
+    assert first_version == 9  # строки первой версии не тронуты
+
+
+async def test_current_plan_returns_only_latest_version(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """INV-D: «текущий план» = max(loaded_at) по кортежу измерений (правило контракта)."""
+    await _load_annual(planning_client, auth_headers)
+    second = await _load_annual(planning_client, auth_headers)
+
+    async with planning_sessionmaker() as session:
+        current = (await session.execute(current_plan_statement())).all()
+
+    assert len(current) == 9  # по одной строке на кортеж измерений
+    assert {row.load_batch_id for row in current} == {second["load_batch_id"]}
+
+
+async def test_current_plan_ordered_by_loaded_at_not_by_id(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Правило — именно `max(loaded_at)`, а не «последний по id».
+
+    На SQLite `loaded_at` имеет секундную точность, поэтому обе версии обычно получают одно и
+    то же время, и предыдущий тест доказывает лишь тай-брейк по `id`. Здесь время первой версии
+    сдвигается ВПЕРЁД: если бы правило опиралось на `id`, текущей осталась бы вторая.
+    """
+    first = await _load_annual(planning_client, auth_headers)
+    second = await _load_annual(planning_client, auth_headers)
+
+    async with planning_sessionmaker() as session:
+        await session.execute(
+            update(LoadBatch)
+            .where(LoadBatch.id == first["load_batch_id"])
+            .values(loaded_at=datetime(2030, 1, 1, 12, 0, 0))
+        )
+        await session.commit()
+        current = (await session.execute(current_plan_statement())).all()
+
+    assert {row.load_batch_id for row in current} == {first["load_batch_id"]}
+    assert second["load_batch_id"] > first["load_batch_id"]  # id больше, но версия не текущая
+
+
+async def test_current_plan_keeps_rows_missing_from_the_newer_version(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """INV-I: правило работает на кортеж, а не на версию целиком.
+
+    Строка, которой в новой версии нет, остаётся в «текущем плане» из прежней — прямое
+    следствие append-only: загрузка не объявляет отсутствующие строки удалёнными. Семантика
+    важна для F5 (сверка), поэтому пришпилена тестом до того, как на неё начнут опираться.
+    """
+    full = await _load_annual(planning_client, auth_headers)
+
+    # Вторая версия — тот же файл без блока «ОПТ остатки» (Цепи за январь и февраль).
+    partial_cells = {
+        key: value
+        for key, value in annual_fixture_canon_cells().items()
+        if key not in {"A12", "D12", "E12", "P12", "A13", "D13", "E13", "P13"}
+    }
+    response = await planning_client.post(
+        URL,
+        files=_upload(partial_cells),
+        data={"year": "2026", "plan_kind": "Годовой"},
+        headers=auth_headers,
+    )
+    assert response.status_code == 201, response.text
+    partial = response.json()
+    assert partial["row_count"] == 7  # 9 минус 2 строки «ОПТ остатки»
+
+    async with planning_sessionmaker() as session:
+        current = (await session.execute(current_plan_statement())).all()
+
+    by_batch: dict[int, set[str]] = {}
+    for row in current:
+        by_batch.setdefault(row.load_batch_id, set()).add(row.direction_code)
+
+    assert len(current) == 9  # все 9 кортежей по-прежнему в текущем плане
+    assert by_batch[partial["load_batch_id"]] == {"ВЭД", "ОПТ заявки"}
+    assert by_batch[full["load_batch_id"]] == {"ОПТ остатки"}  # уцелело из прежней версии
+
+
+# --- US3: отказы без частичной записи ---------------------------------------
+
+REJECTED_CASES = [
+    pytest.param(
+        b"not an xlsx at all",
+        "Годовой",
+        "не является корректным .xlsx",
+        id="not-xlsx",
+    ),
+    pytest.param(
+        workbook_bytes(annual_fixture_unrecognized_header_cells()),
+        "Годовой",
+        "Нераспознанный заголовок столбца",
+        id="unrecognized-header",
+    ),
+    pytest.param(
+        workbook_bytes(annual_fixture_unknown_group_cells()),
+        "Годовой",
+        "не найдены в справочнике",
+        id="unknown-analytic-group",
+    ),
+    pytest.param(
+        workbook_bytes(annual_fixture_case_mismatch_group_cells()),
+        "Годовой",
+        "Серебро акция",
+        id="analytic-group-case-mismatch",
+    ),
+    pytest.param(
+        workbook_bytes(annual_fixture_non_numeric_mass_cells()),
+        "Годовой",
+        "нечисловое значение",
+        id="non-numeric-mass",
+    ),
+    pytest.param(
+        workbook_bytes(annual_fixture_duplicate_tuple_cells()),
+        "Годовой",
+        "Повторяющийся кортеж измерений",
+        id="duplicate-tuple",
+    ),
+    pytest.param(
+        workbook_bytes(annual_fixture_aggregates_only_cells()),
+        "Годовой",
+        "ни одного планового значения",
+        id="no-plan-values",
+    ),
+    pytest.param(
+        workbook_bytes(operational_fixture_invalid_as_of_cells()),
+        "Оперативный",
+        "Некорректная дата версии",
+        id="invalid-as-of",
+    ),
+    pytest.param(
+        workbook_bytes(annual_fixture_unknown_direction_cells()),
+        "Годовой",
+        "Направления не найдены в справочнике",
+        id="unknown-direction",
+    ),
+    pytest.param(
+        workbook_bytes(annual_fixture_negative_mass_cells()),
+        "Годовой",
+        "Масса вне допустимого диапазона",
+        id="negative-mass",
+    ),
+    pytest.param(
+        workbook_bytes(annual_fixture_astronomic_mass_cells()),
+        "Годовой",
+        "Значение массы вне допустимого диапазона",
+        id="astronomic-mass",
+    ),
+]
+
+
+@pytest.mark.parametrize(("content", "plan_kind", "expected"), REJECTED_CASES)
+async def test_defective_file_rejected_without_any_write(
+    planning_client,
+    planning_sessionmaker,
+    auth_headers,
+    content: bytes,
+    plan_kind: str,
+    expected: str,
+) -> None:
+    """SC-002 / INV-B: 400 с внятной причиной, и ни строк регистра, ни записей журнала."""
+    before = await _counts(planning_sessionmaker)
+
+    response = await planning_client.post(
+        URL,
+        files={"file": ("plan.xlsx", content, XLSX_MIME)},
+        data={"year": "2026", "plan_kind": plan_kind},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 400, response.text
+    assert expected in response.json()["detail"]
+    assert await _counts(planning_sessionmaker) == before == (0, 0)
+
+
+async def test_integrity_error_branch_rolls_back_and_hides_db_internals(
+    planning_sessionmaker,
+) -> None:
+    """Страховочная ветка отката: рассинхрон справочника между чтением индекса и вставкой.
+
+    Прикладная проверка измерений (FR-010) сделала эту ветку недостижимой через HTTP — но
+    сама ветка осталась единственной защитой от рассинхрона, и без теста путь отката
+    (принцип III) не покрыт. Подсовываем индекс, который «разрешает» направление,
+    отсутствующее в БД, и проверяем: отказ прикладной, детали БД наружу не ушли, следа нет.
+    """
+    rows, meta = parse_plan_output(
+        workbook_bytes(annual_fixture_canon_cells()),
+        plan_kind="Годовой",
+        year=2026,
+        source_file="f.xlsx",
+    )
+    async with planning_sessionmaker() as session:
+        real = await load_dimension_index(session)
+        desynced = replace(real, directions=real.directions | {"Направления-призрак"})
+        ghost_rows = [
+            replace(row, direction_code="Направления-призрак") if index == 0 else row
+            for index, row in enumerate(rows)
+        ]
+
+        with pytest.raises(LoadRejectedError) as exc:
+            await _write_with_index(session, ghost_rows, meta, desynced)
+
+        assert "целостности БД" in str(exc.value)
+        # Ни имени базы/схемы/таблицы, ни имени констрейнта из драйвера — только в логе.
+        assert "fk_plan_output_fact" not in str(exc.value)
+        assert not session.in_transaction()
+
+    assert await _counts(planning_sessionmaker) == (0, 0)
+
+
+async def _write_with_index(session, rows, meta, dimensions):
+    """`write_plan_version` с подменённым индексом справочников (иначе он читает БД сам)."""
+    with mock.patch.object(writer, "load_dimension_index", return_value=dimensions):
+        return await writer.write_plan_version(session, rows, meta, loaded_by="tester")
+
+
+async def test_loaded_by_truncated_to_column_length(
+    planning_client, planning_sessionmaker
+) -> None:
+    """`loaded_by` — NVARCHAR(255). Длинный e-mail в токене не должен ронять загрузку.
+
+    На SQLite длина не проверяется, поэтому без явной обрезки дефект был бы виден только
+    на боевом MS SQL.
+    """
+    long_email = "и" * 300 + "@karatov.co"
+    headers = {"Authorization": f"Bearer {make_token(email=long_email)}"}
+
+    response = await planning_client.post(
+        URL,
+        files=_upload(annual_fixture_canon_cells()),
+        data={"year": "2026", "plan_kind": "Годовой"},
+        headers=headers,
+    )
+
+    assert response.status_code == 201, response.text
+    async with planning_sessionmaker() as session:
+        batch = (await session.execute(select(LoadBatch))).scalars().one()
+    assert len(batch.loaded_by) == 255
+
+
+async def test_rejection_after_successful_load_keeps_previous_version_intact(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Отказ второй загрузки не трогает уже записанную версию (частичной записи нет)."""
+    first = await _load_annual(planning_client, auth_headers)
+    before = await _counts(planning_sessionmaker)
+
+    response = await planning_client.post(
+        URL,
+        files=_upload(annual_fixture_unknown_group_cells()),
+        data={"year": "2026", "plan_kind": "Годовой"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 400
+    assert await _counts(planning_sessionmaker) == before == (9, 1)
+
+    async with planning_sessionmaker() as session:
+        batch = await session.get(LoadBatch, first["load_batch_id"])
+    assert batch.row_count == 9

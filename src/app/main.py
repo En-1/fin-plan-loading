@@ -15,7 +15,7 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from app.auth import current_user
 from app.config import get_settings
-from app.routers import auth_proxy, dictionaries, health
+from app.routers import auth_proxy, dictionaries, health, plan_output
 
 logger = logging.getLogger("fin_plan.app")
 
@@ -51,6 +51,13 @@ app.include_router(
     dictionaries.router,
     prefix=f"{API_PREFIX}/dictionaries",
     tags=["dictionaries"],
+    dependencies=[Depends(current_user)],
+)
+# Регистр «План выпуска»: единственный путь записи плановых показателей (принцип II).
+app.include_router(
+    plan_output.router,
+    prefix=f"{API_PREFIX}/plan-output",
+    tags=["plan-output"],
     dependencies=[Depends(current_user)],
 )
 

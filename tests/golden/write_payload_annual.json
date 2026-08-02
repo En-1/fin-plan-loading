@@ -1,0 +1,85 @@
+{
+  "batch": {
+    "loaded_by": "analyst@karatov.co",
+    "source_file": "ФинПланГод26.xlsx",
+    "param_year": 2026,
+    "param_plan_kind": "Годовой",
+    "as_of": null,
+    "row_count": 9,
+    "status": "succeeded"
+  },
+  "facts": [
+    {
+      "period": "2026-01-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Годовой",
+      "direction_code": "ВЭД",
+      "analytic_group_code": "00001",
+      "mass_g": "100.01"
+    },
+    {
+      "period": "2026-02-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Годовой",
+      "direction_code": "ВЭД",
+      "analytic_group_code": "00001",
+      "mass_g": "200.00"
+    },
+    {
+      "period": "2026-01-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Годовой",
+      "direction_code": "ВЭД",
+      "analytic_group_code": "00003",
+      "mass_g": "50.10"
+    },
+    {
+      "period": "2026-02-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Годовой",
+      "direction_code": "ВЭД",
+      "analytic_group_code": "00003",
+      "mass_g": "60.24"
+    },
+    {
+      "period": "2026-01-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Годовой",
+      "direction_code": "ОПТ заявки",
+      "analytic_group_code": "00001",
+      "mass_g": "10.00"
+    },
+    {
+      "period": "2026-02-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Годовой",
+      "direction_code": "ОПТ заявки",
+      "analytic_group_code": "00001",
+      "mass_g": "20.00"
+    },
+    {
+      "period": "2026-01-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Годовой",
+      "direction_code": "ОПТ заявки",
+      "analytic_group_code": "00005",
+      "mass_g": "5.00"
+    },
+    {
+      "period": "2026-01-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Годовой",
+      "direction_code": "ОПТ остатки",
+      "analytic_group_code": "00005",
+      "mass_g": "1.23"
+    },
+    {
+      "period": "2026-02-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Годовой",
+      "direction_code": "ОПТ остатки",
+      "analytic_group_code": "00005",
+      "mass_g": "2.00"
+    }
+  ]
+}

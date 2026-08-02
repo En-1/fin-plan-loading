@@ -1,0 +1,37 @@
+{
+  "batch": {
+    "loaded_by": "analyst@karatov.co",
+    "source_file": "ФинПланОпер_21.07.xlsx",
+    "param_year": 2026,
+    "param_plan_kind": "Оперативный",
+    "as_of": "2026-07-21",
+    "row_count": 3,
+    "status": "succeeded"
+  },
+  "facts": [
+    {
+      "period": "2026-07-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Оперативный",
+      "direction_code": "Итого",
+      "analytic_group_code": "00001",
+      "mass_g": "100.00"
+    },
+    {
+      "period": "2026-08-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Оперативный",
+      "direction_code": "Итого",
+      "analytic_group_code": "00001",
+      "mass_g": "200.00"
+    },
+    {
+      "period": "2026-07-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Оперативный",
+      "direction_code": "Итого",
+      "analytic_group_code": "00002",
+      "mass_g": "50.00"
+    }
+  ]
+}

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from numbers import Number
 
 INDICATOR_CODE = "План выпуска"
@@ -29,6 +29,13 @@ MONTHS: dict[str, int] = {
 
 YEAR_COLUMN_LABEL = "Год"
 
+#: Границы ресурса `mass_g` (DECIMAL(18,2) в регистре). Ноль допустим — явно указанный ноль
+#: это значение; отрицательная масса — нет (INV-2 контракта регистра). Живут здесь, а не в
+#: `writer`, потому что нужны обеим сторонам: парсер отсекает величину, при которой падает
+#: сама конвертация в Decimal, writer — знаковую/диапазонную проверку перед записью.
+MASS_MIN = Decimal("0")
+MASS_MAX = Decimal("9999999999999999.99")
+
 ANNUAL_AGGREGATE_DIRECTION = "ИТОГ"
 
 _AS_OF_PATTERN = re.compile(r"[Нн]а\s+(\d{1,2})\.(\d{1,2})")
@@ -41,6 +48,21 @@ def round_mass(value: object) -> Decimal:
 
 def is_number(value: object) -> bool:
     return isinstance(value, Number) and not isinstance(value, bool)
+
+
+def is_mass_representable(value: object) -> bool:
+    """Влезает ли значение ячейки в диапазон ресурса — проверка ДО квантования.
+
+    `round_mass` на величинах порядка 1e26 и выше бросает `decimal.InvalidOperation`
+    (не хватает точности контекста), то есть отказ ушёл бы мимо контракта. Здесь же
+    отсекаются `inf`/`NaN`: сравнивать их с границей нельзя — `Decimal` бросил бы
+    `InvalidOperation` уже на самом сравнении.
+    """
+    try:
+        magnitude = abs(Decimal(str(value)))
+    except (InvalidOperation, ValueError):
+        return False
+    return magnitude.is_finite() and magnitude <= MASS_MAX
 
 
 def parse_as_of_label(label: str, year: int) -> tuple[int, int] | None:

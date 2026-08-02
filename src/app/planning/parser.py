@@ -20,8 +20,10 @@ from openpyxl.worksheet.worksheet import Worksheet
 from app.planning.layouts import (
     ANNUAL_AGGREGATE_DIRECTION,
     INDICATOR_CODE,
+    MASS_MAX,
     MONTHS,
     YEAR_COLUMN_LABEL,
+    is_mass_representable,
     is_number,
     parse_as_of_label,
     round_mass,
@@ -222,9 +224,22 @@ def _validate_month_cells_numeric(
 ) -> None:
     for col_idx in month_cols:
         value = cells.get(col_idx)
-        if value is not None and not is_number(value):
+        if value is None:
+            continue
+        if not is_number(value):
             raise ParsingError(
                 f"Ячейка массы содержит нечисловое значение: {value!r}",
+                sheet=sheet_name,
+                row=row_idx,
+                column=_col_letter(col_idx),
+            )
+        # Величину проверяем ДО round_mass: на значениях порядка 1e26 и выше `quantize`
+        # бросает decimal.InvalidOperation — необработанное исключение вместо отказа по
+        # контракту (тот же дефект детерминированности, что и «На 32.13»). Знак и точный
+        # диапазон ресурса проверяет запись (F4) — там есть кортеж измерений для сообщения.
+        if not is_mass_representable(value):
+            raise ParsingError(
+                f"Значение массы вне допустимого диапазона (не более {MASS_MAX}): {value!r}",
                 sheet=sheet_name,
                 row=row_idx,
                 column=_col_letter(col_idx),
@@ -287,7 +302,18 @@ def _parse_operational(
         parsed = parse_as_of_label(label, year) if isinstance(label, str) else None
         if parsed is not None:
             day, month = parsed
-            as_of = date(year, month, day)
+            # Регулярка проверяет только форму «На ДД.ММ», но не календарь: «На 32.13»
+            # ей соответствует. Без обёртки date() бросил бы ValueError — необработанное
+            # исключение вместо детерминированного отказа (контракт PR-REJECT, принцип IV).
+            try:
+                as_of = date(year, month, day)
+            except ValueError as exc:
+                raise ParsingError(
+                    f"Некорректная дата версии «{str(label).strip()}»",
+                    sheet=worksheet.title,
+                    row=next_row_idx,
+                    column="A",
+                ) from exc
         else:
             pending_row = (next_row_idx, next_values)
 

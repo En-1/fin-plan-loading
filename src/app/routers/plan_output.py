@@ -14,13 +14,24 @@ import logging
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import CurrentUser, RequiredUser
+from app.planning.export import build_batches_workbook
 from app.planning.models import ParsingError
 from app.planning.parser import parse_plan_output
-from app.planning.queries import plan_output_dictionaries
+from app.planning.queries import (
+    BatchNotFoundError,
+    batch_row_to_jsonable,
+    batch_summary_to_jsonable,
+    count_batch_rows,
+    fetch_batch_rows,
+    latest_load_batches,
+    plan_output_dictionaries,
+    validate_batch_ids,
+)
 from app.planning.reconciliation import (
     ReconciliationNotFoundError,
     ReconciliationRejectedError,
@@ -156,3 +167,93 @@ async def reconcile_plan_output(
         len(report.row_discrepancies),
     )
     return report_to_jsonable(report)
+
+
+def _parse_batch_ids(raw: str) -> list[int]:
+    """`"1,2,3"` → `[1, 2, 3]`; 1–3 закреплённых `id` версий (F7.1, `research.md` R4)."""
+    parts = [p.strip() for p in raw.split(",") if p.strip() != ""]
+    if not parts:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "batch_ids не может быть пустым"
+        )
+    if len(parts) > 3:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "batch_ids допускает не более 3 значений"
+        )
+    try:
+        return [int(p) for p in parts]
+    except ValueError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "batch_ids должен быть списком целых чисел через запятую",
+        ) from exc
+
+
+@router.get("/batches", status_code=status.HTTP_200_OK)
+async def get_load_batches(
+    limit: int = Query(1, ge=1, le=3, description="Сколько последних загрузок вернуть"),
+    _user: CurrentUser = RequiredUser,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """N последних версий регистра (F7.1) — резолв «последних N» в конкретные `id`.
+
+    Дальнейшие вызовы (`/batches/rows`, `/batches/export`) принимают эти `id` явно, а не повторяют
+    резолв — иначе набор версий мог бы измениться между показом и скачиванием (`research.md` R4).
+    """
+    batches = await latest_load_batches(session, limit)
+    return {"batches": [batch_summary_to_jsonable(b) for b in batches]}
+
+
+@router.get("/batches/rows", status_code=status.HTTP_200_OK)
+async def get_batch_rows(
+    batch_ids: str = Query(..., description="Id версий через запятую, 1–3 значения"),
+    limit: int = Query(100, ge=1, le=1000, description="Размер страницы"),
+    offset: int = Query(0, ge=0, description="Смещение страницы"),
+    _user: CurrentUser = RequiredUser,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Плоские строки закреплённых версий, постранично (F7.1) — только чтение.
+
+    `total` — сумма строк ВСЕХ указанных `batch_ids`, не только текущей страницы.
+    """
+    ids = _parse_batch_ids(batch_ids)
+    try:
+        await validate_batch_ids(session, ids)
+    except BatchNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+    total = await count_batch_rows(session, ids)
+    rows = await fetch_batch_rows(session, ids, limit=limit, offset=offset)
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "items": [batch_row_to_jsonable(r) for r in rows],
+    }
+
+
+@router.get("/batches/export", status_code=status.HTTP_200_OK)
+async def export_batches(
+    batch_ids: str = Query(..., description="Id версий через запятую, 1–3 значения"),
+    _user: CurrentUser = RequiredUser,
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    """Выгрузить ПОЛНЫЙ набор строк закреплённых версий файлом `.xlsx` (F7.1), без пагинации.
+
+    Тот же набор строк, что `/batches/rows` вернул бы без `limit`/`offset` — «показано» и
+    «выгружено» не должны расходиться (FR-007 спеки).
+    """
+    ids = _parse_batch_ids(batch_ids)
+    try:
+        await validate_batch_ids(session, ids)
+    except BatchNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+    rows = await fetch_batch_rows(session, ids)
+    content = build_batches_workbook(rows)
+    filename = f"plan-vypuska-{date.today().isoformat()}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

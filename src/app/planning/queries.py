@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import Select, func, select
@@ -23,6 +25,11 @@ from db.models import (
     PlanKind,
     PlanOutputFact,
 )
+
+
+class BatchNotFoundError(Exception):
+    """Один из запрошенных `batch_ids` не найден в журнале загрузок."""
+
 
 #: Кортеж измерений — натуральный ключ строки регистра (без версии).
 DIMENSION_COLUMNS = (
@@ -85,3 +92,130 @@ async def plan_output_dictionaries(session: AsyncSession) -> dict[str, list[dict
             for code, name, is_active in rows
         ]
     return result
+
+
+# ---------------------------------------------------------------------------
+# Просмотр и выгрузка загруженных версий (F7.1) — только чтение.
+# ---------------------------------------------------------------------------
+
+
+async def latest_load_batches(session: AsyncSession, limit: int) -> list[LoadBatch]:
+    """N последних версий по `loaded_at DESC` (тай-брейк `id DESC`, как в `current_plan_statement`).
+
+    Возвращает МЕНЬШЕ, чем `limit`, если версий в системе меньше — это штатный случай, не отказ.
+    """
+    stmt = (
+        select(LoadBatch)
+        .order_by(LoadBatch.loaded_at.desc(), LoadBatch.id.desc())
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def validate_batch_ids(session: AsyncSession, batch_ids: list[int]) -> None:
+    """Проверить, что все `batch_ids` существуют в журнале — иначе `BatchNotFoundError`.
+
+    Отдельно от чтения строк: и `/batches/rows`, и `/batches/export` должны отказывать одинаково
+    ДО того, как начнут читать (и тем более отдавать файлом) частичный результат.
+    """
+    found = set(
+        (
+            await session.execute(select(LoadBatch.id).where(LoadBatch.id.in_(batch_ids)))
+        )
+        .scalars()
+        .all()
+    )
+    missing = sorted(set(batch_ids) - found)
+    if missing:
+        raise BatchNotFoundError(f"Версия загрузки с id={missing[0]} не найдена")
+
+
+def _batch_rows_statement(batch_ids: list[int]) -> Select:
+    """Плоские строки закреплённых версий — join к `LoadBatch`/`AnalyticGroup`, отсортировано."""
+    return (
+        select(
+            PlanOutputFact.load_batch_id,
+            LoadBatch.loaded_at,
+            PlanOutputFact.period,
+            PlanOutputFact.indicator_code,
+            PlanOutputFact.plan_kind_code,
+            PlanOutputFact.direction_code,
+            PlanOutputFact.analytic_group_code,
+            AnalyticGroup.name.label("analytic_group_name"),
+            PlanOutputFact.mass_g,
+        )
+        .join(LoadBatch, LoadBatch.id == PlanOutputFact.load_batch_id)
+        .join(AnalyticGroup, AnalyticGroup.code == PlanOutputFact.analytic_group_code)
+        .where(PlanOutputFact.load_batch_id.in_(batch_ids))
+        .order_by(
+            PlanOutputFact.load_batch_id.desc(),
+            PlanOutputFact.period.asc(),
+            PlanOutputFact.direction_code.asc(),
+            PlanOutputFact.analytic_group_code.asc(),
+        )
+    )
+
+
+async def count_batch_rows(session: AsyncSession, batch_ids: list[int]) -> int:
+    """Суммарное число строк закреплённых версий (не только текущей страницы)."""
+    stmt = (
+        select(func.count())
+        .select_from(PlanOutputFact)
+        .where(PlanOutputFact.load_batch_id.in_(batch_ids))
+    )
+    return (await session.execute(stmt)).scalar_one()
+
+
+async def fetch_batch_rows(
+    session: AsyncSession,
+    batch_ids: list[int],
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    """Строки закреплённых версий; без `limit` — ВСЕ строки (для выгрузки файлом)."""
+    stmt = _batch_rows_statement(batch_ids).offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    rows = (await session.execute(stmt)).all()
+    return [
+        {
+            "load_batch_id": r.load_batch_id,
+            "loaded_at": r.loaded_at,
+            "period": r.period,
+            "indicator_code": r.indicator_code,
+            "plan_kind_code": r.plan_kind_code,
+            "direction_code": r.direction_code,
+            "analytic_group_code": r.analytic_group_code,
+            "analytic_group_name": r.analytic_group_name,
+            "mass_g": r.mass_g,
+        }
+        for r in rows
+    ]
+
+
+def batch_summary_to_jsonable(batch: LoadBatch) -> dict[str, Any]:
+    """Сериализовать сводку версии для JSON-ответа `/batches` — даты ISO, как в остальных ответах."""
+    return {
+        "id": batch.id,
+        "loaded_at": batch.loaded_at.isoformat(),
+        "loaded_by": batch.loaded_by,
+        "source_file": batch.source_file,
+        "param_year": batch.param_year,
+        "param_plan_kind": batch.param_plan_kind,
+        "as_of": batch.as_of.isoformat() if batch.as_of else None,
+        "row_count": batch.row_count,
+    }
+
+
+def batch_row_to_jsonable(row: dict[str, Any]) -> dict[str, Any]:
+    """Сериализовать строку `fetch_batch_rows` для JSON-ответа: `Decimal`/даты — как везде."""
+
+    def _value(value: Any) -> Any:
+        if isinstance(value, Decimal):
+            return str(value)
+        if isinstance(value, date):  # datetime — подкласс date, отдельная проверка не нужна
+            return value.isoformat()
+        return value
+
+    return {key: _value(value) for key, value in row.items()}

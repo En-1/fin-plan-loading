@@ -13,12 +13,14 @@ import { getEmailFromToken, getToken, logout } from "./api";
 import DictsPage from "./pages/DictsPage";
 import LoginPage from "./pages/LoginPage";
 import PlanLoadPage from "./pages/PlanLoadPage";
+import PlansPage from "./pages/PlansPage";
 
 /** Единый реестр разделов: и меню, и маршруты строятся отсюда — нельзя добавить
  *  страницу в навигацию и забыть маршрут (или наоборот). */
 const NAV: { path: string; label: string; element: RouteObject["element"] }[] = [
   { path: "/dicts", label: "Справочники", element: <DictsPage /> },
   { path: "/plan-load", label: "Загрузка плана", element: <PlanLoadPage /> },
+  { path: "/plans", label: "Загруженные планы", element: <PlansPage /> },
 ];
 
 function RequireAuth({ children }: { children: React.ReactNode }) {

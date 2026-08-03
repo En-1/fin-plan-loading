@@ -294,3 +294,86 @@ export async function reconcilePlanOutput(
   form.set("load_batch_id", String(loadBatchId));
   return apiPostMultipart<ReconcileReport>(`${API}/plan-output/reconcile`, form);
 }
+
+// ─── План выпуска: просмотр и выгрузка загруженных версий (F7.1) ──────────────
+
+export interface BatchSummary {
+  id: number;
+  loaded_at: string;
+  loaded_by: string;
+  source_file: string;
+  param_year: number;
+  param_plan_kind: string;
+  as_of: string | null;
+  row_count: number;
+}
+
+export interface PlanRow {
+  load_batch_id: number;
+  loaded_at: string;
+  period: string;
+  indicator_code: string;
+  plan_kind_code: string;
+  direction_code: string;
+  analytic_group_code: string;
+  analytic_group_name: string;
+  mass_g: string;
+}
+
+export interface BatchRowsPage {
+  total: number;
+  limit: number;
+  offset: number;
+  items: PlanRow[];
+}
+
+/** N последних версий по `loaded_at DESC` — резолв «последних N» в закреплённые `id`. */
+export async function getLoadBatches(limit: 1 | 2 | 3): Promise<BatchSummary[]> {
+  const r = await apiGet<{ batches: BatchSummary[] }>(
+    `${API}/plan-output/batches?limit=${limit}`,
+  );
+  return r.batches;
+}
+
+/** Плоские строки закреплённых версий, постранично. `batchIds` — из `getLoadBatches`, НЕ пересчитывать. */
+export async function getBatchRows(
+  batchIds: number[],
+  limit: number,
+  offset: number,
+): Promise<BatchRowsPage> {
+  const p = new URLSearchParams({
+    batch_ids: batchIds.join(","),
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return apiGet<BatchRowsPage>(`${API}/plan-output/batches/rows?${p.toString()}`);
+}
+
+/**
+ * Скачать ПОЛНЫЙ набор строк закреплённых версий файлом. `fetch` + `Blob`, не `<a href>` —
+ * простая ссылка не понесёт `Authorization` и получит 401.
+ */
+export async function downloadBatchesExport(batchIds: number[]): Promise<void> {
+  const url = `${API}/plan-output/batches/export?batch_ids=${batchIds.join(",")}`;
+  const r = await fetch(url, { headers: authHeaders(false) });
+  if (r.status === 401) {
+    clearToken();
+    window.location.href = "/login";
+    throw new Error("Требуется вход");
+  }
+  if (!r.ok) throw new Error(await errorText(r));
+
+  const blob = await r.blob();
+  const disposition = r.headers.get("Content-Disposition") ?? "";
+  const match = /filename="([^"]+)"/.exec(disposition);
+  const filename = match?.[1] ?? "plan-vypuska.xlsx";
+
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+}

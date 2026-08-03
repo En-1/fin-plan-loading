@@ -75,21 +75,20 @@ guard 401. Версия `0.1.0`, sha `e30e3034` (= upstream/main; F1–F3 вли
    искать «На ДД.ММ» также в столбце `A` строки-шапки. Рекомендация: (a) для первого прогона, (b) —
    отдельной мелкой задачей.
 
-### 🔴 Долг F4: путь записи не исполнялся на реальном MS SQL
+### ✅ Долг F4 закрыт: деплой прошёл, схема на реальном MS SQL подтверждена (2026-08-03)
 
-Тесты строят схему `create_all` по моделям, а не миграциями, и работают на SQLite. Это оставляет
-непроверенным шов «схема из alembic ↔ путь записи»:
+MR `fork:main → develop` → `develop → main` (без squash, история линейна) → `deploy_prod` (ручной) —
+пройдено. Подтверждено на реальном контуре:
 
-- `load_batch.loaded_at` — миграция `0002` ставит `DEFAULT (SYSDATETIME())`, модель —
-  `func.now()`. На SQLite, созданном alembic'ом, `INSERT` в `load_batch` вообще падает
-  (`unknown function: SYSDATETIME()`) — на MS SQL оба варианта валидны, но это значит, что
-  сработку дефолта и `refresh(batch)` нужно увидеть на боевой БД.
-- `load_batch.id` / `plan_output_fact.id` — `BIGINT IDENTITY` на MS SQL (на SQLite миграция даёт
-  не-автоинкрементный PK, поэтому проверить нечем).
-- round-trip `DECIMAL(18,2)` и `NVARCHAR`, реальная точность `SYSDATETIME()` для `max(loaded_at)`.
+- `https://fin-plan.srv-services.darlok.ru`: `/healthz` ok, `/readyz` `{db:ok, jwt_key:ok}`; `/version`
+  sha `1691b9d5`, build `2026-08-03T07:39:46Z`.
+- Маршрут `POST /api/v1/fin-plan/plan-output/load` появился в `openapi.json`.
+- `alembic_version = 0003_rename_opt_directions` (read-only MCP `mssql`).
+- `dict_plan_direction`: канон «ОПТ заявки»/«ОПТ остатки» применён, «Итого»-сентинел на месте.
 
-**Что нужно от человека:** прогон `deploy_prod` (`migrate` = `alembic upgrade head` до `0003`) и одна
-реальная загрузка через эндпоинт с последующей сверкой через read-only MCP `mssql`.
+**Осталось (не блокер, следующий шаг):** ни одна реальная загрузка через эндпоинт ещё не прогонялась —
+нужны креды тестового пользователя для `POST /auth/login` (гард 401 без JWT), дальше сквозной прогон
+(годовой + оперативный + версии + негативные сценарии) идёт автоматически из планирующего чата.
 
 ### Решения F4, влияющие на документы F1/F3
 

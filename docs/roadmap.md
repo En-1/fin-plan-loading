@@ -44,13 +44,14 @@
 | **F1** дизайн | ✅ готов | `specs/001-registr-plan-vypuska/` (spec/plan/research/data-model/contracts×3) |
 | **F2** миграции | ✅ готов и **применён на реальном MS SQL** | `alembic_version = 0002_register_plan_output`; 6 таблиц, 5 FK, seed (`analytic_group 00001..00010`, direction 8 вкл. «Итого»); `load_batch.loaded_at DATETIME2 DEFAULT (sysdatetime())` — сверено read-only |
 | **F3** парсинг | ✅ готов | `src/app/planning/{models,layouts,parser}.py`, `specs/002-excel-parsing-plan-output/`, 56/56 тестов, `openpyxl==3.1.5` |
-| **F4** запись | ✅ реализован (ждёт прогона на реальном MS SQL) | `specs/003-zapis-plana-v-registr/`; `src/app/planning/{writer,queries}.py` + `src/app/routers/plan_output.py` + миграция `0003`; 111/111 тестов, ruff чисто, alembic upgrade→downgrade→upgrade на SQLite чисто |
+| **F4** запись | ✅ готов и **прогнан на реальном MS SQL** (2026-08-03) | `specs/003-zapis-plana-v-registr/`; `src/app/planning/{writer,queries}.py` + `src/app/routers/plan_output.py` + миграция `0003`; 111/111 тестов. Сквозной прогон: годовой 420 строк + оперативный 24, версионирование (864 факта / «текущий» 444), 13 негативных сценариев → ноль записей. Детали — ниже |
 | **F5** сверка | ✅ реализован (ждёт прогона на реальном MS SQL) | `specs/004-sverka-s-istochnikom/`; `src/app/planning/reconciliation.py` + `parser.extract_source_aggregates` + `POST /plan-output/reconcile`; 149/149 тестов (38 новых), ruff чист, mypy чист в части нового кода; допуск `max(0.01, 0.005×N)` подтверждён на реалистичной фикстуре — все контрольные суммы в допуске |
 
-**Развёрнутый контур:** `https://fin-plan.srv-services.darlok.ru` — `/healthz` ok, `/readyz` `{db:ok, jwt_key:ok}`,
-guard 401. Версия `0.1.0`, sha `e30e3034` (= upstream/main; F1–F3 влиты в upstream сквошем «Этапы 1-3»).
-**Эндпоинт загрузки** `POST /api/v1/fin-plan/plan-output/load` появится на контуре после деплоя F4 →
-сквозное тестирование «из приложения» возможно с этого момента.
+**Развёрнутый контур (на 2026-08-03):** `https://fin-plan.srv-services.darlok.ru` — `/healthz` ok,
+`/readyz` `{db:ok, jwt_key:ok}`, guard 401. Версия `0.1.0`, **sha `1691b9d5`**, `alembic_version = 0003`.
+Развёрнут эндпоинт `POST /api/v1/fin-plan/plan-output/load` (F4) — сквозной прогон на реальных данных
+выполнен. **`POST /plan-output/reconcile` (F5) на контуре ещё НЕТ** — появится после следующего деплоя;
+до него сверка на реальных данных не проверялась.
 
 ### Блокеры F4 — сняты реализацией
 

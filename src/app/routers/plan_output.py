@@ -20,6 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import CurrentUser, RequiredUser
 from app.planning.models import ParsingError
 from app.planning.parser import parse_plan_output
+from app.planning.reconciliation import (
+    ReconciliationNotFoundError,
+    ReconciliationRejectedError,
+    report_to_jsonable,
+    run_reconciliation,
+)
 from app.planning.writer import LoadRejectedError, write_plan_version
 from db.session import get_session
 
@@ -94,3 +100,44 @@ async def load_plan_output(
         "loaded_by": result.loaded_by,
         "source_file": result.source_file,
     }
+
+
+@router.post("/reconcile", status_code=status.HTTP_200_OK)
+async def reconcile_plan_output(
+    file: UploadFile = File(..., description="Excel-файл плана выпуска (.xlsx) — источник сверки"),
+    load_batch_id: int = Form(..., description="Идентификатор проверяемой версии загрузки"),
+    _user: CurrentUser = RequiredUser,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Сверить источник с ТЕКУЩЕЙ версией регистра — только чтение (F5, принцип IV).
+
+    Год и вид плана для разбора файла берутся ИЗ ЗАПИСИ ЖУРНАЛА `load_batch_id`, а не из формы
+    (Clarifications specs/004-sverka-s-istochnikom/spec.md) — устраняет класс ошибок «файл сверяется
+    не с тем годом/видом плана». Успех — всегда `200`, независимо от того, найдены расхождения или
+    нет (расхождение — часть штатного отчёта, принцип IV: не тихий успех). `404` — версия не найдена;
+    `400` — файл не принят (та же причина, что отклонила бы загрузку, либо несопоставленная метка
+    измерения); регистр/журнал сверка не изменяет ни в одном из случаев.
+    """
+    content = await file.read()
+    try:
+        report = await run_reconciliation(
+            session, load_batch_id=load_batch_id, file_bytes=content
+        )
+    except ReconciliationNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except (ParsingError, ReconciliationRejectedError) as exc:
+        log.warning(
+            "Сверка плана отклонена: файл=%r, load_batch_id=%s, причина=%s",
+            file.filename,
+            load_batch_id,
+            exc,
+        )
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+    log.info(
+        "Сверка плана выполнена: load_batch_id=%s, статус=%s, расхождений=%s",
+        report.load_batch_id,
+        report.status,
+        len(report.row_discrepancies),
+    )
+    return report_to_jsonable(report)

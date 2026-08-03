@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from app.planning.models import ParsingError
-from app.planning.parser import parse_plan_output
+from app.planning.models import AggregateScope, ParsingError
+from app.planning.parser import extract_source_aggregates, parse_plan_output
 from tests.fixtures_planning import (
     annual_fixture_cells,
     annual_fixture_duplicate_tuple_cells,
@@ -207,6 +207,107 @@ class TestDeterministicRejection:
         assert meta.row_count == 4  # 2 группы × 2 месяца
 
 
+# ------------------------------------------------------ F5: отбрасываемые агрегаты источника
+class TestExtractSourceAggregates:
+    """`extract_source_aggregates` (F5) — то, что `_parse_annual` отбрасывает (PR-DROP),
+    собранное с координатами и scope. specs/004-sverka-s-istochnikom/data-model.md §1–2.
+    """
+
+    def _aggregates(self):
+        return extract_source_aggregates(
+            workbook_bytes(annual_fixture_cells()), plan_kind="Годовой", year=YEAR
+        )
+
+    def test_operational_plan_kind_has_no_aggregates(self):
+        """Оперативная раскладка не содержит агрегатов по контракту (parsing-rules.md §2)."""
+        aggregates = extract_source_aggregates(
+            workbook_bytes(operational_fixture_cells()), plan_kind="Оперативный", year=YEAR
+        )
+        assert aggregates == []
+
+    def test_total_count_matches_expected_shape(self):
+        """2 обычных подытога + блок «ИТОГ» (2 группы + подытог) + «Год» на 4 листовых строках:
+        (2+2)×4 (подытог: 3 месяца + Год) + (2 группы × 4 + 1 подытог × 4) = 24 (см. research.md).
+        """
+        assert len(self._aggregates()) == 24
+
+    def test_direction_subtotal_scope_and_value(self):
+        """Подытог блока ВЭД (строка 6): направление фиксировано, группа — нет."""
+        subtotals = [a for a in self._aggregates() if a.label == "подытог направления"]
+        assert {a.scope.direction_code for a in subtotals} == {"ВЭД", "Розница"}
+        jan_vad = next(
+            a for a in subtotals if a.scope.direction_code == "ВЭД"
+            and a.scope.period == date(YEAR, 1, 1)
+        )
+        assert jan_vad.expected_value == Decimal("150")
+        assert jan_vad.scope.analytic_group_code is None
+        assert jan_vad.sheet == "Лист1"
+        assert jan_vad.row == 6
+        assert jan_vad.column == "D"
+
+    def test_direction_subtotal_year_column(self):
+        year_subtotals = [a for a in self._aggregates() if a.label == "подытог направления (Год)"]
+        assert len(year_subtotals) == 2
+        vad_year = next(a for a in year_subtotals if a.scope.direction_code == "ВЭД")
+        assert vad_year.expected_value == Decimal("780")
+        assert vad_year.scope.period is None
+        assert vad_year.column == "P"
+
+    def test_itog_block_group_scope_wildcards_direction(self):
+        """Строка группы в блоке «ИТОГ» (label=группа): направление НЕ фиксировано."""
+        itog_rows = [a for a in self._aggregates() if a.label == "блок ИТОГ"]
+        assert len(itog_rows) == 6  # 2 группы × 3 месяца
+        diamonds_jan = next(
+            a for a in itog_rows
+            if a.scope.analytic_group_code == "Бриллианты" and a.scope.period == date(YEAR, 1, 1)
+        )
+        assert diamonds_jan.expected_value == Decimal("100")
+        assert diamonds_jan.scope.direction_code is None
+        assert diamonds_jan.row == 9
+
+    def test_itog_subtotal_is_grand_total_all_wildcards(self):
+        """Подытог блока «ИТОГ» (строка 11, label пуст) — грандтотал: все три поля scope пусты."""
+        grand_totals = [a for a in self._aggregates() if a.label == "грандтотал"]
+        assert len(grand_totals) == 3  # 3 месяца
+        jan = next(a for a in grand_totals if a.expected_value == Decimal("150"))
+        assert jan.scope == AggregateScope(period=date(YEAR, 1, 1))  # месяц фиксирован
+        assert jan.row == 11
+
+        grand_total_year = next(
+            a for a in self._aggregates() if a.label == "грандтотал (Год)"
+        )
+        assert grand_total_year.expected_value == Decimal("780")
+        assert grand_total_year.scope == AggregateScope()
+
+    def test_year_column_on_leaf_row_scope_fixes_direction_and_group(self):
+        """Столбец «Год» на обычной листовой строке: направление И группа зафиксированы."""
+        year_leaf = [a for a in self._aggregates() if a.label == "столбец Год"]
+        assert len(year_leaf) == 4  # 2 блока × 2 группы
+        diamonds_vad = next(
+            a for a in year_leaf
+            if a.scope.direction_code == "ВЭД" and a.scope.analytic_group_code == "Бриллианты"
+        )
+        assert diamonds_vad.expected_value == Decimal("600")
+        assert diamonds_vad.scope.period is None
+        assert diamonds_vad.row == 4
+        assert diamonds_vad.column == "P"
+
+    def test_expected_value_not_rounded_to_two_places(self):
+        """`expected_value` — значение ячейки как есть, БЕЗ `round_mass` (в отличие от листовых
+        фактов): контракт data-model.md §1 требует не вносить лишнюю погрешность в эталон.
+        """
+        cells = annual_fixture_cells()
+        cells["D6"] = 150.005  # подытог с третьим знаком — Excel так считает, не мы
+        aggregates = extract_source_aggregates(
+            workbook_bytes(cells), plan_kind="Годовой", year=YEAR
+        )
+        subtotal = next(
+            a for a in aggregates
+            if a.label == "подытог направления" and a.row == 6 and a.column == "D"
+        )
+        assert subtotal.expected_value == Decimal("150.005")
+
+
 # --------------------------------------------------------------------------------- Polish
 PLANNING_DIR = Path(__file__).resolve().parents[2] / "src" / "app" / "planning"
 
@@ -214,7 +315,7 @@ PLANNING_DIR = Path(__file__).resolve().parents[2] / "src" / "app" / "planning"
 #: «чистое чтение»: к БД не обращается вовсе (SC-004 spec.md 002, Clarifications Q1: ссылочная
 #: валидация — за F4). Список задан ОТ ОБРАТНОГО: новый модуль парсера попадёт под проверку
 #: автоматически, а не будет молча пропущен из-за незаполненного перечня.
-DB_AWARE_MODULES = frozenset({"writer.py", "queries.py"})
+DB_AWARE_MODULES = frozenset({"writer.py", "queries.py", "reconciliation.py"})
 
 
 def _imported_roots(py_file: Path) -> set[str]:

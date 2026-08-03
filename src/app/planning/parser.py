@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import zipfile
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from typing import Literal
 
@@ -28,7 +29,13 @@ from app.planning.layouts import (
     parse_as_of_label,
     round_mass,
 )
-from app.planning.models import BatchMeta, ParsingError, PlanOutputRow
+from app.planning.models import (
+    AggregateScope,
+    BatchMeta,
+    ParsingError,
+    PlanOutputRow,
+    SourceAggregate,
+)
 
 PlanKind = Literal["Годовой", "Оперативный"]
 
@@ -203,6 +210,9 @@ def _parse_annual(worksheet: Worksheet, *, year: int, plan_kind: str) -> list[Pl
                 direction_code=current_direction,
                 analytic_group_code=analytic_group_code,
                 mass_g=round_mass(value),
+                sheet=worksheet.title,
+                row=row_idx,
+                column=_col_letter(col_idx),
             )
             _register_unique(row_out, seen_keys, worksheet.title, row_idx)
             rows_out.append(row_out)
@@ -346,6 +356,9 @@ def _parse_operational(
                 direction_code=_OPERATIONAL_SENTINEL_DIRECTION,
                 analytic_group_code=analytic_group_code,
                 mass_g=round_mass(value),
+                sheet=worksheet.title,
+                row=row_idx,
+                column=_col_letter(col_idx),
             )
             _register_unique(row_out, seen_keys, worksheet.title, row_idx)
             rows_out.append(row_out)
@@ -368,3 +381,214 @@ def _first_non_blank_row(rows_iter) -> tuple[int, dict[int, object]] | None:
         if cells:
             return row_idx, cells
     return None
+
+
+# ---------------------------------------------------------------------------
+# Отбрасываемые агрегаты источника — контрольные суммы для сверки (F5).
+# Второй проход по тому же листу той же логикой распознавания блоков, что и
+# `_parse_annual` (см. specs/004-sverka-s-istochnikom/research.md §R2): не меняет
+# поведение загрузки, только собирает то, что она отбрасывает (PR-DROP).
+#
+# ИЗВЕСТНЫЙ ДОЛГ (code-review перед MR F5): `_extract_annual_aggregates` — независимая копия
+# блочной логики `_parse_annual` (детект заголовка/подытога/блока «ИТОГ»), а не общий проход с
+# `_parse_annual`. Риск: правка контракта годовой раскладки в одном месте может разойтись с другим
+# без единого сигнала об ошибке. Сознательно не рефакторено в этом MR (низкий риск [=], scope F5 —
+# сверка, не переработка парсера) — вынесено отдельной задачей, а не тихо расширено здесь.
+# ---------------------------------------------------------------------------
+
+
+def extract_source_aggregates(
+    file_bytes: bytes, *, plan_kind: PlanKind, year: int
+) -> list[SourceAggregate]:
+    """Собрать отбрасываемые агрегатные ячейки источника («ИТОГ», подытоги, столбец «Год»).
+
+    Оперативная раскладка не содержит агрегатов по контракту (`parsing-rules.md` §2) — для неё
+    всегда пустой список; годовая раскладка разбирается вторым проходом, не затрагивающим
+    `parse_plan_output`/`_parse_annual`.
+
+    ПРЕДУСЛОВИЕ (не проверяется в рантайме): `file_bytes` уже успешно прошли `parse_plan_output`
+    с теми же `plan_kind`/`year` — иначе структурная ошибка поднимется здесь как `ParsingError`,
+    но без координат уровня отдельной листовой ячейки, которые дал бы основной парсер.
+    """
+    if plan_kind != "Годовой":
+        return []
+    worksheet = _load_worksheet(file_bytes)
+    return _extract_annual_aggregates(worksheet, year=year)
+
+
+def _find_year_column(cells: dict[int, object]) -> int | None:
+    for col_idx, value in cells.items():
+        if col_idx == 1:
+            continue
+        if isinstance(value, str) and value.strip() == YEAR_COLUMN_LABEL:
+            return col_idx
+    return None
+
+
+def _to_decimal(value: object) -> Decimal | None:
+    """Значение агрегатной ячейки как есть — БЕЗ `round_mass` (см. `models.SourceAggregate`)."""
+    if not is_number(value):
+        return None
+    try:
+        decimal_value = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    if not decimal_value.is_finite():
+        return None
+    return decimal_value
+
+
+def _collect_month_aggregates(
+    aggregates: list[SourceAggregate],
+    cells: dict[int, object],
+    month_cols: dict[int, int],
+    *,
+    sheet_name: str,
+    row_idx: int,
+    year: int,
+    scope_direction: str | None,
+    scope_group: str | None,
+    label: str,
+) -> None:
+    for col_idx, month_num in month_cols.items():
+        value = _to_decimal(cells.get(col_idx))
+        if value is None:
+            continue
+        aggregates.append(
+            SourceAggregate(
+                sheet=sheet_name,
+                row=row_idx,
+                column=_col_letter(col_idx),
+                scope=AggregateScope(
+                    period=date(year, month_num, 1),
+                    direction_code=scope_direction,
+                    analytic_group_code=scope_group,
+                ),
+                expected_value=value,
+                label=label,
+            )
+        )
+
+
+def _collect_year_aggregate(
+    aggregates: list[SourceAggregate],
+    cells: dict[int, object],
+    year_col: int | None,
+    *,
+    sheet_name: str,
+    row_idx: int,
+    scope_direction: str | None,
+    scope_group: str | None,
+    label: str,
+) -> None:
+    if year_col is None:
+        return
+    value = _to_decimal(cells.get(year_col))
+    if value is None:
+        return
+    aggregates.append(
+        SourceAggregate(
+            sheet=sheet_name,
+            row=row_idx,
+            column=_col_letter(year_col),
+            scope=AggregateScope(direction_code=scope_direction, analytic_group_code=scope_group),
+            expected_value=value,
+            label=label,
+        )
+    )
+
+
+def _extract_annual_aggregates(worksheet: Worksheet, *, year: int) -> list[SourceAggregate]:
+    aggregates: list[SourceAggregate] = []
+
+    expecting_header = True
+    current_direction: str | None = None
+    current_month_cols: dict[int, int] = {}
+    current_year_col: int | None = None
+    is_aggregate_block = False
+
+    for row_idx, row in enumerate(worksheet.iter_rows(), start=1):
+        cells = _row_cells(row)
+
+        if not cells:
+            expecting_header = True
+            current_direction = None
+            current_month_cols = {}
+            current_year_col = None
+            is_aggregate_block = False
+            continue
+
+        if expecting_header:
+            # НЕ перехватываем `ParsingError`: эта функция вызывается ТОЛЬКО после успешного
+            # `parse_plan_output` на тех же байтах (инвариант `run_reconciliation`) — если здесь
+            # всё же поднимется `ParsingError`, это сигнал о рассинхроне между двумя проходами
+            # разбора, а не штатный случай, который нужно тихо проглатывать.
+            direction, month_cols = _parse_header_row(cells, worksheet.title, row_idx)
+            current_direction = str(direction).strip() if direction is not None else None
+            current_month_cols = month_cols
+            current_year_col = _find_year_column(cells)
+            is_aggregate_block = current_direction == ANNUAL_AGGREGATE_DIRECTION
+            expecting_header = False
+            continue
+
+        label = cells.get(1)
+        group_code = str(label).strip() if label is not None else None
+
+        if group_code is None and not is_aggregate_block:
+            # Подытог обычного блока: сумма по всем группам направления за месяц/год (PR-DROP).
+            _collect_month_aggregates(
+                aggregates, cells, current_month_cols,
+                sheet_name=worksheet.title, row_idx=row_idx, year=year,
+                scope_direction=current_direction, scope_group=None,
+                label="подытог направления",
+            )
+            _collect_year_aggregate(
+                aggregates, cells, current_year_col,
+                sheet_name=worksheet.title, row_idx=row_idx,
+                scope_direction=current_direction, scope_group=None,
+                label="подытог направления (Год)",
+            )
+            continue
+
+        if group_code is None and is_aggregate_block:
+            # Подытог блока «ИТОГ»: грандтотал за месяц/год (все направления и группы).
+            _collect_month_aggregates(
+                aggregates, cells, current_month_cols,
+                sheet_name=worksheet.title, row_idx=row_idx, year=year,
+                scope_direction=None, scope_group=None,
+                label="грандтотал",
+            )
+            _collect_year_aggregate(
+                aggregates, cells, current_year_col,
+                sheet_name=worksheet.title, row_idx=row_idx,
+                scope_direction=None, scope_group=None,
+                label="грандтотал (Год)",
+            )
+            continue
+
+        if is_aggregate_block:
+            # Строка блока «ИТОГ» (label = группа): сумма по всем направлениям за месяц/год.
+            _collect_month_aggregates(
+                aggregates, cells, current_month_cols,
+                sheet_name=worksheet.title, row_idx=row_idx, year=year,
+                scope_direction=None, scope_group=group_code,
+                label="блок ИТОГ",
+            )
+            _collect_year_aggregate(
+                aggregates, cells, current_year_col,
+                sheet_name=worksheet.title, row_idx=row_idx,
+                scope_direction=None, scope_group=group_code,
+                label="блок ИТОГ (Год)",
+            )
+            continue
+
+        # Обычная листовая строка: сами месячные значения ГРУЗЯТСЯ (не агрегат) — их не собираем
+        # здесь (см. `_parse_annual`/PR-LEAF). Только столбец «Год» на этой строке — агрегат.
+        _collect_year_aggregate(
+            aggregates, cells, current_year_col,
+            sheet_name=worksheet.title, row_idx=row_idx,
+            scope_direction=current_direction, scope_group=group_code,
+            label="столбец Год",
+        )
+
+    return aggregates

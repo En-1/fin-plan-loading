@@ -1,0 +1,305 @@
+"""Сверка загруженного плана с источником (F5) — чистая логика, без HTTP.
+
+specs/004-sverka-s-istochnikom/spec.md: US1 (построчно), US2 (контрольные суммы), US3 (число строк).
+Инварианты INV-J…INV-Q — data-model.md §6. `fetch_current_registry_rows`/`fetch_load_batch_or_404`
+проверяются отдельно (нужна БД) — здесь только чистые функции сравнения/допуска на фикстурах,
+переиспользующих `DIMENSIONS` из `test_planning_writer.py` (тот же канон справочников, без БД).
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from app.planning.models import AggregateScope
+from app.planning.parser import extract_source_aggregates, parse_plan_output
+from app.planning.reconciliation import (
+    ReconciliationNotFoundError,
+    ReconciliationRejectedError,
+    RegistryRow,
+    build_registry_index,
+    check_row_count,
+    compare_leaf_rows,
+    compute_aggregate_checks,
+    fetch_current_registry_rows,
+    fetch_load_batch_or_404,
+    tolerance,
+    validate_dimensions,
+)
+from app.planning.writer import write_plan_version
+from tests.fixtures_planning import annual_fixture_canon_cells, workbook_bytes
+from tests.unit.test_planning_writer import DIMENSIONS
+
+YEAR = 2026
+
+
+def _source() -> tuple[list, list]:
+    rows, _meta = parse_plan_output(
+        workbook_bytes(annual_fixture_canon_cells()),
+        plan_kind="Годовой",
+        year=YEAR,
+        source_file="f.xlsx",
+    )
+    aggregates = extract_source_aggregates(
+        workbook_bytes(annual_fixture_canon_cells()), plan_kind="Годовой", year=YEAR
+    )
+    return rows, aggregates
+
+
+def _perfect_registry_rows(rows) -> list[RegistryRow]:
+    """Регистр, идеально согласованный с источником — база для внесения искажений в тестах."""
+    group_index = DIMENSIONS.analytic_group
+    return [
+        RegistryRow(
+            period=row.period,
+            direction_code=row.direction_code,
+            analytic_group_code=group_index[row.analytic_group_code],
+            mass_g=row.mass_g,
+        )
+        for row in rows
+    ]
+
+
+# --- FR-007/INV-N: формула допуска -------------------------------------------
+
+
+def test_tolerance_minimum_for_small_n():
+    assert tolerance(0) == Decimal("0.01")
+    assert tolerance(1) == Decimal("0.01")
+    assert tolerance(2) == Decimal("0.01")
+
+
+def test_tolerance_scales_with_n():
+    assert tolerance(3) == Decimal("0.015")
+    assert tolerance(420) == Decimal("2.10")
+
+
+def test_tolerance_monotonic():
+    values = [tolerance(n) for n in range(0, 1000, 7)]
+    assert values == sorted(values)
+
+
+# --- FR-014: ссылочная целостность измерений при сверке ----------------------
+
+
+def test_validate_dimensions_rejects_unknown_group():
+    rows, aggregates = _source()
+    bad_rows = [replace(rows[0], analytic_group_code="Обручальные кольца"), *rows[1:]]
+    with pytest.raises(ReconciliationRejectedError, match="Сверка отклонена целиком"):
+        validate_dimensions(bad_rows, aggregates, DIMENSIONS)
+
+
+def test_validate_dimensions_accepts_known_labels():
+    rows, aggregates = _source()
+    validate_dimensions(rows, aggregates, DIMENSIONS)  # не должно бросать
+
+
+# --- US1 (FR-003/004/005): построчная сверка ---------------------------------
+
+
+def test_compare_leaf_rows_perfect_match_has_no_discrepancies():
+    rows, _ = _source()
+    registry_index = build_registry_index(_perfect_registry_rows(rows))
+    assert compare_leaf_rows(rows, registry_index, DIMENSIONS.analytic_group) == []
+
+
+def test_compare_leaf_rows_value_mismatch_pinpoints_exact_cell():
+    """INV-L: искажение ОДНОЙ строки регистра — ровно одно расхождение, верная дельта."""
+    rows, _ = _source()
+    registry_rows = _perfect_registry_rows(rows)
+    target = next(r for r in registry_rows if r.direction_code == "ВЭД")
+    distorted = [
+        replace(r, mass_g=r.mass_g + Decimal("0.50")) if r is target else r for r in registry_rows
+    ]
+    registry_index = build_registry_index(distorted)
+
+    discrepancies = compare_leaf_rows(rows, registry_index, DIMENSIONS.analytic_group)
+
+    assert len(discrepancies) == 1
+    d = discrepancies[0]
+    assert d.kind == "value_mismatch"
+    assert d.direction_code == "ВЭД"
+    assert d.delta == Decimal("0.50")
+    assert d.sheet == "Лист1"
+    assert d.row is not None and d.column is not None
+
+
+def test_compare_leaf_rows_missing_row_reported():
+    """INV-M: строка источника без пары в регистре — `missing_in_registry`, `actual`/`delta` пусты."""
+    rows, _ = _source()
+    registry_rows = _perfect_registry_rows(rows)
+    target = next(r for r in registry_rows if r.direction_code == "ОПТ остатки")
+    without_target = [r for r in registry_rows if r is not target]
+    registry_index = build_registry_index(without_target)
+
+    discrepancies = compare_leaf_rows(rows, registry_index, DIMENSIONS.analytic_group)
+
+    assert len(discrepancies) == 1
+    d = discrepancies[0]
+    assert d.kind == "missing_in_registry"
+    assert d.direction_code == "ОПТ остатки"
+    assert d.actual is None
+    assert d.delta is None
+
+
+def test_compare_leaf_rows_ignores_extra_registry_rows():
+    """Граница из plan.md (решение 4): строка регистра без пары в источнике — не расхождение."""
+    rows, _ = _source()
+    registry_rows = _perfect_registry_rows(rows)
+    extra = RegistryRow(
+        period=date(YEAR, 1, 1),
+        direction_code="Казахстан",
+        analytic_group_code="00006",
+        mass_g=Decimal("999.99"),
+    )
+    registry_index = build_registry_index([*registry_rows, extra])
+
+    assert compare_leaf_rows(rows, registry_index, DIMENSIONS.analytic_group) == []
+
+
+# --- US2 (FR-006/007/008): контрольные суммы ---------------------------------
+
+
+def test_compute_aggregate_checks_all_within_tolerance_on_real_fixture():
+    """Реалистичный годовой файл: 11 контрольных сумм, ВСЕ в пределах допуска (роадмап F5:
+    расхождение ~0.03 г на грандтотале при допуске ≥2.10 — здесь фикстура меньше, но тот же эффект.
+    """
+    rows, aggregates = _source()
+    registry_rows = _perfect_registry_rows(rows)
+
+    checks = compute_aggregate_checks(aggregates, rows, registry_rows, DIMENSIONS.analytic_group)
+
+    assert len(checks) == 11
+    assert all(c.within_tolerance for c in checks)
+    # FR-008: проверки «в пределах допуска» ПРИСУТСТВУЮТ в отчёте, не молчаливо опущены.
+    assert any(c.delta != 0 for c in checks)  # реальное округление даёт ненулевые, но малые дельты
+
+
+def test_compute_aggregate_checks_missing_direction_exceeds_tolerance():
+    """Пропавшее из регистра направление целиком → подытог/грандтотал этого направления вне допуска."""
+    rows, aggregates = _source()
+    registry_rows = [r for r in _perfect_registry_rows(rows) if r.direction_code != "ВЭД"]
+
+    checks = compute_aggregate_checks(aggregates, rows, registry_rows, DIMENSIONS.analytic_group)
+
+    vad_subtotal_year = next(
+        c for c in checks if c.label == "подытог направления (Год)" and c.scope.direction_code == "ВЭД"
+    )
+    assert not vad_subtotal_year.within_tolerance
+    assert vad_subtotal_year.actual == Decimal("0")
+
+    # Направление ОПТ заявки не тронуто — его проверки остаются в допуске.
+    opt_checks = [c for c in checks if c.scope.direction_code == "ОПТ заявки"]
+    assert opt_checks and all(c.within_tolerance for c in opt_checks)
+
+
+def test_compute_aggregate_checks_n_terms_from_source_not_registry():
+    """INV-O: допуск считается по источнику — пропажа строк регистра не уменьшает N/допуск."""
+    rows, aggregates = _source()
+    full_registry = _perfect_registry_rows(rows)
+    reduced_registry = [r for r in full_registry if r.direction_code != "ВЭД"]
+
+    checks_full = compute_aggregate_checks(aggregates, rows, full_registry, DIMENSIONS.analytic_group)
+    checks_reduced = compute_aggregate_checks(
+        aggregates, rows, reduced_registry, DIMENSIONS.analytic_group
+    )
+
+    def _tolerance_of(checks, label, direction):
+        return next(
+            c.tolerance for c in checks if c.label == label and c.scope.direction_code == direction
+        )
+
+    tol_full = _tolerance_of(checks_full, "подытог направления (Год)", "ВЭД")
+    tol_reduced = _tolerance_of(checks_reduced, "подытог направления (Год)", "ВЭД")
+    assert tol_full == tol_reduced  # тот же N (из source_rows), допуск не «подстроился»
+
+
+def test_compute_aggregate_checks_itog_block_scope_wildcards_direction():
+    """Блок «ИТОГ» (см. data-model.md §3): группа зафиксирована, направление — нет (сумма по всем)."""
+    rows, aggregates = _source()
+    registry_rows = _perfect_registry_rows(rows)
+    checks = compute_aggregate_checks(aggregates, rows, registry_rows, DIMENSIONS.analytic_group)
+
+    itog_checks = [c for c in checks if c.label in {"блок ИТОГ", "блок ИТОГ (Год)"}]
+    assert itog_checks
+    assert all(c.scope.direction_code is None for c in itog_checks)
+    assert all(c.scope.analytic_group_code is not None for c in itog_checks)
+
+
+# --- US3 (FR-009): число строк -----------------------------------------------
+
+
+class _FakeBatch:
+    def __init__(self, row_count: int) -> None:
+        self.row_count = row_count
+
+
+def test_check_row_count_match():
+    check = check_row_count(9, _FakeBatch(9))
+    assert check.match is True
+    assert check.source_count == check.load_batch_row_count == 9
+
+
+def test_check_row_count_mismatch():
+    check = check_row_count(10, _FakeBatch(9))
+    assert check.match is False
+    assert check.source_count == 10
+    assert check.load_batch_row_count == 9
+
+
+# --- AggregateScope — сериализуемость (для report_to_jsonable) --------------
+
+
+def test_aggregate_scope_defaults_are_all_none():
+    assert AggregateScope() == AggregateScope(
+        period=None, direction_code=None, analytic_group_code=None
+    )
+
+
+# --- fetch_load_batch_or_404 / fetch_current_registry_rows (нужна БД) --------
+
+
+async def test_fetch_load_batch_or_404_raises_for_unknown_id(planning_sessionmaker):
+    async with planning_sessionmaker() as session:
+        with pytest.raises(ReconciliationNotFoundError, match="999"):
+            await fetch_load_batch_or_404(session, 999)
+
+
+async def test_fetch_load_batch_or_404_returns_batch(planning_sessionmaker):
+    rows, meta = parse_plan_output(
+        workbook_bytes(annual_fixture_canon_cells()),
+        plan_kind="Годовой",
+        year=YEAR,
+        source_file="f.xlsx",
+    )
+    async with planning_sessionmaker() as session:
+        result = await write_plan_version(session, rows, meta, loaded_by="tester@karatov.co")
+        batch = await fetch_load_batch_or_404(session, result.load_batch_id)
+        assert batch.id == result.load_batch_id
+        assert batch.param_year == YEAR
+        assert batch.param_plan_kind == "Годовой"
+
+
+async def test_fetch_current_registry_rows_filters_by_plan_kind_and_year(planning_sessionmaker):
+    rows, meta = parse_plan_output(
+        workbook_bytes(annual_fixture_canon_cells()),
+        plan_kind="Годовой",
+        year=YEAR,
+        source_file="f.xlsx",
+    )
+    async with planning_sessionmaker() as session:
+        await write_plan_version(session, rows, meta, loaded_by="tester@karatov.co")
+
+        registry_rows = await fetch_current_registry_rows(
+            session, plan_kind_code="Годовой", year=YEAR
+        )
+        assert len(registry_rows) == len(rows) == 9
+
+        assert await fetch_current_registry_rows(
+            session, plan_kind_code="Оперативный", year=YEAR
+        ) == []
+        assert await fetch_current_registry_rows(
+            session, plan_kind_code="Годовой", year=YEAR + 1
+        ) == []

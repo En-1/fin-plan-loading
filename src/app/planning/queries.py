@@ -9,9 +9,20 @@
 """
 from __future__ import annotations
 
-from sqlalchemy import Select, func, select
+from typing import Any
 
-from db.models import LoadBatch, PlanOutputFact
+from sqlalchemy import Select, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from db.models import (
+    AnalyticGroup,
+    Base,
+    LoadBatch,
+    PlanDirection,
+    PlanIndicator,
+    PlanKind,
+    PlanOutputFact,
+)
 
 #: Кортеж измерений — натуральный ключ строки регистра (без версии).
 DIMENSION_COLUMNS = (
@@ -45,3 +56,32 @@ def current_plan_statement() -> Select:
         .subquery()
     )
     return select(ranked).where(ranked.c.rn == 1)
+
+
+#: Плановые справочники для списков формы загрузки (F7) — ключ ответа → модель.
+_PLAN_DICTIONARY_MODELS: dict[str, type[Base]] = {
+    "plan_kind": PlanKind,
+    "direction": PlanDirection,
+    "indicator": PlanIndicator,
+    "analytic_group": AnalyticGroup,
+}
+
+
+async def plan_output_dictionaries(session: AsyncSession) -> dict[str, list[dict[str, Any]]]:
+    """Прочитать `code`/`name`/`is_active` плановых справочников для формы загрузки.
+
+    Только чтение — справочники правит миграция или зеркало-синхронизация, не эта функция и не UI
+    (решение F7, `docs/roadmap.md`). Порядок внутри списка — по `code`, как в `dictionaries_meta.py`.
+    """
+    result: dict[str, list[dict[str, Any]]] = {}
+    for key, model in _PLAN_DICTIONARY_MODELS.items():
+        rows = (
+            await session.execute(
+                select(model.code, model.name, model.is_active).order_by(model.code)
+            )
+        ).all()
+        result[key] = [
+            {"code": code, "name": name, "is_active": is_active}
+            for code, name, is_active in rows
+        ]
+    return result

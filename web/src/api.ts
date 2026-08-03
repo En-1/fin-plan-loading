@@ -51,6 +51,13 @@ export async function apiGet<T>(path: string): Promise<T> {
   return handleResponse<T>(await fetch(path, { headers: authHeaders(false) }));
 }
 
+/** POST multipart/form-data. Content-Type НЕ выставляем — браузер сам проставит boundary. */
+export async function apiPostMultipart<T>(path: string, body: FormData): Promise<T> {
+  return handleResponse<T>(
+    await fetch(path, { method: "POST", headers: authHeaders(false), body }),
+  );
+}
+
 export async function apiPost<T>(path: string, body: unknown): Promise<T> {
   return handleResponse<T>(
     await fetch(path, {
@@ -191,4 +198,99 @@ export async function updateDictItem(
 
 export async function deleteDictItem(name: string, id: number): Promise<void> {
   await apiDelete(`${API}/dictionaries/${name}/${id}`);
+}
+
+// ─── План выпуска: загрузка и сверка ───────────────────────────────────────────
+
+export interface PlanDictItem {
+  code: string;
+  name: string;
+  is_active: boolean;
+}
+
+export interface PlanDictionaries {
+  plan_kind: PlanDictItem[];
+  direction: PlanDictItem[];
+  indicator: PlanDictItem[];
+  analytic_group: PlanDictItem[];
+}
+
+export interface PlanLoadResult {
+  load_batch_id: number;
+  row_count: number;
+  as_of: string | null;
+  param_year: number;
+  param_plan_kind: string;
+  loaded_at: string;
+  loaded_by: string;
+  source_file: string;
+}
+
+export interface RowDiscrepancy {
+  kind: "missing_in_registry" | "value_mismatch";
+  sheet: string;
+  row: number;
+  column: string;
+  period: string;
+  direction_code: string;
+  analytic_group_code: string;
+  expected: string | null;
+  actual: string | null;
+  delta: string | null;
+}
+
+export interface AggregateCheck {
+  label: string;
+  sheet: string;
+  row: number;
+  column: string;
+  scope: { period: string | null; direction_code: string | null; analytic_group_code: string | null };
+  expected: string;
+  actual: string;
+  delta: string;
+  tolerance: string;
+  within_tolerance: boolean;
+}
+
+export interface ReconcileReport {
+  load_batch_id: number;
+  param_year: number;
+  param_plan_kind: string;
+  status: "match" | "discrepancies_found";
+  row_count: { source_count: number; load_batch_row_count: number; match: boolean };
+  row_discrepancies: RowDiscrepancy[];
+  aggregate_checks: AggregateCheck[];
+}
+
+/** Плановые справочники для списков формы (F7) — только чтение, не CRUD-реестр. */
+export async function getPlanDictionaries(): Promise<PlanDictionaries> {
+  return apiGet<PlanDictionaries>(`${API}/plan-output/dictionaries`);
+}
+
+export interface LoadPlanOutputParams {
+  file: File;
+  year: number;
+  planKind: string;
+  asOf?: string;
+}
+
+/** Загрузить план новой версией регистра. */
+export async function loadPlanOutput(params: LoadPlanOutputParams): Promise<PlanLoadResult> {
+  const form = new FormData();
+  form.set("file", params.file);
+  form.set("year", String(params.year));
+  form.set("plan_kind", params.planKind);
+  if (params.asOf) form.set("as_of", params.asOf);
+  return apiPostMultipart<PlanLoadResult>(`${API}/plan-output/load`, form);
+}
+
+/** Сверить исходный файл с ТЕКУЩЕЙ версией регистра, идентифицированной `loadBatchId`. */
+export async function reconcilePlanOutput(
+  file: File,
+  loadBatchId: number,
+): Promise<ReconcileReport> {
+  const form = new FormData();
+  form.set("file", file);
+  form.set("load_batch_id", String(loadBatchId));
+  return apiPostMultipart<ReconcileReport>(`${API}/plan-output/reconcile`, form);
 }

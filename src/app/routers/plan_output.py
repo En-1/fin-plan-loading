@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import CurrentUser, RequiredUser
 from app.planning.models import ParsingError
 from app.planning.parser import parse_plan_output
+from app.planning.queries import plan_output_dictionaries
 from app.planning.reconciliation import (
     ReconciliationNotFoundError,
     ReconciliationRejectedError,
@@ -34,6 +35,20 @@ log = logging.getLogger("fin_plan.plan_output")
 router = APIRouter()
 
 PlanKindParam = Literal["Годовой", "Оперативный"]
+
+
+@router.get("/dictionaries", status_code=status.HTTP_200_OK)
+async def get_plan_output_dictionaries(
+    _user: CurrentUser = RequiredUser,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Плановые справочники (`code`/`name`/`is_active`) для списков формы загрузки (F7).
+
+    Только чтение — эти справочники НЕ входят в CRUD-реестр `dictionaries_meta.py` (решение
+    оператора F7): `direction`/`plan_kind`/`indicator` меняются миграцией, `analytic_group` —
+    зеркало внешнего источника; правка вручную через UI сломала бы обе гарантии.
+    """
+    return await plan_output_dictionaries(session)
 
 
 def _loaded_by(user: CurrentUser) -> str:

@@ -46,11 +46,18 @@
 | **F3** парсинг | ✅ готов | `src/app/planning/{models,layouts,parser}.py`, `specs/002-excel-parsing-plan-output/`, 56/56 тестов, `openpyxl==3.1.5` |
 | **F4** запись | ✅ готов и **прогнан на реальном MS SQL** (2026-08-03) | `specs/003-zapis-plana-v-registr/`; `src/app/planning/{writer,queries}.py` + `src/app/routers/plan_output.py` + миграция `0003`; 111/111 тестов. Сквозной прогон: годовой 420 строк + оперативный 24, версионирование (864 факта / «текущий» 444), 13 негативных сценариев → ноль записей. Детали — ниже |
 | **F5** сверка | ✅ готов и **прогнан на реальных данных** (2026-08-03) | `specs/004-sverka-s-istochnikom/`; `src/app/planning/reconciliation.py` + `parser.extract_source_aggregates` + `POST /plan-output/reconcile`; 149/149 тестов (38 новых), ruff чист, mypy чист в части нового кода; допуск `max(0.01, 0.005×N)` подтверждён на реалистичной фикстуре — все контрольные суммы в допуске |
+| **F7** веб-загрузка | ✅ реализован, **ждёт деплоя** | `specs/005-veb-zagruzka-plana/`; `GET /plan-output/dictionaries` + `web/src/pages/PlanLoadPage.tsx` + multipart в `api.ts`; 152/152 pytest, `npm run build` чист; verify PASS, review без must-fix |
+| **F7.1** просмотр/выгрузка | ✅ реализован, **ждёт деплоя** | `specs/006-prosmotr-vygruzka-planov/`; `GET /plan-output/batches`, `/batches/rows`, `/batches/export` (xlsx через новый `planning/export.py`) + `web/src/pages/PlansPage.tsx`; 167/167 pytest, `npm run build` чист; verify PASS, review без must-fix. Инвариант: фронт закрепляет `id` версий после первого резолва и передаёт их явно — показанное и скачанное не расходятся даже при появлении новой загрузки между действиями |
+| **F6** автоматизация | ⏸ отложен | нужны решения оператора по триггеру, каналу уведомлений и «автозапись vs только автосверка» |
 
 **Развёрнутый контур (на 2026-08-03):** `https://fin-plan.srv-services.darlok.ru` — `/healthz` ok,
 `/readyz` `{db:ok, jwt_key:ok}`, guard 401. Версия `0.1.0`, **sha `34d345d7`**, `alembic_version = 0003`.
 Развёрнуты **оба** эндпоинта: `POST /api/v1/fin-plan/plan-output/load` (F4) и
 `POST /api/v1/fin-plan/plan-output/reconcile` (F5) — сквозные прогоны на реальных данных выполнены.
+
+⏳ **Ожидают деплоя (F7 + F7.1 одним циклом):** `GET /plan-output/dictionaries`, `GET /plan-output/batches`,
+`/batches/rows`, `/batches/export`, а также страницы SPA «Загрузка плана» и «Загруженные планы». До деплоя
+браузерная проверка интерфейса на контуре невозможна — на нём пока только API F4/F5.
 
 ### Блокеры F4 — сняты реализацией
 

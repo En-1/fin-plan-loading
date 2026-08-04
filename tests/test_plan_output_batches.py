@@ -10,6 +10,7 @@ from io import BytesIO
 
 from openpyxl import load_workbook
 
+from app.planning.layouts import INDICATOR_CODE
 from tests.fixtures_planning import (
     annual_fixture_canon_cells,
     operational_fixture_cells,
@@ -99,6 +100,49 @@ async def test_batches_requires_auth(planning_client):
     assert r.status_code == 401
 
 
+async def test_batches_plan_kind_filter_picks_latest_matching_not_latest_overall(
+    planning_client, auth_headers
+):
+    """FR-008: `limit` считается СРЕДИ подходящих версий, а не среди всех с отбрасыванием.
+
+    Порядок загрузки: b1=Годовой, b2=Годовой, b3=Оперативный (последняя). Наивный «взять
+    последнюю 1, потом отфильтровать» дал бы ПУСТО (b3 не годовой); правильный порядок — b2.
+    """
+    b1 = (await _load_canon(planning_client, auth_headers))["load_batch_id"]
+    b2 = (await _load_canon(planning_client, auth_headers))["load_batch_id"]
+    _b3 = (await _load_operational(planning_client, auth_headers))["load_batch_id"]
+
+    r = await planning_client.get(f"{BATCHES_URL}?limit=1&plan_kind=Годовой", headers=auth_headers)
+    assert r.status_code == 200
+    batches = r.json()["batches"]
+    assert len(batches) == 1
+    assert batches[0]["id"] == b2
+    assert b1 != b2  # sanity: два разных батча Годовой существуют
+
+
+async def test_batches_indicator_filter_matches_existing_indicator(planning_client, auth_headers):
+    _b1, _b2, b3 = await _seed_three_batches(planning_client, auth_headers)
+
+    r = await planning_client.get(
+        f"{BATCHES_URL}?indicator_code={INDICATOR_CODE}", headers=auth_headers
+    )
+    assert r.status_code == 200
+    assert r.json()["batches"][0]["id"] == b3
+
+
+async def test_batches_indicator_filter_unknown_returns_empty_not_error(
+    planning_client, auth_headers
+):
+    """Edge case спеки: показатель без версий → пустой результат, не ошибка."""
+    await _seed_three_batches(planning_client, auth_headers)
+
+    r = await planning_client.get(
+        f"{BATCHES_URL}?indicator_code=Нет такого показателя", headers=auth_headers
+    )
+    assert r.status_code == 200
+    assert r.json() == {"batches": []}
+
+
 # --- GET /batches/rows -----------------------------------------------------------
 
 
@@ -163,6 +207,41 @@ async def test_rows_requires_auth(planning_client):
     assert r.status_code == 401
 
 
+async def test_rows_include_indicator_name_via_join(planning_client, auth_headers):
+    b1, _b2, _b3 = await _seed_three_batches(planning_client, auth_headers)
+
+    r = await planning_client.get(f"{ROWS_URL}?batch_ids={b1}&limit=1", headers=auth_headers)
+    assert r.status_code == 200
+    item = r.json()["items"][0]
+    assert item["indicator_code"] == INDICATOR_CODE
+    assert item["indicator_name"] == INDICATOR_CODE  # код совпадает с именем в текущем справочнике
+
+
+async def test_rows_plan_kind_filter_excludes_other_batches_rows(planning_client, auth_headers):
+    b1, b2, b3 = await _seed_three_batches(planning_client, auth_headers)
+
+    r = await planning_client.get(
+        f"{ROWS_URL}?batch_ids={b1},{b2},{b3}&limit=100&plan_kind=Годовой", headers=auth_headers
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total"] == 18  # только b1+b3 (Годовой, по 9), b2 (Оперативный) исключён
+    assert all(i["plan_kind_code"] == "Годовой" for i in body["items"])
+    assert all(i["load_batch_id"] != b2 for i in body["items"])
+
+
+async def test_rows_indicator_filter_matches_all_current_rows(planning_client, auth_headers):
+    """Сегодня единственный показатель — фильтр по нему не сужает результат."""
+    b1, _b2, _b3 = await _seed_three_batches(planning_client, auth_headers)
+
+    r = await planning_client.get(
+        f"{ROWS_URL}?batch_ids={b1}&limit=100&indicator_code={INDICATOR_CODE}",
+        headers=auth_headers,
+    )
+    assert r.status_code == 200
+    assert r.json()["total"] == 9
+
+
 # --- GET /batches/export ---------------------------------------------------------
 
 
@@ -183,6 +262,7 @@ async def test_export_returns_full_set_regardless_of_pagination(planning_client,
         "Версия",
         "Дата загрузки",
         "Период",
+        "Показатель",
         "Вид плана",
         "Направление",
         "Код группы",
@@ -191,6 +271,45 @@ async def test_export_returns_full_set_regardless_of_pagination(planning_client,
     ]
     data_rows = list(sheet.iter_rows(min_row=2, values_only=True))
     assert len(data_rows) == 12  # 9 (b1) + 3 (b2) — ВСЕ строки, не одна страница
+
+
+async def test_export_loaded_at_is_date_only_with_explicit_format(planning_client, auth_headers):
+    """F7.2: время физически обнулено в значении (не только скрыто форматом), формат yyyy-mm-dd.
+
+    `openpyxl` при ЧТЕНИИ всегда отдаёт `datetime` для дат (ограничение библиотеки — `from_excel`
+    всегда добавляет к epoch `timedelta`), даже если при ЗАПИСИ передан `date`, — поэтому тип
+    объекта не проверяем. Проверяем то, что действительно важно: время в значении — полночь
+    (значит, исходное `loaded_at` с секундами реально отброшено при записи, а не просто скрыто
+    форматом ячейки — смена формата в Excel показала бы «00:00:00», не настоящее время загрузки).
+    """
+    import datetime as dt
+
+    b1 = (await _load_canon(planning_client, auth_headers))["load_batch_id"]
+
+    r = await planning_client.get(f"{EXPORT_URL}?batch_ids={b1}", headers=auth_headers)
+    assert r.status_code == 200
+
+    workbook = load_workbook(BytesIO(r.content))
+    sheet = workbook.active
+    loaded_at_cell = sheet.cell(row=2, column=2)  # первая строка данных, колонка «Дата загрузки»
+    assert loaded_at_cell.number_format == "yyyy-mm-dd"
+    assert loaded_at_cell.value.time() == dt.time(0, 0, 0)
+
+
+async def test_export_filters_match_rows_endpoint(planning_client, auth_headers):
+    """FR-010: скачивание учитывает те же фильтры, что применены на экране."""
+    b1, b2, b3 = await _seed_three_batches(planning_client, auth_headers)
+
+    r = await planning_client.get(
+        f"{EXPORT_URL}?batch_ids={b1},{b2},{b3}&plan_kind=Годовой", headers=auth_headers
+    )
+    assert r.status_code == 200
+    workbook = load_workbook(BytesIO(r.content))
+    sheet = workbook.active
+    data_rows = list(sheet.iter_rows(min_row=2, values_only=True))
+    assert len(data_rows) == 18  # только b1+b3 (Годовой), b2 (Оперативный) исключён
+    plan_kind_col = 4  # Версия(0), Дата загрузки(1), Период(2), Показатель(3), Вид плана(4)
+    assert all(row[plan_kind_col] == "Годовой" for row in data_rows)
 
 
 async def test_export_unknown_batch_id_returns_404(planning_client, auth_headers):

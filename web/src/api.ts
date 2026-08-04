@@ -313,6 +313,7 @@ export interface PlanRow {
   loaded_at: string;
   period: string;
   indicator_code: string;
+  indicator_name: string;
   plan_kind_code: string;
   direction_code: string;
   analytic_group_code: string;
@@ -327,10 +328,26 @@ export interface BatchRowsPage {
   items: PlanRow[];
 }
 
-/** N последних версий по `loaded_at DESC` — резолв «последних N» в закреплённые `id`. */
-export async function getLoadBatches(limit: 1 | 2 | 3): Promise<BatchSummary[]> {
+/** Фильтры просмотра (F7.2) — не заданы = без ограничения (все виды плана / все показатели). */
+export interface BatchFilters {
+  planKind?: string;
+  indicatorCode?: string;
+}
+
+function appendBatchFilters(p: URLSearchParams, filters: BatchFilters): void {
+  if (filters.planKind) p.set("plan_kind", filters.planKind);
+  if (filters.indicatorCode) p.set("indicator_code", filters.indicatorCode);
+}
+
+/** N последних версий, ПОДХОДЯЩИХ под фильтр, по `loaded_at DESC` — резолв в закреплённые `id`. */
+export async function getLoadBatches(
+  limit: 1 | 2 | 3,
+  filters: BatchFilters = {},
+): Promise<BatchSummary[]> {
+  const p = new URLSearchParams({ limit: String(limit) });
+  appendBatchFilters(p, filters);
   const r = await apiGet<{ batches: BatchSummary[] }>(
-    `${API}/plan-output/batches?limit=${limit}`,
+    `${API}/plan-output/batches?${p.toString()}`,
   );
   return r.batches;
 }
@@ -340,21 +357,22 @@ export async function getBatchRows(
   batchIds: number[],
   limit: number,
   offset: number,
+  filters: BatchFilters = {},
 ): Promise<BatchRowsPage> {
   const p = new URLSearchParams({
     batch_ids: batchIds.join(","),
     limit: String(limit),
     offset: String(offset),
   });
+  appendBatchFilters(p, filters);
   return apiGet<BatchRowsPage>(`${API}/plan-output/batches/rows?${p.toString()}`);
 }
 
 /**
- * Скачать ПОЛНЫЙ набор строк закреплённых версий файлом. `fetch` + `Blob`, не `<a href>` —
- * простая ссылка не понесёт `Authorization` и получит 401.
+ * Скачать файл по `fetch` + `Blob` (не `<a href>` — простая ссылка не понесёт `Authorization` и
+ * получит 401). Общий хвост для `downloadBatchesExport`/`downloadPlanTemplate`.
  */
-export async function downloadBatchesExport(batchIds: number[]): Promise<void> {
-  const url = `${API}/plan-output/batches/export?batch_ids=${batchIds.join(",")}`;
+async function fetchAndDownload(url: string, fallbackFilename: string): Promise<void> {
   const r = await fetch(url, { headers: authHeaders(false) });
   if (r.status === 401) {
     clearToken();
@@ -366,7 +384,7 @@ export async function downloadBatchesExport(batchIds: number[]): Promise<void> {
   const blob = await r.blob();
   const disposition = r.headers.get("Content-Disposition") ?? "";
   const match = /filename="([^"]+)"/.exec(disposition);
-  const filename = match?.[1] ?? "plan-vypuska.xlsx";
+  const filename = match?.[1] ?? fallbackFilename;
 
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -376,4 +394,23 @@ export async function downloadBatchesExport(batchIds: number[]): Promise<void> {
   link.click();
   link.remove();
   URL.revokeObjectURL(objectUrl);
+}
+
+/** Скачать ПОЛНЫЙ набор строк закреплённых версий файлом — с теми же фильтрами, что на экране. */
+export async function downloadBatchesExport(
+  batchIds: number[],
+  filters: BatchFilters = {},
+): Promise<void> {
+  const p = new URLSearchParams({ batch_ids: batchIds.join(",") });
+  appendBatchFilters(p, filters);
+  await fetchAndDownload(
+    `${API}/plan-output/batches/export?${p.toString()}`,
+    "plan-vypuska.xlsx",
+  );
+}
+
+/** Скачать пустой шаблон загрузки для вида плана (F7.2) — структура из текущих справочников. */
+export async function downloadPlanTemplate(planKind: string): Promise<void> {
+  const p = new URLSearchParams({ plan_kind: planKind });
+  await fetchAndDownload(`${API}/plan-output/template?${p.toString()}`, "shablon.xlsx");
 }

@@ -99,16 +99,36 @@ async def plan_output_dictionaries(session: AsyncSession) -> dict[str, list[dict
 # ---------------------------------------------------------------------------
 
 
-async def latest_load_batches(session: AsyncSession, limit: int) -> list[LoadBatch]:
+async def latest_load_batches(
+    session: AsyncSession,
+    limit: int,
+    *,
+    plan_kind: str | None = None,
+    indicator_code: str | None = None,
+) -> list[LoadBatch]:
     """N последних версий по `loaded_at DESC` (тай-брейк `id DESC`, как в `current_plan_statement`).
 
-    Возвращает МЕНЬШЕ, чем `limit`, если версий в системе меньше — это штатный случай, не отказ.
+    Возвращает МЕНЬШЕ, чем `limit`, если подходящих версий меньше — это штатный случай, не отказ.
+
+    `plan_kind`/`indicator_code` (F7.2) — опциональные фильтры, применяются ДО `LIMIT`: версия
+    проходит, если сама относится к указанному виду плана (прямое условие на `load_batch`) И
+    (когда фильтр задан) среди её строк есть указанный показатель — `EXISTS`, не `JOIN`, чтобы не
+    размножать строку версии по числу совпавших фактов (`research.md` R6).
     """
-    stmt = (
-        select(LoadBatch)
-        .order_by(LoadBatch.loaded_at.desc(), LoadBatch.id.desc())
-        .limit(limit)
-    )
+    stmt = select(LoadBatch)
+    if plan_kind is not None:
+        stmt = stmt.where(LoadBatch.param_plan_kind == plan_kind)
+    if indicator_code is not None:
+        has_indicator = (
+            select(PlanOutputFact.id)
+            .where(
+                PlanOutputFact.load_batch_id == LoadBatch.id,
+                PlanOutputFact.indicator_code == indicator_code,
+            )
+            .exists()
+        )
+        stmt = stmt.where(has_indicator)
+    stmt = stmt.order_by(LoadBatch.loaded_at.desc(), LoadBatch.id.desc()).limit(limit)
     return list((await session.execute(stmt)).scalars().all())
 
 
@@ -130,14 +150,26 @@ async def validate_batch_ids(session: AsyncSession, batch_ids: list[int]) -> Non
         raise BatchNotFoundError(f"Версия загрузки с id={missing[0]} не найдена")
 
 
-def _batch_rows_statement(batch_ids: list[int]) -> Select:
-    """Плоские строки закреплённых версий — join к `LoadBatch`/`AnalyticGroup`, отсортировано."""
-    return (
+def _batch_rows_statement(
+    batch_ids: list[int],
+    *,
+    plan_kind: str | None = None,
+    indicator_code: str | None = None,
+) -> Select:
+    """Плоские строки закреплённых версий — join к `LoadBatch`/`AnalyticGroup`/`PlanIndicator`.
+
+    `plan_kind`/`indicator_code` (F7.2) — те же опциональные фильтры, что на `/batches`
+    (`latest_load_batches`), применённые здесь к самим строкам, а не к версии целиком:
+    `plan_kind` избыточен относительно `batch_ids` (строка версии не может иметь другой вид
+    плана, чем сама версия), но проверяется явно как защита от рассинхрона (`research.md` R7).
+    """
+    stmt = (
         select(
             PlanOutputFact.load_batch_id,
             LoadBatch.loaded_at,
             PlanOutputFact.period,
             PlanOutputFact.indicator_code,
+            PlanIndicator.name.label("indicator_name"),
             PlanOutputFact.plan_kind_code,
             PlanOutputFact.direction_code,
             PlanOutputFact.analytic_group_code,
@@ -146,23 +178,38 @@ def _batch_rows_statement(batch_ids: list[int]) -> Select:
         )
         .join(LoadBatch, LoadBatch.id == PlanOutputFact.load_batch_id)
         .join(AnalyticGroup, AnalyticGroup.code == PlanOutputFact.analytic_group_code)
+        .join(PlanIndicator, PlanIndicator.code == PlanOutputFact.indicator_code)
         .where(PlanOutputFact.load_batch_id.in_(batch_ids))
-        .order_by(
-            PlanOutputFact.load_batch_id.desc(),
-            PlanOutputFact.period.asc(),
-            PlanOutputFact.direction_code.asc(),
-            PlanOutputFact.analytic_group_code.asc(),
-        )
+    )
+    if plan_kind is not None:
+        stmt = stmt.where(PlanOutputFact.plan_kind_code == plan_kind)
+    if indicator_code is not None:
+        stmt = stmt.where(PlanOutputFact.indicator_code == indicator_code)
+    return stmt.order_by(
+        PlanOutputFact.load_batch_id.desc(),
+        PlanOutputFact.period.asc(),
+        PlanOutputFact.direction_code.asc(),
+        PlanOutputFact.analytic_group_code.asc(),
     )
 
 
-async def count_batch_rows(session: AsyncSession, batch_ids: list[int]) -> int:
-    """Суммарное число строк закреплённых версий (не только текущей страницы)."""
+async def count_batch_rows(
+    session: AsyncSession,
+    batch_ids: list[int],
+    *,
+    plan_kind: str | None = None,
+    indicator_code: str | None = None,
+) -> int:
+    """Суммарное число строк закреплённых версий, подходящих под фильтр (не только страницы)."""
     stmt = (
         select(func.count())
         .select_from(PlanOutputFact)
         .where(PlanOutputFact.load_batch_id.in_(batch_ids))
     )
+    if plan_kind is not None:
+        stmt = stmt.where(PlanOutputFact.plan_kind_code == plan_kind)
+    if indicator_code is not None:
+        stmt = stmt.where(PlanOutputFact.indicator_code == indicator_code)
     return (await session.execute(stmt)).scalar_one()
 
 
@@ -172,9 +219,13 @@ async def fetch_batch_rows(
     *,
     limit: int | None = None,
     offset: int = 0,
+    plan_kind: str | None = None,
+    indicator_code: str | None = None,
 ) -> list[dict[str, Any]]:
     """Строки закреплённых версий; без `limit` — ВСЕ строки (для выгрузки файлом)."""
-    stmt = _batch_rows_statement(batch_ids).offset(offset)
+    stmt = _batch_rows_statement(
+        batch_ids, plan_kind=plan_kind, indicator_code=indicator_code
+    ).offset(offset)
     if limit is not None:
         stmt = stmt.limit(limit)
     rows = (await session.execute(stmt)).all()
@@ -184,6 +235,7 @@ async def fetch_batch_rows(
             "loaded_at": r.loaded_at,
             "period": r.period,
             "indicator_code": r.indicator_code,
+            "indicator_name": r.indicator_name,
             "plan_kind_code": r.plan_kind_code,
             "direction_code": r.direction_code,
             "analytic_group_code": r.analytic_group_code,

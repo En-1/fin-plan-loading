@@ -7,6 +7,7 @@ import {
   Pagination,
   Paper,
   SegmentedControl,
+  Select,
   SimpleGrid,
   Stack,
   Table,
@@ -20,14 +21,25 @@ import {
   downloadBatchesExport,
   getBatchRows,
   getLoadBatches,
+  getPlanDictionaries,
+  type BatchFilters,
   type BatchRowsPage,
   type BatchSummary,
+  type PlanDictionaries,
 } from "../api";
 
 const ROW_PAGE_SIZE = 100;
 
+// Значение фильтра "" означает "без ограничения" (все виды плана / все показатели) — FR-007.
+const ALL_FILTER_VALUE = "";
+
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** Только дата (yyyy-mm-dd) из ISO datetime — время не нужно в таблице (FR-013). */
+function formatDateOnly(iso: string): string {
+  return iso.slice(0, 10);
 }
 
 function BatchSummaryCard({ batch }: { batch: BatchSummary }) {
@@ -53,6 +65,10 @@ function BatchSummaryCard({ batch }: { batch: BatchSummary }) {
 
 export default function PlansPage() {
   const [versionCount, setVersionCount] = useState<1 | 2 | 3>(1);
+  const [planKindFilter, setPlanKindFilter] = useState(ALL_FILTER_VALUE);
+  const [indicatorFilter, setIndicatorFilter] = useState(ALL_FILTER_VALUE);
+  const [dictionaries, setDictionaries] = useState<PlanDictionaries | null>(null);
+
   const [batches, setBatches] = useState<BatchSummary[] | null>(null);
   const [offset, setOffset] = useState(0);
   const [rowsPage, setRowsPage] = useState<BatchRowsPage | null>(null);
@@ -62,13 +78,29 @@ export default function PlansPage() {
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
 
-  // Резолв «последних N» — при монтировании и при смене N. Пагинация таблицы сбрасывается,
-  // иначе можно оказаться на несуществующей странице нового набора строк (edge case спеки).
+  const filters: BatchFilters = {
+    planKind: planKindFilter || undefined,
+    indicatorCode: indicatorFilter || undefined,
+  };
+
+  // Списки для фильтров — тот же GET, что уже использует страница загрузки. Недоступность
+  // справочников не блокирует просмотр: фильтры просто останутся с одним вариантом «Все».
+  useEffect(() => {
+    getPlanDictionaries()
+      .then(setDictionaries)
+      .catch(() => {
+        /* фильтры — вспомогательная возможность, не критична для основного просмотра */
+      });
+  }, []);
+
+  // Резолв «последних N, подходящих под фильтр» — при монтировании, смене N и смене фильтров
+  // (FR-008: N считается СРЕДИ подходящих версий). Пагинация таблицы сбрасывается — иначе можно
+  // оказаться на несуществующей странице нового набора строк (edge case спеки).
   useEffect(() => {
     let cancelled = false;
     setLoadingBatches(true);
     setError("");
-    getLoadBatches(versionCount)
+    getLoadBatches(versionCount, filters)
       .then((result) => {
         if (cancelled) return;
         setBatches(result);
@@ -86,10 +118,16 @@ export default function PlansPage() {
     return () => {
       cancelled = true;
     };
-  }, [versionCount]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- filters производны от этих же примитивов
+  }, [versionCount, planKindFilter, indicatorFilter]);
 
   // Строки закреплённых версий — batches.id ЗАКРЕПЛЕНЫ резолвом выше, не пересчитываются здесь.
-  // Смена offset (переключение страницы) НЕ трогает сводку версий (US3, сценарий 2 спеки).
+  // Зависимость ТОЛЬКО от [batches, offset] — НЕ от planKindFilter/indicatorFilter напрямую:
+  // смена фильтра уже меняет batches (эффект резолва выше сбрасывает rowsPage=null и обновляет
+  // batches), что само перезапустит этот эффект с уже согласованными id и АКТУАЛЬНЫМИ filters
+  // (замыкание берёт их из состояния на момент запуска). Если добавить фильтры в зависимости
+  // здесь напрямую, эффект успевал бы выстрелить со СТАРЫМИ batchIds и НОВЫМ фильтром до того,
+  // как резолв версий обновит batches — окно рассинхрона показанного (FR-010).
   useEffect(() => {
     if (!batches || batches.length === 0) {
       setRowsPage(null);
@@ -98,7 +136,7 @@ export default function PlansPage() {
     const batchIds = batches.map((b) => b.id);
     let cancelled = false;
     setLoadingRows(true);
-    getBatchRows(batchIds, ROW_PAGE_SIZE, offset)
+    getBatchRows(batchIds, ROW_PAGE_SIZE, offset, filters)
       .then((page) => {
         if (!cancelled) setRowsPage(page);
       })
@@ -111,6 +149,7 @@ export default function PlansPage() {
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- см. комментарий выше: намеренно
   }, [batches, offset]);
 
   async function handleDownload() {
@@ -118,7 +157,9 @@ export default function PlansPage() {
     setDownloading(true);
     setError("");
     try {
-      await downloadBatchesExport(batches.map((b) => b.id));
+      // Те же закреплённые id И те же фильтры, что сейчас применены на экране (FR-010) — не
+      // новый резолв «последних N» и не отдельный набор условий для файла.
+      await downloadBatchesExport(batches.map((b) => b.id), filters);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -129,18 +170,49 @@ export default function PlansPage() {
   const totalPages = rowsPage ? Math.max(1, Math.ceil(rowsPage.total / ROW_PAGE_SIZE)) : 1;
   const currentPage = Math.floor(offset / ROW_PAGE_SIZE) + 1;
 
+  const planKindFilterOptions = [
+    { value: ALL_FILTER_VALUE, label: "Все" },
+    ...(dictionaries?.plan_kind ?? [])
+      .filter((i) => i.is_active)
+      .map((i) => ({ value: i.code, label: i.name })),
+  ];
+  const indicatorFilterOptions = [
+    { value: ALL_FILTER_VALUE, label: "Все" },
+    ...(dictionaries?.indicator ?? [])
+      .filter((i) => i.is_active)
+      .map((i) => ({ value: i.code, label: i.name })),
+  ];
+
   return (
     <Stack gap="md">
-      <Group justify="space-between">
+      <Group justify="space-between" wrap="wrap">
         <Title order={3}>Загруженные планы</Title>
-        <Group gap="sm">
-          <Text size="sm" c="dimmed">Показать последних загрузок:</Text>
-          <SegmentedControl
-            value={String(versionCount)}
-            onChange={(v) => setVersionCount(Number(v) as 1 | 2 | 3)}
-            data={["1", "2", "3"]}
-            disabled={loadingBatches}
+        <Group gap="sm" wrap="wrap">
+          <Select
+            label="Вид плана"
+            data={planKindFilterOptions}
+            value={planKindFilter}
+            onChange={(v) => setPlanKindFilter(v ?? ALL_FILTER_VALUE)}
+            allowDeselect={false}
+            w={180}
           />
+          <Select
+            label="Показатель"
+            data={indicatorFilterOptions}
+            value={indicatorFilter}
+            onChange={(v) => setIndicatorFilter(v ?? ALL_FILTER_VALUE)}
+            allowDeselect={false}
+            w={180}
+          />
+          <Stack gap={4}>
+            <Text size="sm" c="dimmed">Показать последних загрузок</Text>
+            <SegmentedControl
+              value={String(versionCount)}
+              onChange={(v) => setVersionCount(Number(v) as 1 | 2 | 3)}
+              data={["1", "2", "3"]}
+              disabled={loadingBatches}
+            />
+          </Stack>
         </Group>
       </Group>
 
@@ -154,7 +226,9 @@ export default function PlansPage() {
         <Group justify="center" p="xl"><Loader /></Group>
       ) : batches && batches.length === 0 ? (
         <Text c="dimmed" ta="center" p="xl">
-          Загрузок пока нет — загрузите план на странице «Загрузка плана».
+          {planKindFilter || indicatorFilter
+            ? "Нет загрузок, подходящих под выбранные фильтры."
+            : "Загрузок пока нет — загрузите план на странице «Загрузка плана»."}
         </Text>
       ) : (
         batches && (
@@ -188,6 +262,7 @@ export default function PlansPage() {
                       <Table.Th>Версия</Table.Th>
                       <Table.Th>Дата загрузки</Table.Th>
                       <Table.Th>Период</Table.Th>
+                      <Table.Th>Показатель</Table.Th>
                       <Table.Th>Вид плана</Table.Th>
                       <Table.Th>Направление</Table.Th>
                       <Table.Th>Аналитическая группа</Table.Th>
@@ -198,13 +273,12 @@ export default function PlansPage() {
                     {rowsPage.items.map((row, i) => (
                       <Table.Tr key={i}>
                         <Table.Td>{row.load_batch_id}</Table.Td>
-                        <Table.Td>{row.loaded_at}</Table.Td>
+                        <Table.Td>{formatDateOnly(row.loaded_at)}</Table.Td>
                         <Table.Td>{row.period}</Table.Td>
+                        <Table.Td>{row.indicator_name}</Table.Td>
                         <Table.Td>{row.plan_kind_code}</Table.Td>
                         <Table.Td>{row.direction_code}</Table.Td>
-                        <Table.Td>
-                          {row.analytic_group_code} — {row.analytic_group_name}
-                        </Table.Td>
+                        <Table.Td>{row.analytic_group_name}</Table.Td>
                         <Table.Td>{row.mass_g}</Table.Td>
                       </Table.Tr>
                     ))}

@@ -38,6 +38,7 @@ from app.planning.reconciliation import (
     report_to_jsonable,
     run_reconciliation,
 )
+from app.planning.template import build_plan_template
 from app.planning.writer import LoadRejectedError, write_plan_version
 from db.session import get_session
 
@@ -46,6 +47,12 @@ log = logging.getLogger("fin_plan.plan_output")
 router = APIRouter()
 
 PlanKindParam = Literal["Годовой", "Оперативный"]
+
+#: Сентинел оперативного плана в `dict_plan_direction.code` — не блок годового шаблона (это ось
+#: «без разбивки по направлению», не направление). См. `parser._OPERATIONAL_SENTINEL_DIRECTION`.
+_OPERATIONAL_DIRECTION_SENTINEL = "Итого"
+
+_TEMPLATE_FILENAME_SLUGS: dict[str, str] = {"Годовой": "godovoy", "Оперативный": "operativny"}
 
 
 @router.get("/dictionaries", status_code=status.HTTP_200_OK)
@@ -60,6 +67,34 @@ async def get_plan_output_dictionaries(
     зеркало внешнего источника; правка вручную через UI сломала бы обе гарантии.
     """
     return await plan_output_dictionaries(session)
+
+
+@router.get("/template", status_code=status.HTTP_200_OK)
+async def get_plan_output_template(
+    plan_kind: PlanKindParam = Query(..., description="Вид плана шаблона"),
+    _user: CurrentUser = RequiredUser,
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    """Пустой `.xlsx`-шаблон для вида плана, построенный из ТЕКУЩИХ активных справочников (F7.2).
+
+    Переиспользует `plan_output_dictionaries()` (тот же набор, что `/dictionaries`) — не заводит
+    отдельный SQL-запрос (`research.md` R5). Гарантия: файл, заполненный массой, проходит `/load`
+    без отказа по подписи измерения — закреплено round-trip тестом.
+    """
+    dictionaries = await plan_output_dictionaries(session)
+    analytic_groups = [g["name"] for g in dictionaries["analytic_group"] if g["is_active"]]
+    directions = [
+        d["name"]
+        for d in dictionaries["direction"]
+        if d["is_active"] and d["code"] != _OPERATIONAL_DIRECTION_SENTINEL
+    ]
+    content = build_plan_template(plan_kind, directions=directions, analytic_groups=analytic_groups)
+    filename = f"shablon-{_TEMPLATE_FILENAME_SLUGS[plan_kind]}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 def _loaded_by(user: CurrentUser) -> str:
@@ -192,15 +227,21 @@ def _parse_batch_ids(raw: str) -> list[int]:
 @router.get("/batches", status_code=status.HTTP_200_OK)
 async def get_load_batches(
     limit: int = Query(1, ge=1, le=3, description="Сколько последних загрузок вернуть"),
+    plan_kind: PlanKindParam | None = Query(None, description="Ограничить видом плана"),
+    indicator_code: str | None = Query(None, description="Ограничить показателем"),
     _user: CurrentUser = RequiredUser,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """N последних версий регистра (F7.1) — резолв «последних N» в конкретные `id`.
+    """N последних версий регистра, ПОДХОДЯЩИХ под фильтр (F7.1/F7.2) — резолв в конкретные `id`.
 
-    Дальнейшие вызовы (`/batches/rows`, `/batches/export`) принимают эти `id` явно, а не повторяют
-    резолв — иначе набор версий мог бы измениться между показом и скачиванием (`research.md` R4).
+    `plan_kind`/`indicator_code` — опциональные фильтры (F7.2, `contracts/batches-filters-v1.md`):
+    `limit` считается СРЕДИ подходящих версий, не среди всех с последующим отбрасыванием
+    (FR-008 спеки 007). Дальнейшие вызовы (`/batches/rows`, `/batches/export`) принимают эти `id`
+    и ЭТИ ЖЕ фильтры явно, а не повторяют резолв (`research.md` R4 спеки 006).
     """
-    batches = await latest_load_batches(session, limit)
+    batches = await latest_load_batches(
+        session, limit, plan_kind=plan_kind, indicator_code=indicator_code
+    )
     return {"batches": [batch_summary_to_jsonable(b) for b in batches]}
 
 
@@ -209,12 +250,16 @@ async def get_batch_rows(
     batch_ids: str = Query(..., description="Id версий через запятую, 1–3 значения"),
     limit: int = Query(100, ge=1, le=1000, description="Размер страницы"),
     offset: int = Query(0, ge=0, description="Смещение страницы"),
+    plan_kind: PlanKindParam | None = Query(None, description="Ограничить видом плана"),
+    indicator_code: str | None = Query(None, description="Ограничить показателем"),
     _user: CurrentUser = RequiredUser,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Плоские строки закреплённых версий, постранично (F7.1) — только чтение.
 
-    `total` — сумма строк ВСЕХ указанных `batch_ids`, не только текущей страницы.
+    `total` — сумма строк, ПОДХОДЯЩИХ под фильтр, среди указанных `batch_ids`, не только текущей
+    страницы. `plan_kind`/`indicator_code` — те же фильтры, что резолвили `batch_ids` на
+    `/batches` (F7.2, `contracts/batches-filters-v1.md`).
     """
     ids = _parse_batch_ids(batch_ids)
     try:
@@ -222,8 +267,10 @@ async def get_batch_rows(
     except BatchNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
-    total = await count_batch_rows(session, ids)
-    rows = await fetch_batch_rows(session, ids, limit=limit, offset=offset)
+    total = await count_batch_rows(session, ids, plan_kind=plan_kind, indicator_code=indicator_code)
+    rows = await fetch_batch_rows(
+        session, ids, limit=limit, offset=offset, plan_kind=plan_kind, indicator_code=indicator_code
+    )
     return {
         "total": total,
         "limit": limit,
@@ -235,13 +282,16 @@ async def get_batch_rows(
 @router.get("/batches/export", status_code=status.HTTP_200_OK)
 async def export_batches(
     batch_ids: str = Query(..., description="Id версий через запятую, 1–3 значения"),
+    plan_kind: PlanKindParam | None = Query(None, description="Ограничить видом плана"),
+    indicator_code: str | None = Query(None, description="Ограничить показателем"),
     _user: CurrentUser = RequiredUser,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
     """Выгрузить ПОЛНЫЙ набор строк закреплённых версий файлом `.xlsx` (F7.1), без пагинации.
 
-    Тот же набор строк, что `/batches/rows` вернул бы без `limit`/`offset` — «показано» и
-    «выгружено» не должны расходиться (FR-007 спеки).
+    Тот же набор строк (с теми же `plan_kind`/`indicator_code`), что `/batches/rows` вернул бы
+    без `limit`/`offset` — «показано» и «выгружено» не должны расходиться (FR-007/FR-010 спек
+    006/007).
     """
     ids = _parse_batch_ids(batch_ids)
     try:
@@ -249,7 +299,7 @@ async def export_batches(
     except BatchNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
-    rows = await fetch_batch_rows(session, ids)
+    rows = await fetch_batch_rows(session, ids, plan_kind=plan_kind, indicator_code=indicator_code)
     content = build_batches_workbook(rows)
     filename = f"plan-vypuska-{date.today().isoformat()}.xlsx"
     return Response(

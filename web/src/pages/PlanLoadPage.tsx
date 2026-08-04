@@ -15,10 +15,11 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
-import { IconAlertCircle, IconUpload } from "@tabler/icons-react";
+import { IconAlertCircle, IconDownload, IconUpload } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 
 import {
+  downloadPlanTemplate,
   getPlanDictionaries,
   loadPlanOutput,
   reconcilePlanOutput,
@@ -26,6 +27,9 @@ import {
   type PlanLoadResult,
   type ReconcileReport,
 } from "../api";
+
+// Наиболее частый повторяющийся сценарий загрузки — по умолчанию выбран этот вид плана (F7.2).
+const DEFAULT_PLAN_KIND_CODE = "Оперативный";
 
 type Stage = "idle" | "loading" | "reconciling" | "done" | "error";
 
@@ -215,20 +219,38 @@ export default function PlanLoadPage() {
   const [loadError, setLoadError] = useState("");
   const [reconcileReport, setReconcileReport] = useState<ReconcileReport | null>(null);
   const [reconcileError, setReconcileError] = useState("");
+  const [downloadingTemplate, setDownloadingTemplate] = useState(false);
+  const [templateError, setTemplateError] = useState("");
 
   useEffect(() => {
     getPlanDictionaries()
       .then((d) => {
         setDictionaries(d);
-        // Только активное значение — иначе в форме окажется код, отсутствующий среди
-        // опций Select (они отфильтрованы по is_active), и уйдёт на сервер как "пустой".
-        const firstActive = d.plan_kind.find((i) => i.is_active);
-        if (firstActive) setForm((prev) => ({ ...prev, planKind: firstActive.code }));
+        // По умолчанию — «Оперативный» (наиболее частый сценарий, FR-005); если такого активного
+        // значения нет — прежний фолбэк (первое активное по code). Только активное — иначе в
+        // форме окажется код, отсутствующий среди опций Select, и уйдёт на сервер как "пустой".
+        const active = d.plan_kind.filter((i) => i.is_active);
+        const preferred =
+          active.find((i) => i.code === DEFAULT_PLAN_KIND_CODE) ?? active[0];
+        if (preferred) setForm((prev) => ({ ...prev, planKind: preferred.code }));
       })
       .catch((e: unknown) => setDictError(errorMessage(e)));
   }, []);
 
   const busy = stage === "loading" || stage === "reconciling";
+
+  async function handleDownloadTemplate() {
+    if (!form.planKind) return;
+    setDownloadingTemplate(true);
+    setTemplateError("");
+    try {
+      await downloadPlanTemplate(form.planKind);
+    } catch (e) {
+      setTemplateError(errorMessage(e));
+    } finally {
+      setDownloadingTemplate(false);
+    }
+  }
 
   function validate(): boolean {
     const errors: { file?: string; year?: string; planKind?: string } = {};
@@ -293,6 +315,12 @@ export default function PlanLoadPage() {
         </Alert>
       )}
 
+      {templateError && (
+        <Alert color="red" icon={<IconAlertCircle size={16} />} title="Не удалось скачать шаблон">
+          {templateError}
+        </Alert>
+      )}
+
       <Paper withBorder p="md" radius="md">
         <Stack gap="md">
           <FileInput
@@ -342,6 +370,15 @@ export default function PlanLoadPage() {
           <Group>
             <Button onClick={() => void handleSubmit()} loading={busy} disabled={!dictionaries}>
               Загрузить
+            </Button>
+            <Button
+              variant="default"
+              leftSection={<IconDownload size={16} />}
+              onClick={() => void handleDownloadTemplate()}
+              loading={downloadingTemplate}
+              disabled={!form.planKind}
+            >
+              Скачать шаблон
             </Button>
             {busy && (
               <Group gap="xs">

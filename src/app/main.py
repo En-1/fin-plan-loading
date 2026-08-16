@@ -15,7 +15,7 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from app.auth import current_user
 from app.config import get_settings
-from app.routers import auth_proxy, dictionaries, health, plan_output
+from app.routers import auth_proxy, capture, dictionaries, health, plan_output
 
 logger = logging.getLogger("fin_plan.app")
 
@@ -58,6 +58,15 @@ app.include_router(
     plan_output.router,
     prefix=f"{API_PREFIX}/plan-output",
     tags=["plan-output"],
+    dependencies=[Depends(current_user)],
+)
+# Регистр выборки: приём захвата входных данных ФинПлана (F8.1). Отдельный от планового
+# контур — конституция v1.2.0, принцип I требует узнаваемо разделять таблицы и пути
+# разных проектов. Гард тоже на роутере: путь записи не должен открыться по забывчивости.
+app.include_router(
+    capture.router,
+    prefix=f"{API_PREFIX}/capture",
+    tags=["capture"],
     dependencies=[Depends(current_user)],
 )
 

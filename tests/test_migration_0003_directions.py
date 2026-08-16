@@ -9,6 +9,11 @@
 
 SQLite вместо MS SQL — вынужденно (docker на хосте недоступен). Типы и IDENTITY он не
 воспроизводит, но для миграции, меняющей ДАННЫЕ справочника, этого достаточно.
+
+Целевая ревизия задаётся ЯВНО (`TARGET`), а не через `head`: тест про переименование
+направлений не должен переставать проверять своё поведение каждый раз, когда в репозитории
+появляется следующая миграция. С приходом `0004` (регистр выборки) `head` уехал, и
+`downgrade -1` откатывал бы уже не ту миграцию.
 """
 from __future__ import annotations
 
@@ -43,6 +48,9 @@ def _load(filename: str) -> ModuleType:
 
 MIGRATION_0002 = _load("0002_register_plan_output.py")
 MIGRATION_0003 = _load("0003_rename_opt_directions.py")
+
+#: Ревизия, которую проверяет этот файл. НЕ `head` — см. докстринг модуля.
+TARGET = MIGRATION_0003.revision
 
 
 def test_0003_follows_0002() -> None:
@@ -87,7 +95,7 @@ def test_rename_is_reversible_on_a_real_database(migrated_db) -> None:
     """
     config, engine = migrated_db
 
-    command.upgrade(config, "head")
+    command.upgrade(config, TARGET)
     assert _revision(engine) == MIGRATION_0003.revision
     after_upgrade = _directions(engine)
     assert set(DIRECTIONS_AFTER_0003) <= after_upgrade
@@ -101,7 +109,7 @@ def test_rename_is_reversible_on_a_real_database(migrated_db) -> None:
     # Ровно исходное состояние seed 0002 — не «похожее», а то же самое.
     assert after_downgrade == {row["code"] for row in MIGRATION_0002._DIRECTIONS}
 
-    command.upgrade(config, "head")
+    command.upgrade(config, TARGET)
     assert _directions(engine) == after_upgrade
 
 
@@ -120,13 +128,13 @@ def test_rename_fails_loudly_when_value_is_missing(migrated_db) -> None:
         )
 
     with pytest.raises(RuntimeError, match="Ожидалась ровно 1 строка"):
-        command.upgrade(config, "head")
+        command.upgrade(config, TARGET)
 
 
 def test_rename_refuses_when_register_references_direction(migrated_db) -> None:
     """Предусловие «регистр пуст по этим кодам» реально останавливает миграцию."""
     config, engine = migrated_db
-    command.upgrade(config, "head")
+    command.upgrade(config, TARGET)
     with engine.begin() as connection:
         connection.execute(
             text(

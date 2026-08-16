@@ -106,6 +106,8 @@ docker compose -f docker-compose.dev.yml --profile migrate run --rm migrate
 | Настройки (pydantic-settings) | `src/app/config.py` |
 | Реестр справочников (мета для API и UI) | `src/app/dictionaries_meta.py` |
 | CRUD справочников | `src/app/routers/dictionaries.py` |
+| Приём захвата ФинПлана (разбор, запись, чтение) | `src/app/capture/` |
+| Эндпоинты регистра выборки | `src/app/routers/capture.py` |
 | Модели и сессия | `src/db/` |
 | Оболочка UI, навигация, выход | `web/src/App.tsx` |
 | API-клиент и хранение токена | `web/src/api.ts` |
@@ -129,6 +131,18 @@ docker compose -f docker-compose.dev.yml --profile migrate run --rm migrate
   значение claim-а `services` в токене, а не hostname, и правило выше на него
   не распространяется. Перепутанный символ даёт 403 при исправном сервисе;
   регрессия закрыта тестом `test_service_code_is_underscored_not_hyphenated`.
+- **`fast_executemany` на `mssql+aioodbc` не работает** (проверено на пиннутой sqlalchemy
+  2.0.36). `create_async_engine(url, fast_executemany=True)` **сконструируется без ошибки**,
+  а упадёт только на первом `executemany` — то есть на боевой загрузке: обёртка курсора
+  `AsyncAdapt_aioodbc_cursor` слотирована и без `__dict__`, а диалект делает
+  `cursor.fast_executemany = True`. Массовую вставку ведём штатным `insertmanyvalues`
+  (на MS SQL это `floor(2099/<число колонок>)` строк на запрос). Ускоритель доступен только
+  через синхронное соединение `pyodbc` в рабочем потоке.
+- **`UnicodeText` на MS SQL — это `NTEXT`, а `LargeBinary(16)` — `IMAGE`.** Оба типа
+  устаревшие, и длина у второго молча теряется. Нужны `Unicode(None)` → `NVARCHAR(max)` и
+  `.with_variant(mssql.BINARY(16), "mssql")`. DDL при этом создаётся без ошибки, поэтому
+  подмена типов обнаруживается только на боевой БД — закрыто тестами в
+  `tests/test_capture_schema.py`.
 - **`libgssapi-krb5-2` ставим явно** в Dockerfile: это runtime-зависимость
   ODBC-драйвера, и `apt-get purge --auto-remove` уносит её вместе с `curl`.
 

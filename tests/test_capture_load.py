@@ -1,0 +1,597 @@
+"""Публикация версии захвата через эндпоинт (F8.1) — позитив и негатив.
+
+Главное правило этого файла: **после каждого отказа регистр обязан остаться нетронутым**.
+Проверяется не «пришёл нужный код», а «код нужный И число версий и строк не изменилось» —
+именно так закрывались тринадцать негативных сценариев `plan-output/load`, и именно этого
+требует критерий приёмки SC-004.
+
+Помощник `_registry_state` снимает состояние регистра целиком; каждый негативный тест
+сравнивает снимок до и после.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import func, select
+
+from app.capture.models import GRAIN_DETAIL, GRAIN_SUMMARY
+from db.models import CaptureBatch, CaptureRow
+from tests.conftest import make_token
+from tests.fixtures_capture import (
+    DEFAULT_AS_OF,
+    DEFAULT_FINGERPRINT,
+    gzip_bytes,
+    make_capture,
+    make_meta,
+    make_rows,
+    rows_to_csv,
+    upload_files,
+)
+
+LOAD_URL = "/api/v1/fin-plan/capture/load"
+BATCHES_URL = "/api/v1/fin-plan/capture/batches"
+ROWS_URL = "/api/v1/fin-plan/capture/batches/rows"
+
+
+async def _registry_state(sessionmaker) -> tuple[int, int]:
+    """(число версий, число строк) — снимок регистра для сверки «до/после отказа»."""
+    async with sessionmaker() as session:
+        batches = await session.scalar(select(func.count()).select_from(CaptureBatch))
+        rows = await session.scalar(select(func.count()).select_from(CaptureRow))
+    return int(batches or 0), int(rows or 0)
+
+
+async def _publish(client, headers, meta_json: str, rows_gz: bytes):
+    return await client.post(LOAD_URL, headers=headers, files=upload_files(meta_json, rows_gz))
+
+
+# --- позитив ----------------------------------------------------------------
+
+
+async def test_daily_capture_is_published(planning_client, auth_headers) -> None:
+    """SC-001: живой суточный захват публикуется, ответ несёт идентификатор версии."""
+    meta_json, rows_gz, rows = make_capture(898, GRAIN_SUMMARY)
+
+    response = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["capture_id"] > 0
+    assert body["created"] is True
+    assert body["row_count"] == 898
+    assert body["grain"] == GRAIN_SUMMARY
+    assert body["as_of"] == DEFAULT_AS_OF.isoformat()
+    assert body["status"] == "accepted"
+    assert body["unknown_analytic_group_codes"] == []
+    assert Decimal(body["checksums"]["mass_g"]) == sum(Decimal(r["mass_g"]) for r in rows)
+
+
+async def test_author_comes_from_the_token_not_from_the_client(
+    planning_client, auth_headers
+) -> None:
+    """Принцип III: аудит не должен зависеть от того, что о себе сообщил клиент."""
+    meta_json, rows_gz, _ = make_capture(3)
+    response = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+    assert response.json()["loaded_by"] == "user@karatov.co"
+
+
+async def test_weekly_capture_is_published(planning_client, auth_headers) -> None:
+    meta_json, rows_gz, _ = make_capture(40, GRAIN_DETAIL)
+
+    response = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert response.status_code == 201
+    assert response.json()["grain"] == GRAIN_DETAIL
+
+
+async def test_both_grains_may_share_one_moment(planning_client, auth_headers) -> None:
+    """Суточная и недельная версии одного момента — законное состояние, не конфликт."""
+    for grain in (GRAIN_SUMMARY, GRAIN_DETAIL):
+        meta_json, rows_gz, _ = make_capture(5, grain)
+        assert (await _publish(planning_client, auth_headers, meta_json, rows_gz)).status_code == 201
+
+
+async def test_diagnostics_are_stored_and_returned_verbatim(
+    planning_client, auth_headers
+) -> None:
+    """Состав диагностики принадлежит владельцу: наша схема не связана с его метриками."""
+    diagnostics = {
+        "sources": [{"code": "ФактПлан", "vintage": "2026-08-14T08:41:03", "gap_seconds": 1179}],
+        "completeness_checks": {"stability_probe": "passed"},
+    }
+    meta_json, rows_gz, _ = make_capture(3, source_diagnostics=diagnostics)
+    await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    listed = await planning_client.get(BATCHES_URL, headers=auth_headers)
+    assert listed.json()["items"][0]["source_diagnostics"] == diagnostics
+
+
+async def test_repeat_returns_the_same_version(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """SC-002: повтор после таймаута безопасен — второй версии не появляется."""
+    meta_json, rows_gz, _ = make_capture(50)
+    first = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+    assert first.status_code == 201
+    state_after_first = await _registry_state(planning_sessionmaker)
+
+    second = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert second.status_code == 200
+    assert second.json()["capture_id"] == first.json()["capture_id"]
+    assert second.json()["created"] is False
+    assert await _registry_state(planning_sessionmaker) == state_after_first
+
+
+async def test_unknown_analytic_group_is_accepted_and_disclosed(
+    planning_client, auth_headers
+) -> None:
+    """SC-006: отказ означал бы «наше зеркало устарело» — наказание корректных данных."""
+    rows = make_rows(5)
+    rows[1]["analytic_group_code"] = "99999"
+    rows[3]["analytic_group_code"] = "88888"
+    meta_json = json.dumps(make_meta(rows))
+    rows_gz = gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY))
+
+    response = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert response.status_code == 201
+    assert response.json()["unknown_analytic_group_codes"] == ["88888", "99999"]
+    assert response.json()["row_count"] == 5
+
+    listed = await planning_client.get(BATCHES_URL, headers=auth_headers)
+    assert listed.json()["items"][0]["unknown_analytic_group_codes"] == ["88888", "99999"]
+
+
+async def test_unknown_source_code_is_accepted(planning_client, auth_headers) -> None:
+    """Перечень источников — контракт владельца; второй справочник у нас устарел бы так же."""
+    rows = make_rows(3)
+    rows[0]["source_code"] = "НовыйИсточник"
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(make_meta(rows)),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)),
+    )
+    assert response.status_code == 201
+
+
+# --- негатив: после каждого отказа регистр нетронут (SC-004) -----------------
+
+
+async def test_conflicting_content_on_the_same_moment(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """SC-003: два разных содержимого претендуют на один момент — это конфликт."""
+    meta_json, rows_gz, _ = make_capture(10)
+    first = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+    before = await _registry_state(planning_sessionmaker)
+
+    other_meta, other_rows, _ = make_capture(12, fingerprint="b" * 64)
+    response = await _publish(planning_client, auth_headers, other_meta, other_rows)
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["error"] == "fingerprint_conflict"
+    assert detail["capture_id"] == first.json()["capture_id"]
+    assert detail["submitted_fingerprint"] == "b" * 64
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_same_fingerprint_with_other_characteristics_is_a_conflict(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Клиент утверждает «то же содержимое», предъявляя другое — 409, а не тихий 200.
+
+    Именно эту дыру закрывает структурная сверка: отпечаток мы не пересчитываем.
+    """
+    meta_json, rows_gz, _ = make_capture(10)
+    await _publish(planning_client, auth_headers, meta_json, rows_gz)
+    before = await _registry_state(planning_sessionmaker)
+
+    # Тот же отпечаток и момент, но другое содержимое (и согласованная с ним meta).
+    other_meta, other_rows, _ = make_capture(11)
+    response = await _publish(planning_client, auth_headers, other_meta, other_rows)
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["error"] == "checksum_conflict"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_declared_row_count_mismatch_is_a_request_defect_not_a_conflict(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Первичная публикация с расхождением — 422. Разведение 422 и 409 (заключение)."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(10)
+    meta = make_meta(rows)
+    meta["row_count"] = 11
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "row_count_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_declared_checksum_mismatch_is_rejected(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(10)
+    meta = make_meta(rows)
+    meta["checksums"]["mass_g"] = "0.001"
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "checksum_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_broken_gzip_is_rejected(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    before = await _registry_state(planning_sessionmaker)
+    meta_json, _, _ = make_capture(3)
+
+    response = await _publish(planning_client, auth_headers, meta_json, b"not a gzip at all")
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "gzip_invalid"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+@pytest.mark.parametrize("mutation", ["missing", "extra", "reordered"])
+async def test_bad_header_is_rejected(
+    planning_client, planning_sessionmaker, auth_headers, mutation: str
+) -> None:
+    """Порядок колонок — часть контракта: перестановка молча испортила бы данные."""
+    from app.capture.csv_reader import COLUMNS_SUMMARY
+
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(4)
+    header = list(COLUMNS_SUMMARY)
+    if mutation == "missing":
+        header = header[:-1]
+    elif mutation == "extra":
+        header = [*header, "direction_code"]
+    else:
+        header[0], header[1] = header[1], header[0]
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(make_meta(rows)),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY, header=header)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "header_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_unknown_grain_is_rejected(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3)
+    meta = make_meta(rows)
+    meta["grain"] = "hourly"
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "meta_invalid"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+@pytest.mark.parametrize(
+    ("column", "value"), [("mass_g", "не число"), ("qty_pcs", "-5.000"), ("period", "31.12.2026")]
+)
+async def test_bad_cell_is_rejected_with_coordinates(
+    planning_client, planning_sessionmaker, auth_headers, column: str, value: str
+) -> None:
+    """FR-014: без координат источник чинят наугад, по одной попытке за дефект."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(6)
+    # Метаданные считаются по ИСПРАВНОМУ набору, и только потом ячейка портится: иначе
+    # тест падал бы в фикстуре, а не проверял поведение сервиса.
+    meta_json = json.dumps(make_meta(rows))
+    rows[4][column] = value
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        meta_json,
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)),
+    )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["error"] == "row_invalid"
+    assert detail["row"] == 5
+    assert detail["column"] == column
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_rejection_in_the_middle_leaves_no_partial_version(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Отказ на строке, которая заведомо попала уже во ВТОРУЮ порцию вставки.
+
+    Это и есть проверка атомарности на практике: первая порция к этому моменту уже
+    отправлена в БД, и только откат транзакции не даёт ей остаться.
+    """
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(12_000)
+    meta_json = json.dumps(make_meta(rows))
+    rows[11_000]["mass_g"] = "битое значение"
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        meta_json,
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["row"] == 11_001
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_truncated_upload_leaves_no_version(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Обрыв соединения на середине: клиент прислал начало архива, продолжения нет.
+
+    После отказа повторная публикация ПОЛНОГО набора обязана пройти штатно — предыдущая
+    попытка не должна была занять момент.
+    """
+    before = await _registry_state(planning_sessionmaker)
+    meta_json, rows_gz, _ = make_capture(3_000)
+
+    broken = await _publish(planning_client, auth_headers, meta_json, rows_gz[: len(rows_gz) // 2])
+
+    assert broken.status_code == 422
+    assert await _registry_state(planning_sessionmaker) == before
+
+    retry = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+    assert retry.status_code == 201
+
+
+async def test_zero_row_version_is_not_published(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    before = await _registry_state(planning_sessionmaker)
+    meta = make_meta([])
+    meta["row_count"] = 0
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv([], GRAIN_SUMMARY)),
+    )
+
+    assert response.status_code == 422
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_missing_rows_part_is_a_request_form_defect(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Дефект ФОРМЫ запроса — тот же 422, но со стандартной структурой FastAPI."""
+    before = await _registry_state(planning_sessionmaker)
+    meta_json, _, _ = make_capture(3)
+
+    response = await planning_client.post(
+        LOAD_URL, headers=auth_headers, data={"meta": meta_json}
+    )
+
+    assert response.status_code == 422
+    assert isinstance(response.json()["detail"], list), "форма запроса — структура FastAPI"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_oversized_meta_part_is_rejected(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """`meta` читается в память целиком, поэтому предел обязателен.
+
+    Реалистичный сценарий — клиент перепутал части местами и прислал недельный набор в
+    `meta`. Без предела это десятки МБ в память на каждый такой запрос.
+    """
+    before = await _registry_state(planning_sessionmaker)
+    _, rows_gz, _ = make_capture(3)
+    huge = "x" * (1024 * 1024 + 1)
+
+    response = await _publish(planning_client, auth_headers, huge, rows_gz)
+
+    assert response.status_code == 422
+    assert isinstance(response.json()["detail"], list)
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+# --- доступ (FR-022) --------------------------------------------------------
+
+
+@pytest.mark.parametrize("url", [LOAD_URL, BATCHES_URL, ROWS_URL])
+async def test_capture_endpoints_require_a_token(
+    planning_client, planning_sessionmaker, url: str
+) -> None:
+    before = await _registry_state(planning_sessionmaker)
+    method = planning_client.post if url == LOAD_URL else planning_client.get
+    assert (await method(url)).status_code == 401
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+@pytest.mark.parametrize("url", [LOAD_URL, BATCHES_URL, ROWS_URL])
+async def test_capture_endpoints_reject_token_without_service_code(
+    planning_client, planning_sessionmaker, url: str
+) -> None:
+    """403 означает ровно одно: в claim `services` нет `fin_plan`. Модели прав нет."""
+    before = await _registry_state(planning_sessionmaker)
+    headers = {"Authorization": f"Bearer {make_token(services=['other_service'])}"}
+    method = planning_client.post if url == LOAD_URL else planning_client.get
+    assert (await method(url, headers=headers)).status_code == 403
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_expired_token_is_rejected(planning_client, auth_headers) -> None:
+    from datetime import timedelta
+
+    headers = {"Authorization": f"Bearer {make_token(expires_in=timedelta(seconds=-10))}"}
+    meta_json, rows_gz, _ = make_capture(2)
+    assert (await _publish(planning_client, headers, meta_json, rows_gz)).status_code == 401
+
+
+# --- моменты и гранулярности -----------------------------------------------
+
+
+async def test_microseconds_of_the_moment_are_preserved(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """`as_of` — идентичность версии; двух прогонов одних суток без микросекунд не различить."""
+    moment = datetime(2026, 8, 14, 9, 0, 42, 123456)
+    meta_json, rows_gz, _ = make_capture(3, as_of=moment)
+    await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    async with planning_sessionmaker() as session:
+        stored = await session.scalar(select(CaptureBatch.as_of))
+    assert stored == moment
+
+
+async def test_captures_of_neighbouring_moments_are_separate_versions(
+    planning_client, auth_headers
+) -> None:
+    """Отпечаток не уникален глобально: BI могла не измениться за сутки."""
+    for day in (14, 15):
+        meta_json, rows_gz, _ = make_capture(
+            3, as_of=datetime(2026, 8, day, 9, 0, 42, 123456), fingerprint=DEFAULT_FINGERPRINT
+        )
+        assert (await _publish(planning_client, auth_headers, meta_json, rows_gz)).status_code == 201
+
+
+async def test_more_rows_than_declared_is_rejected_without_running_the_whole_set(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Обратный случай к `row_count_mismatch`: строк БОЛЬШЕ, чем объявлено.
+
+    Отказ тот же (422), но принципиально важно, что он наступает на первой лишней строке.
+    Иначе набор, заведомо обречённый на 422, целиком проехал бы через БД в одной
+    транзакции и только потом откатился.
+    """
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(2_000)
+    meta = make_meta(rows)
+    meta["row_count"] = 10
+    meta["checksums"] = {"qty_pcs": "1.000", "mass_g": "1.000"}
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)),
+    )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["error"] == "row_count_mismatch"
+    assert detail["row"] == 11, "разбор обязан встать на первой лишней строке"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_declared_row_count_above_the_ceiling_is_rejected(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Потолок срабатывает по `meta`, то есть до открытия транзакции и до чтения строк."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3)
+    meta = make_meta(rows)
+    meta["row_count"] = 10_000_001
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "meta_invalid"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_measures_with_trailing_zeros_are_published(
+    planning_client, auth_headers
+) -> None:
+    """«1.5000» — это ровно 1.500; выгрузки 1С пишут фиксированное число знаков.
+
+    Отказ здесь ронял бы всю ночную публикацию из-за формы записи, а не из-за данных.
+    """
+    rows = make_rows(3)
+    rows[0]["mass_g"] = "12.5000"
+    rows[1]["qty_pcs"] = "7"
+    meta = make_meta(rows)
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)),
+    )
+
+    assert response.status_code == 201, response.text
+    page = (
+        await planning_client.get(
+            f"{ROWS_URL}?capture_id={response.json()['capture_id']}", headers=auth_headers
+        )
+    ).json()
+    assert Decimal(page["items"][0]["mass_g"]) == Decimal("12.5")
+    assert Decimal(page["items"][1]["qty_pcs"]) == Decimal("7")
+
+
+async def test_meta_in_wrong_encoding_names_the_real_cause(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Причина называется точно, а не «meta не является корректным JSON».
+
+    Роутер отдаёт байты домену неиспорченными: декодирование с заменой битых байтов
+    сделало бы эту диагностику недостижимой, а испорченный текст доехал бы до регистра.
+    """
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3)
+    meta = make_meta(rows, source_diagnostics={"источник": "ФактПлан"})
+    broken = json.dumps(meta, ensure_ascii=False).encode("cp1251")
+
+    response = await planning_client.post(
+        LOAD_URL,
+        headers=auth_headers,
+        files={
+            "meta": ("meta.json", broken, "application/json"),
+            "rows": ("rows.csv.gz", gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)), "application/gzip"),
+        },
+    )
+
+    assert response.status_code == 422
+    assert "UTF-8" in response.json()["detail"]["message"]
+    assert await _registry_state(planning_sessionmaker) == before

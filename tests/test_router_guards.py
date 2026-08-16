@@ -93,3 +93,5 @@ def test_api_routers_are_guarded_at_router_level() -> None:
     # из-за изменившейся формы вызова.
     assert "plan_output" in checked
     assert "dictionaries" in checked
+    # F8.1: приём захвата — второй путь ЗАПИСИ в БД, и он объёмнее первого в тысячи раз.
+    assert "capture" in checked

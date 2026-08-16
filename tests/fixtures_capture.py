@@ -1,0 +1,172 @@
+"""Построители публикуемых версий захвата для тестов.
+
+Реальные выгрузки ФинПлана в репозиторий не кладутся, поэтому наборы синтетические и
+ДЕТЕРМИНИРОВАННЫЕ: значения выводятся из номера строки, без случайности. Иначе нагрузочный
+тест давал бы разные контрольные суммы от прогона к прогону и перестал бы быть проверкой.
+
+Метаданные строятся ПО набору строк, поэтому по умолчанию согласованы с ним: тест,
+проверяющий расхождение, ломает согласие явно и в одном месте.
+"""
+from __future__ import annotations
+
+import gzip
+import io
+import json
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from app.capture.csv_reader import COLUMNS_BY_GRAIN
+from app.capture.models import GRAIN_DETAIL, GRAIN_SUMMARY
+
+EMPTY_REF = "0" * 32
+
+CHANNELS = (
+    "Розница",
+    "Е-ком",
+    "Казахстан",
+    "Клиенты ВЭД",
+    "Клиенты Сетевики",
+    "Клиенты ОСП",
+    "Остатки ОСП",
+    "Остатки Выст",
+)
+
+#: Семь источников контракта владельца (§4.3). Сервис этот перечень НЕ проверяет —
+#: он нужен фикстуре лишь для правдоподобия и для проверки фильтра по источнику.
+SOURCE_CODES = (
+    "ФактПлан",
+    "ФактБрак",
+    "ЗаяУтв",
+    "ЗаяНеСогл",
+    "Остатки",
+    "ОстаткиНепр",
+    "ОстатокПланов",
+)
+
+#: Коды зеркала `dict_analytic_group` (seed миграции 0002).
+KNOWN_GROUP_CODES = tuple(f"{i:05d}" for i in range(1, 11))
+
+DEFAULT_AS_OF = datetime(2026, 8, 14, 9, 0, 42, 123456)
+DEFAULT_FINGERPRINT = "3f8a" + "0" * 60
+
+
+def make_row(row_no: int, grain: str = GRAIN_SUMMARY, **overrides: Any) -> dict[str, str]:
+    """Одна строка набора в СТРОКОВОМ представлении CSV (а не в разобранном)."""
+    month = (row_no % 12) + 1
+    values: dict[str, str] = {
+        "period": f"2026-{month:02d}-01",
+        "channel": CHANNELS[row_no % len(CHANNELS)],
+        "analytic_group_code": KNOWN_GROUP_CODES[row_no % len(KNOWN_GROUP_CODES)],
+        "analytic_group_name": f"Группа {row_no % len(KNOWN_GROUP_CODES) + 1}",
+        "source_code": SOURCE_CODES[row_no % len(SOURCE_CODES)],
+        "contract_type_d": "1" if row_no % 5 == 0 else "0",
+        "use_flag": "0" if row_no % 17 == 0 else "1",
+        "qty_pcs": f"{row_no % 97 + 1}.000",
+        "mass_g": f"{(row_no % 89 + 1)}.{row_no % 1000:03d}",
+    }
+    if grain == GRAIN_DETAIL:
+        values.update(
+            {
+                "request_ref": f"{row_no:032x}",
+                "request_name": f"Заявка {row_no}",
+                "plan_ref": EMPTY_REF if row_no % 3 == 0 else f"{row_no + 1:032x}",
+                "plan_name": "" if row_no % 3 == 0 else f"План {row_no}",
+                "cw_ref": f"{row_no + 2:032x}",
+                "cw_name": f"Склад {row_no % 7}",
+                "nomenclature_ref": f"{row_no + 3:032x}",
+                "plan_type_name": "Ручной запуск" if row_no % 11 == 0 else "Плановый запуск",
+            }
+        )
+    values.update(overrides)
+    return values
+
+
+def make_rows(count: int, grain: str = GRAIN_SUMMARY) -> list[dict[str, str]]:
+    return [make_row(i, grain) for i in range(1, count + 1)]
+
+
+def rows_to_csv(rows: list[dict[str, str]], grain: str, *, header: list[str] | None = None) -> str:
+    """Собрать CSV вручную, а не через `csv.writer`.
+
+    Нарочно: тесты обязаны уметь подсовывать заголовок с переставленными и лишними
+    колонками, а также значения, которые корректный писатель никогда бы не породил.
+    """
+    columns = list(COLUMNS_BY_GRAIN[grain]) if header is None else header
+    lines = [",".join(columns)]
+    lines.extend(",".join(_quote(row.get(column, "")) for column in columns) for row in rows)
+    return "\n".join(lines) + "\n"
+
+
+def _quote(value: str) -> str:
+    if any(ch in value for ch in (',', '"', "\n")):
+        return '"' + value.replace('"', '""') + '"'
+    return value
+
+
+def gzip_bytes(payload: str, encoding: str = "utf-8") -> bytes:
+    buffer = io.BytesIO()
+    # mtime=0 — воспроизводимость: иначе одинаковый набор давал бы разные байты.
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as archive:
+        archive.write(payload.encode(encoding))
+    return buffer.getvalue()
+
+
+def checksums(rows: list[dict[str, str]]) -> tuple[Decimal, Decimal]:
+    qty = sum((Decimal(row["qty_pcs"]) for row in rows), Decimal(0))
+    mass = sum((Decimal(row["mass_g"]) for row in rows), Decimal(0))
+    return qty, mass
+
+
+def make_meta(
+    rows: list[dict[str, str]],
+    grain: str = GRAIN_SUMMARY,
+    *,
+    as_of: datetime | None = None,
+    fingerprint: str = DEFAULT_FINGERPRINT,
+    source_diagnostics: dict[str, Any] | None = None,
+    **overrides: Any,
+) -> dict[str, Any]:
+    """Метаданные, СОГЛАСОВАННЫЕ с набором строк; `overrides` ломают согласие намеренно."""
+    qty, mass = checksums(rows)
+    meta: dict[str, Any] = {
+        "as_of": (as_of or DEFAULT_AS_OF).isoformat(),
+        "grain": grain,
+        "fingerprint": fingerprint,
+        "row_count": len(rows),
+        "checksums": {"qty_pcs": str(qty), "mass_g": str(mass)},
+    }
+    if source_diagnostics is not None:
+        meta["source_diagnostics"] = source_diagnostics
+    meta.update(overrides)
+    return meta
+
+
+def make_capture(
+    count: int = 3,
+    grain: str = GRAIN_SUMMARY,
+    *,
+    as_of: datetime | None = None,
+    fingerprint: str = DEFAULT_FINGERPRINT,
+    source_diagnostics: dict[str, Any] | None = None,
+    meta_overrides: dict[str, Any] | None = None,
+) -> tuple[str, bytes, list[dict[str, str]]]:
+    """Готовая публикация: `(meta в виде JSON, сжатый набор строк, исходные строки)`."""
+    rows = make_rows(count, grain)
+    meta = make_meta(
+        rows,
+        grain,
+        as_of=as_of,
+        fingerprint=fingerprint,
+        source_diagnostics=source_diagnostics,
+        **(meta_overrides or {}),
+    )
+    return json.dumps(meta, ensure_ascii=False), gzip_bytes(rows_to_csv(rows, grain)), rows
+
+
+def upload_files(meta_json: str, rows_gz: bytes) -> dict[str, Any]:
+    """Части multipart-запроса в виде, который принимает httpx."""
+    return {
+        "meta": ("meta.json", meta_json.encode("utf-8"), "application/json"),
+        "rows": ("rows.csv.gz", rows_gz, "application/gzip"),
+    }

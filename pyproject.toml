@@ -30,6 +30,10 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["src"]
+# Нагрузочные тесты захвата (F8.1) генерируют 150 тыс. строк и идут минуты — из обычного
+# прогона и из CI они исключены, запуск явный: `pytest -m slow`.
+markers = ["slow: нагрузочные тесты (не входят в прогон по умолчанию)"]
+addopts = "-m 'not slow'"
 
 [tool.mypy]
 python_version = "3.12"

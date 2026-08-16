@@ -1,0 +1,211 @@
+"""Чтение регистра выборки — только SELECT (F8.1).
+
+Модуль знает про SQLAlchemy, но НЕ про FastAPI. Ни одна функция здесь не изменяет ни
+регистр, ни журнал.
+
+Две обязательные операции выбора версии (§8 контракта владельца) — «последняя» и
+«последняя заданной гранулярности» — выражаются одним разрешением: `resolve_capture_id`.
+Вторая обязательна не для удобства: в недельный день потребителю, которому нужна лёгкая
+суточная выборка, нельзя отдавать тяжёлую недельную.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.capture.csv_reader import COLUMNS_DETAIL_EXTRA, COLUMNS_SUMMARY
+from app.capture.models import GRAIN_DETAIL, decode_unknown_codes
+from db.models import CaptureBatch, CaptureRow
+
+
+@dataclass(eq=False)
+class CaptureNotFoundError(Exception):
+    """Версия не найдена либо регистр (заданной гранулярности) пуст."""
+
+    message: str
+
+    def __post_init__(self) -> None:
+        super().__init__(self.message)
+
+    def __str__(self) -> str:
+        return self.message
+
+
+@dataclass(eq=False)
+class CaptureGrainMismatchError(Exception):
+    """Заданы и `capture_id`, и `grain`, но версия другой гранулярности.
+
+    Отдать «не то» молча хуже отказа: потребитель опирается на неверное представление о
+    версии, а обнаружит это только на числах.
+    """
+
+    message: str
+
+    def __post_init__(self) -> None:
+        super().__init__(self.message)
+
+    def __str__(self) -> str:
+        return self.message
+
+
+async def latest_capture_batches(
+    session: AsyncSession,
+    *,
+    grain: str | None = None,
+    limit: int = 10,
+    offset: int = 0,
+) -> tuple[int, list[CaptureBatch]]:
+    """Версии от самой свежей к более старым; `total` — число подходящих под фильтр.
+
+    Упорядочение полное — `(as_of, capture_id)`: двух версий на один момент в рамках
+    гранулярности не бывает, но порядок не должен зависеть от плана запроса.
+    """
+    condition = [CaptureBatch.grain == grain] if grain else []
+    total = await session.scalar(
+        select(func.count()).select_from(CaptureBatch).where(*condition)
+    )
+    result = await session.execute(
+        select(CaptureBatch)
+        .where(*condition)
+        .order_by(CaptureBatch.as_of.desc(), CaptureBatch.capture_id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return int(total or 0), list(result.scalars())
+
+
+async def resolve_capture_version(
+    session: AsyncSession, *, capture_id: int | None = None, grain: str | None = None
+) -> CaptureBatch:
+    """Разрешить, какую версию читать.
+
+    | `capture_id` | `grain` | что происходит |
+    |---|---|---|
+    | задан | не задан | читается эта версия |
+    | задан | задан | эта версия; несовпадение гранулярности — отказ |
+    | не задан | задан | последняя версия заданной гранулярности |
+    | не задан | не задан | последняя версия вообще |
+    """
+    if capture_id is not None:
+        batch = await session.get(CaptureBatch, capture_id)
+        if batch is None:
+            raise CaptureNotFoundError(f"Версия захвата {capture_id} не найдена")
+        if grain is not None and batch.grain != grain:
+            raise CaptureGrainMismatchError(
+                f"Версия {capture_id} имеет гранулярность «{batch.grain}», "
+                f"а запрошена «{grain}»"
+            )
+        return batch
+
+    _, batches = await latest_capture_batches(session, grain=grain, limit=1)
+    if not batches:
+        suffix = f" гранулярности «{grain}»" if grain else ""
+        raise CaptureNotFoundError(f"В регистре нет ни одной версии захвата{suffix}")
+    return batches[0]
+
+
+def _row_condition(capture_id: int, source_code: str | None) -> list[Any]:
+    condition: list[Any] = [CaptureRow.capture_id == capture_id]
+    if source_code:
+        condition.append(CaptureRow.source_code == source_code)
+    return condition
+
+
+async def count_capture_rows(
+    session: AsyncSession, capture_id: int, *, source_code: str | None = None
+) -> int:
+    total = await session.scalar(
+        select(func.count()).select_from(CaptureRow).where(*_row_condition(capture_id, source_code))
+    )
+    return int(total or 0)
+
+
+async def fetch_capture_rows(
+    session: AsyncSession,
+    capture_id: int,
+    *,
+    source_code: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> list[CaptureRow]:
+    """Строки версии постранично. Порядок — `row_no`, то есть порядок публикации.
+
+    Он же делает постраничное чтение воспроизводящим отправленный набор ПОСТРОЧНО:
+    сравнение как множеств пропустило бы перестановку и дубли.
+    """
+    result = await session.execute(
+        select(CaptureRow)
+        .where(*_row_condition(capture_id, source_code))
+        .order_by(CaptureRow.row_no)
+        .limit(limit)
+        .offset(offset)
+    )
+    return list(result.scalars())
+
+
+def batch_to_jsonable(batch: CaptureBatch) -> dict[str, Any]:
+    """Сводка версии для ответа. Диагностика отдаётся В ТОМ ВИДЕ, в каком принята."""
+    return {
+        "capture_id": batch.capture_id,
+        "as_of": batch.as_of.isoformat(),
+        "grain": batch.grain,
+        "fingerprint": batch.fingerprint,
+        "row_count": batch.row_count,
+        "checksums": {
+            "qty_pcs": _decimal(batch.checksum_qty_pcs),
+            "mass_g": _decimal(batch.checksum_mass_g),
+        },
+        "status": batch.status,
+        "loaded_at": batch.loaded_at.isoformat(),
+        "loaded_by": batch.loaded_by,
+        "unknown_analytic_group_codes": list(decode_unknown_codes(batch.unknown_group_codes)),
+        "source_diagnostics": _document(batch.source_diagnostics),
+    }
+
+
+def row_to_jsonable(row: CaptureRow, grain: str) -> dict[str, Any]:
+    """Строка версии. Форма СЛЕДУЕТ гранулярности: у суточной полей `detail` нет вовсе.
+
+    Не `null`, а отсутствие ключа: `null` потребитель прочитал бы как «поле есть, значение
+    пустое», а у суточной выборки этих полей не существует в принципе.
+    """
+    item: dict[str, Any] = {"row_no": row.row_no}
+    for column in COLUMNS_SUMMARY:
+        item[column] = _scalar(getattr(row, column))
+    if grain == GRAIN_DETAIL:
+        for column in COLUMNS_DETAIL_EXTRA:
+            item[column] = _scalar(getattr(row, column))
+    return item
+
+
+def _scalar(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return _decimal(value)
+    if isinstance(value, bytes):
+        # Ссылка отдаётся 32 hex в НИЖНЕМ регистре: на входе допускается любой,
+        # хранятся 16 байт, поэтому регистр исходной записи не сохраняется — и не обещан.
+        return value.hex()
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
+
+
+def _decimal(value: Decimal | None) -> str | None:
+    """Меры и суммы — строкой: через `float` третий знак `NUMERIC(18,3)` терялся бы."""
+    return None if value is None else str(value)
+
+
+def _document(raw: str | None) -> Any:
+    """Диагностика хранится документом; отдаём разобранной, но не интерпретируем."""
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        # Чужой документ не должен ломать чтение всей версии — отдаём как есть.
+        return raw

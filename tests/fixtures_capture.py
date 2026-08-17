@@ -12,12 +12,12 @@ from __future__ import annotations
 import gzip
 import io
 import json
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from app.capture.csv_reader import COLUMNS_BY_GRAIN
-from app.capture.models import GRAIN_DETAIL, GRAIN_SUMMARY
+from app.capture.models import GRAIN_DETAIL, GRAIN_SUMMARY, STATUS_ACCEPTED
 
 EMPTY_REF = "0" * 32
 
@@ -169,4 +169,159 @@ def upload_files(meta_json: str, rows_gz: bytes) -> dict[str, Any]:
     return {
         "meta": ("meta.json", meta_json.encode("utf-8"), "application/json"),
         "rows": ("rows.csv.gz", rows_gz, "application/gzip"),
+    }
+
+
+# --- построители состояния регистра для проверок удаления (F8.2) -----------------------
+# Версии создаются ПРЯМО В БД, а не публикацией через HTTP: для лимита 60 понадобилось бы
+# 63 полных приёма, то есть минуты на каждый тест. Проверка удаления не проверяет приём —
+# он закрыт своим набором (test_capture_load.py).
+
+
+async def seed_versions(
+    session,
+    count: int,
+    grain: str = GRAIN_SUMMARY,
+    *,
+    rows_each: int = 3,
+    first_as_of: datetime | None = None,
+    status: str = STATUS_ACCEPTED,
+) -> list[int]:
+    """Создать `count` версий одной гранулярности со строками. Вернуть их идентификаторы.
+
+    Моменты идут ПО ВОЗРАСТАНИЮ с шагом в сутки, то есть последняя созданная — самая
+    свежая. `rows_each` держится маленьким: лимиты и порядок от числа строк не зависят.
+    """
+    from decimal import Decimal as _Decimal
+
+    from db.models import CaptureBatch, CaptureRow
+
+    base = first_as_of or datetime(2026, 1, 1, 9, 0, 0)
+    created: list[int] = []
+    for index in range(count):
+        batch = CaptureBatch(
+            as_of=base + timedelta(days=index),
+            grain=grain,
+            fingerprint=f"{index:064x}",
+            row_count=rows_each,
+            checksum_qty_pcs=_Decimal(rows_each),
+            checksum_mass_g=_Decimal(rows_each) * _Decimal("2.500"),
+            status=status,
+            loaded_at=base + timedelta(days=index, minutes=1),
+            loaded_by="finplan-job@karatov.co",
+        )
+        session.add(batch)
+        await session.flush()
+        for row_no in range(1, rows_each + 1):
+            session.add(
+                CaptureRow(
+                    capture_id=batch.capture_id,
+                    row_no=row_no,
+                    period=date(2026, (row_no % 12) + 1, 1),
+                    channel=CHANNELS[row_no % len(CHANNELS)],
+                    analytic_group_code=KNOWN_GROUP_CODES[row_no % len(KNOWN_GROUP_CODES)],
+                    analytic_group_name="Группа",
+                    source_code=SOURCE_CODES[row_no % len(SOURCE_CODES)],
+                    contract_type_d=False,
+                    use_flag=True,
+                    qty_pcs=_Decimal("1.000"),
+                    mass_g=_Decimal("2.500"),
+                    **_detail_row_values(grain),
+                )
+            )
+        created.append(batch.capture_id)
+    await session.commit()
+    return created
+
+
+def _detail_row_values(grain: str) -> dict[str, Any]:
+    """Поля недельной гранулярности. Пустая ссылка — 16 НУЛЕВЫХ БАЙТ, а не NULL."""
+    if grain != GRAIN_DETAIL:
+        return {}
+    empty = bytes(16)
+    return {
+        "request_ref": empty,
+        "request_name": "",
+        "plan_ref": empty,
+        "plan_name": "",
+        "cw_ref": empty,
+        "cw_name": "",
+        "nomenclature_ref": empty,
+        "plan_type_name": "",
+    }
+
+
+async def pin_version(session, capture_id: int, *, count: int = 1) -> list[int]:
+    """Закрепить версию: создать `count` загрузок плана, ссылающихся на неё.
+
+    Закреплённость — производное свойство «существует ссылка», поэтому закрепить версию
+    можно только созданием ссылки; отдельного флага нет и не будет.
+    """
+    from db.models import LoadBatch
+
+    created: list[int] = []
+    for index in range(count):
+        load = LoadBatch(
+            loaded_at=datetime(2026, 8, 1, 12, index),
+            loaded_by="operator@karatov.co",
+            source_file="ФинПланГод26.xlsx",
+            param_year=2026,
+            param_plan_kind="Годовой",
+            row_count=420,
+            status="succeeded",
+            capture_id=capture_id,
+            mapping_version="v1",
+        )
+        session.add(load)
+        await session.flush()
+        created.append(load.id)
+    await session.commit()
+    return created
+
+
+async def registry_snapshot(session) -> dict[str, Any]:
+    """Снимок состояния регистра для сверки «до/после».
+
+    Именно то, чем проверяется «сухой прогон не меняет ничего»: число версий, число строк
+    ПО КАЖДОЙ версии, состояния и признаки очистки. Одного общего числа строк было бы
+    недостаточно — оно не поймало бы перенос строк между версиями.
+
+    Версии отдаются словарями с ИМЕНОВАННЫМИ полями, а не кортежами: с кортежами добавление
+    поля в снимок молча сдвигало бы индексы во всех сверках, и тест продолжал бы «проходить»,
+    сравнивая не то, что заявлено. Замечание ревью перед MR (`as_of` в снимок как раз и
+    добавлялся).
+    """
+    from sqlalchemy import func as _func
+    from sqlalchemy import select as _select
+
+    from db.models import CaptureBatch, CaptureRow
+
+    fields = (
+        "capture_id",
+        "grain",
+        "as_of",
+        "status",
+        "rows_purged_at",
+        "row_count",
+        "checksum_qty_pcs",
+        "checksum_mass_g",
+        "fingerprint",
+    )
+    versions = (
+        await session.execute(
+            _select(*(getattr(CaptureBatch, name) for name in fields)).order_by(
+                CaptureBatch.capture_id
+            )
+        )
+    ).all()
+    rows = (
+        await session.execute(
+            _select(CaptureRow.capture_id, _func.count())
+            .group_by(CaptureRow.capture_id)
+            .order_by(CaptureRow.capture_id)
+        )
+    ).all()
+    return {
+        "versions": {row[0]: dict(zip(fields, row, strict=True)) for row in versions},
+        "rows": dict(rows),
     }

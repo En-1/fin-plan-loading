@@ -328,3 +328,95 @@ async def test_row_numbers_are_unique_within_version(db_sessionmaker) -> None:
         with pytest.raises(IntegrityError):
             await session.execute(insert(CaptureRow), _row_values(capture_id, row_no=1))
             await session.commit()
+
+
+# --- журнал удалений и признак очистки (F8.2) -------------------------------------------
+# Те же грабли, что в F8.1: подмена типа создаётся БЕЗ ошибки и обнаруживается только на
+# боевой БД. Для журнала это особенно неприятно — он и есть свидетельство удаления.
+
+
+def test_rows_purged_marker_is_datetime2_on_mssql() -> None:
+    assert "rows_purged_at DATETIME2" in _mssql_ddl(CaptureBatch.__table__)
+
+
+def test_journal_keeps_as_of_with_microseconds_on_mssql() -> None:
+    """Тип обязан совпадать с `capture_batch.as_of`.
+
+    Иначе сохранённая характеристика удалённой версии отличалась бы от исходной
+    округлением, и сверка «журнал против снимка до удаления» перестала бы сходиться —
+    причём только на MS SQL и только для версий, чей `as_of` несёт микросекунды.
+    """
+    from db.models import CapturePurgeItem
+
+    assert "as_of DATETIME2(6)" in _mssql_ddl(CapturePurgeItem.__table__)
+
+
+def test_journal_checksums_keep_full_precision_on_mssql() -> None:
+    from db.models import CapturePurgeItem
+
+    ddl = _mssql_ddl(CapturePurgeItem.__table__)
+    assert "checksum_qty_pcs NUMERIC(28, 3)" in ddl
+    assert "checksum_mass_g NUMERIC(28, 3)" in ddl
+    assert "fingerprint NVARCHAR(64)" in ddl
+
+
+def test_journal_run_identifier_is_bigint_on_mssql() -> None:
+    from db.models import CapturePurgeRun
+
+    ddl = _mssql_ddl(CapturePurgeRun.__table__)
+    assert "run_id BIGINT" in ddl
+    assert "IDENTITY" in ddl
+
+
+def test_journal_item_has_no_reference_to_capture_batch() -> None:
+    """FR-012: аудит переживает удаление версии — значит FK на неё ставить нельзя.
+
+    Дублирует проверку в `test_migration_0005_purge.py` намеренно: там проверяется схема,
+    созданная МИГРАЦИЕЙ, здесь — объявленная МОДЕЛЯМИ. Разойтись им нельзя, но и «починить»
+    одну из двух по отдельности не должно получиться незамеченным.
+    """
+    from db.models import CapturePurgeItem
+
+    referred = {fk.column.table.name for fk in CapturePurgeItem.__table__.foreign_keys}
+    assert referred == {"capture_purge_run"}
+
+
+def test_journal_timestamps_use_sysdatetime_on_mssql() -> None:
+    """Время в журнале удалений — `SYSDATETIME()`, а НЕ `CURRENT_TIMESTAMP`.
+
+    Найдено ревью перед MR. `func.now()` на MS SQL компилируется в `CURRENT_TIMESTAMP` —
+    тип `DATETIME` с округлением до 1/300 c (~3,3 мс). В колонку `DATETIME2` он запишется
+    без ошибки, поэтому расхождение обнаруживается только на боевой БД. Хуже того,
+    `finished_at` мог бы оказаться МЕНЬШЕ `started_at`, который ставит точный серверный
+    дефолт, и длительность прогона получилась бы отрицательной.
+
+    Проверяется компиляцией DML: на SQLite оба значения приходят из одного источника,
+    поэтому прогон тестов эту подмену не поймал бы в принципе.
+    """
+    from sqlalchemy import update
+
+    from db.models import CaptureBatch as _CaptureBatch
+    from db.models import CapturePurgeRun, db_now
+
+    # Оба места вызова, а не только хелпер: иначе откат одной строки в `purge.py` на
+    # `func.now()` оставил бы тест зелёным (замечание ревью).
+    for statement in (
+        update(CapturePurgeRun).values(finished_at=db_now()),
+        update(_CaptureBatch).values(rows_purged_at=db_now()),
+    ):
+        compiled = str(statement.compile(dialect=mssql.dialect()))
+        assert "SYSDATETIME()" in compiled
+        assert "CURRENT_TIMESTAMP" not in compiled
+
+
+def test_run_started_at_is_a_server_default_not_an_application_value() -> None:
+    """Время начала прогона ставит СУБД. Замечание ревью: прежний тест это не доказывал.
+
+    `isinstance(started_at, datetime)` остался бы зелёным и если бы время начал ставить
+    Python. Проверяем саму конструкцию колонки.
+    """
+    from db.models import CapturePurgeRun
+
+    column = CapturePurgeRun.__table__.c.started_at
+    assert column.server_default is not None, "время обязано приходить от СУБД"
+    assert column.default is None, "значения на стороне приложения быть не должно"

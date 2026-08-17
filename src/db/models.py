@@ -28,7 +28,9 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects import mssql
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.sql.functions import FunctionElement
 
 
 class Base(DeclarativeBase):
@@ -47,6 +49,34 @@ def _bigint_identity() -> object:
 def _loaded_at_type() -> object:
     """DATETIME2 на MS SQL; DATETIME на SQLite (тесты)."""
     return DateTime(timezone=False).with_variant(mssql.DATETIME2(), "mssql")
+
+
+class db_now(FunctionElement):  # noqa: N801  (SQL-функция, а не класс в смысле Python)
+    """Момент времени СУБД для DML: `SYSDATETIME()` на MS SQL, `CURRENT_TIMESTAMP` иначе.
+
+    Нужен потому, что `func.now()` на MS SQL компилируется в `CURRENT_TIMESTAMP` — это тип
+    `DATETIME` с округлением до 1/300 секунды (~3,3 мс). В колонку `DATETIME2` он запишется
+    без ошибки, поэтому расхождение обнаруживается только на боевой БД — тот же класс
+    граблей, что подмена `UnicodeText` на `NTEXT`.
+
+    Для `server_default` эту роль играет `sa.text("(SYSDATETIME())")` в миграциях; здесь —
+    для значений, которые ставит `UPDATE` (журнал удалений, F8.2). Без этого `finished_at`
+    прогона мог бы оказаться МЕНЬШЕ его же `started_at`, взятого из точного `SYSDATETIME()`,
+    и длительность прогона получилась бы отрицательной.
+    """
+
+    type = DateTime(timezone=False)
+    inherit_cache = True
+
+
+@compiles(db_now)
+def _db_now_default(element, compiler, **kw) -> str:  # noqa: ANN001
+    return "CURRENT_TIMESTAMP"
+
+
+@compiles(db_now, "mssql")
+def _db_now_mssql(element, compiler, **kw) -> str:  # noqa: ANN001
+    return "SYSDATETIME()"
 
 
 def _as_of_type() -> object:
@@ -373,6 +403,19 @@ class CaptureBatch(Base):
     #: связала бы нашу схему с их дорожной картой.
     source_diagnostics: Mapped[str | None] = mapped_column(_document_type(), nullable=True)
 
+    # --- ретенция (F8.2) ---------------------------------------------------------------
+    #: Момент, когда строки версии были удалены; NULL — строки на месте либо удаление не
+    #: завершено. Ставится ПО ЗАВЕРШЕНИИ очистки: до этого он не наступил, а состояние
+    #: «идёт очистка» несёт `status` (`purging`).
+    #:
+    #: Инвариант в одну сторону: `rows_purged_at IS NOT NULL` ⇒ строк версии нет.
+    #: Обратное неверно и это безопасно: у версии в `purging` строк может уже не быть, а
+    #: признак ещё не выставлен (прогон прервало между последней порцией и финализацией) —
+    #: следующий прогон её дочистит, а чтение и так отдаёт пусто.
+    rows_purged_at: Mapped[datetime | None] = mapped_column(
+        _loaded_at_type(), nullable=True
+    )
+
     __table_args__ = (
         # Несущая конструкция идемпотентности. Гонку двух параллельных публикаций
         # закрывает СУБД, а не порядок операций в коде.
@@ -440,4 +483,121 @@ class CaptureRow(Base):
         # Фильтр по источнику при постраничном чтении (FR-019) — иначе каждый такой
         # запрос сканировал бы всю версию целиком.
         Index("ix_capture_row_source", "capture_id", "source_code", "row_no"),
+    )
+
+
+class CapturePurgeRun(Base):
+    """Прогон удаления в регистре захвата — свидетельство того, что удаление было (F8.2).
+
+    Одна запись = один вызов точки входа, ВКЛЮЧАЯ сухой прогон и включая прогон, которому
+    нечего удалять: журнал фиксирует прогоны, а не изменения. Принцип III конституции
+    v1.2.0 требует, чтобы факт удаления аудировался, — «нечего было удалять» это тоже факт.
+
+    Append-only. Записи не изменяются после финализации и не удаляются НИЧЕМ, включая
+    явное удаление версии, о которой они свидетельствуют: иначе удаление версии стирало
+    бы свидетельство о собственной ретенции.
+
+    Лимиты хранятся ЗНАЧЕНИЯМИ, а не ссылкой на настройку сервиса. Лимит — настраиваемый
+    параметр, и через полгода на вопрос «каким правилом сработал прогон в августе» должна
+    отвечать сама запись; ссылка на текущее значение такого ответа не даёт.
+    """
+
+    __tablename__ = "capture_purge_run"
+
+    run_id: Mapped[int] = mapped_column(
+        _bigint_identity(), primary_key=True, autoincrement=True
+    )
+    #: `retention` — прогон по опубликованному правилу; `delete_version` — явное удаление
+    #: одной версии целиком (осознанное отклонение от §9, см. контракт правила §2).
+    operation: Mapped[str] = mapped_column(Unicode(20), nullable=False)
+    #: `dry` — сухой прогон, ничего не удалено; `real` — реальное удаление.
+    mode: Mapped[str] = mapped_column(Unicode(10), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        _loaded_at_type(), server_default=func.now(), nullable=False
+    )
+    #: NULL = прогон НЕ завершён (идёт либо прерван). Это единственное назначение поля:
+    #: незакрытый прогон — то, по чему прерывание опознаётся задним числом.
+    finished_at: Mapped[datetime | None] = mapped_column(_loaded_at_type(), nullable=True)
+    #: Из токена; клиент задать не может (принцип III, аудируемость).
+    requested_by: Mapped[str] = mapped_column(Unicode(255), nullable=False)
+    #: Фактически применённые лимиты. NULL для `delete_version`: там правила нет, есть
+    #: решение человека по конкретному идентификатору.
+    summary_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    detail_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    chunk_rows: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: Итоги. NULL до финализации — вместе с `finished_at`.
+    versions_purged: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    versions_skipped: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: ФАКТИЧЕСКИ удалено строк, а не запланировано: при прерывании видно, сколько успели.
+    rows_deleted: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    __table_args__ = (
+        # Журнал читается «последние прогоны».
+        Index("ix_capture_purge_run_started", "started_at"),
+    )
+
+
+class CapturePurgeItem(Base):
+    """Позиция прогона на одну затронутую версию — и единственный след явно удалённой.
+
+    По одной записи на каждую версию, попавшую в план прогона: очищенную, удалённую
+    целиком, пропущенную по закреплённости и кандидата сухого прогона.
+
+    Характеристики версии (`as_of`, `grain`, `fingerprint`, `row_count`, обе контрольные
+    суммы) СОХРАНЯЮТСЯ здесь и пишутся в ПЕРВОЙ транзакции обработки версии, до удаления
+    первой порции строк. Порядок принципиален: смерть процесса на середине не должна
+    оставить разрушенную версию без свидетельства о том, что в ней было.
+
+    FK на `capture_id` СОЗНАТЕЛЬНО НЕТ. Требование «аудит переживает удаление версии»
+    несовместимо с внешним ключом ни в одном варианте:
+
+      - FK без `ON DELETE` — `DELETE FROM capture_batch` упрётся в ссылку из аудита, и
+        явное удаление версии станет невозможным;
+      - `ON DELETE CASCADE` — аудит уничтожится вместе с версией, то есть произойдёт
+        ровно то, что запрещено;
+      - `ON DELETE SET NULL` — останется запись без идентификатора, о котором она
+        свидетельствует, то есть бесполезная.
+
+    Это то же решение, что отсутствие FK у `capture_row` на `dict_analytic_group`, но
+    причина жёстче: там связь была вредна, здесь она делает требование неисполнимым.
+    Целостность обеспечивается тем, что запись создаёт сервис в той же транзакции, что и
+    изменение версии, — а не ссылкой.
+
+    FK на `run_id` при этом ЕСТЬ: запись прогона не удаляется никогда.
+    """
+
+    __tablename__ = "capture_purge_item"
+
+    run_id: Mapped[int] = mapped_column(
+        _bigint_identity(),
+        ForeignKey("capture_purge_run.run_id", name="fk_capture_purge_item_run"),
+        primary_key=True,
+    )
+    #: Версия, о которой запись. БЕЗ FK — см. докстринг класса.
+    capture_id: Mapped[int] = mapped_column(_bigint_identity(), primary_key=True)
+    #: `candidate` (сухой прогон) / `rows_purged` / `version_deleted` / `skipped`.
+    action: Mapped[str] = mapped_column(Unicode(20), nullable=False)
+    #: Заполнено при `skipped`; сегодня единственное значение — `pinned`.
+    skip_reason: Mapped[str | None] = mapped_column(Unicode(30), nullable=True)
+    #: Сколько загрузок плана ссылаются на версию (заполняется при `skipped`).
+    pinned_refs: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Сколько строк версии лежало в регистре на момент отбора.
+    rows_planned: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: Сколько удалено ФАКТИЧЕСКИ: 0 для `candidate` и `skipped`; при прерванном прогоне
+    #: меньше `rows_planned`.
+    rows_deleted: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    # --- сохранённые характеристики версии ---------------------------------------------
+    as_of: Mapped[datetime] = mapped_column(_as_of_type(), nullable=False)
+    grain: Mapped[str] = mapped_column(Unicode(10), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(Unicode(64), nullable=False)
+    #: Объявленное число строк на момент публикации — не то же, что `rows_planned`.
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    checksum_qty_pcs: Mapped[Decimal] = mapped_column(Numeric(28, 3), nullable=False)
+    checksum_mass_g: Mapped[Decimal] = mapped_column(Numeric(28, 3), nullable=False)
+
+    __table_args__ = (
+        # «Что происходило с версией N» — ради этого вопроса аудит и разложен колонками,
+        # а не документом.
+        Index("ix_capture_purge_item_capture", "capture_id", "run_id"),
     )

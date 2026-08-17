@@ -19,7 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.capture.csv_reader import COLUMNS_DETAIL_EXTRA, COLUMNS_SUMMARY
-from app.capture.models import GRAIN_DETAIL, decode_unknown_codes
+from app.capture.models import GRAIN_DETAIL, STATUSES_WITHOUT_ROWS, decode_unknown_codes
 from db.models import CaptureBatch, CaptureRow
 
 
@@ -116,18 +116,42 @@ def _row_condition(capture_id: int, source_code: str | None) -> list[Any]:
     return condition
 
 
+def rows_are_hidden(batch: CaptureBatch) -> bool:
+    """Отдаются ли строки этой версии потребителю (F8.2).
+
+    Версия в состоянии `purging` или `purged` строк НЕ отдаёт. Для `purged` это очевидно —
+    их нет. Для `purging` существенно: строки там физически ещё есть (частично), и отдать
+    их означало бы МОЛЧА вернуть неполный набор при объявленном `row_count` 150 000.
+    Именно ради этого случая промежуточное состояние и введено.
+
+    Политика живёт здесь, а не в веб-адаптере: адаптер переводит доменный исход в HTTP-код
+    и прикладных решений не принимает.
+    """
+    return batch.status in STATUSES_WITHOUT_ROWS
+
+
 async def count_capture_rows(
-    session: AsyncSession, capture_id: int, *, source_code: str | None = None
+    session: AsyncSession, batch: CaptureBatch, *, source_code: str | None = None
 ) -> int:
+    """Сколько строк версии подходит под фильтр. У очищаемой и очищенной версии — 0.
+
+    Ноль возвращается БЕЗ обращения к таблице строк: у версии в `purging` там могут лежать
+    остатки, и посчитать их значило бы отдать потребителю число, которого он не увидит в
+    страницах.
+    """
+    if rows_are_hidden(batch):
+        return 0
     total = await session.scalar(
-        select(func.count()).select_from(CaptureRow).where(*_row_condition(capture_id, source_code))
+        select(func.count())
+        .select_from(CaptureRow)
+        .where(*_row_condition(batch.capture_id, source_code))
     )
     return int(total or 0)
 
 
 async def fetch_capture_rows(
     session: AsyncSession,
-    capture_id: int,
+    batch: CaptureBatch,
     *,
     source_code: str | None = None,
     limit: int = 100,
@@ -137,10 +161,17 @@ async def fetch_capture_rows(
 
     Он же делает постраничное чтение воспроизводящим отправленный набор ПОСТРОЧНО:
     сравнение как множеств пропустило бы перестановку и дубли.
+
+    Для очищаемой и очищенной версии возвращается пустой список — успешный ответ, а не
+    отказ: версия существует, и `404` читался бы как «версии нет». Правило записано в
+    контракте чтения (§5), потому что иначе пустой набор при непустом `row_count`
+    выглядит дефектом сервиса.
     """
+    if rows_are_hidden(batch):
+        return []
     result = await session.execute(
         select(CaptureRow)
-        .where(*_row_condition(capture_id, source_code))
+        .where(*_row_condition(batch.capture_id, source_code))
         .order_by(CaptureRow.row_no)
         .limit(limit)
         .offset(offset)
@@ -161,6 +192,10 @@ def batch_to_jsonable(batch: CaptureBatch) -> dict[str, Any]:
             "mass_g": _decimal(batch.checksum_mass_g),
         },
         "status": batch.status,
+        # Признак очистки строк (F8.2). `null` = строки не удалялись. Вместе со `status`
+        # он и позволяет потребителю отличить «строки истекли» от «версия пустая» —
+        # версий из нуля строк регистр не принимает, поэтому третьего варианта нет.
+        "rows_purged_at": batch.rows_purged_at.isoformat() if batch.rows_purged_at else None,
         "loaded_at": batch.loaded_at.isoformat(),
         "loaded_by": batch.loaded_by,
         "unknown_analytic_group_codes": list(decode_unknown_codes(batch.unknown_group_codes)),

@@ -1,11 +1,17 @@
-"""Регистр выборки — точки входа (F8.1).
+"""Регистр выборки — точки входа (F8.1, удаление — F8.2).
 
-  POST /capture/load          — опубликовать версию захвата (meta + CSV.gz)
-  GET  /capture/batches       — список версий, фильтр по гранулярности
-  GET  /capture/batches/rows  — строки версии постранично
+  POST   /capture/load                — опубликовать версию захвата (meta + CSV.gz)
+  GET    /capture/batches             — список версий, фильтр по гранулярности
+  GET    /capture/batches/rows        — строки версии постранично
+  POST   /capture/retention           — прогон ретенции (по умолчанию СУХОЙ)
+  DELETE /capture/batches/{capture_id} — удалить версию целиком (по умолчанию ПРЕДПРОСМОТР)
 
 Тонкий адаптер: принять форму → отдать домену (`app.capture`) → перевести доменный исход
 в HTTP-код. Прикладной логики здесь нет.
+
+**У обеих точек удаления значение по умолчанию направлено в безопасную сторону**: без
+`confirm` выполняется сухой прогон. Это единственная защита, которая работает при забытом
+параметре, — клиент, не знающий о нём, получает предпросмотр, а не необратимое удаление.
 
 Гард навешен НА РОУТЕР в `app.main` (принцип VI): забытый `RequiredUser` в сигнатуре
 нового хендлера не должен молча открыть путь записи наружу.
@@ -22,17 +28,23 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import CurrentUser, RequiredUser
 from app.capture.models import (
+    ACTION_SKIPPED,
     GRAINS,
     CaptureAccepted,
     CaptureConflictError,
+    CapturePinnedError,
     CaptureRejectedError,
+    PurgeItemResult,
+    PurgeOutcome,
     parse_capture_meta,
     shortened,
 )
+from app.capture.purge import execute_plan
 from app.capture.queries import (
     CaptureGrainMismatchError,
     CaptureNotFoundError,
@@ -43,7 +55,9 @@ from app.capture.queries import (
     resolve_capture_version,
     row_to_jsonable,
 )
+from app.capture.retention import plan_retention, plan_version_deletion
 from app.capture.writer import publish_capture
+from app.config import get_settings
 from db.session import get_session
 
 log = logging.getLogger("fin_plan.capture")
@@ -276,9 +290,9 @@ async def get_capture_rows(
     except CaptureGrainMismatchError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
-    total = await count_capture_rows(session, batch.capture_id, source_code=source_code)
+    total = await count_capture_rows(session, batch, source_code=source_code)
     items = await fetch_capture_rows(
-        session, batch.capture_id, source_code=source_code, limit=limit, offset=offset
+        session, batch, source_code=source_code, limit=limit, offset=offset
     )
     return {
         "capture_id": batch.capture_id,
@@ -288,3 +302,187 @@ async def get_capture_rows(
         "offset": offset,
         "items": [row_to_jsonable(row, batch.grain) for row in items],
     }
+
+
+class RetentionRequest(BaseModel):
+    """Параметры прогона ретенции. Тело целиком необязательное: `{}` = всё по умолчанию.
+
+    `confirm` по умолчанию **ложь**, и это не косметика: клиент, не знающий про параметр,
+    обязан получить предпросмотр, а не удаление.
+
+    `confirm` — СТРОГО логический (`StrictBool`): удаляет только литеральный `true`. Без
+    строгости `{"confirm": 1}`, `"yes"` и `"on"` приводились бы к истине и удаляли данные, и
+    флаг необратимой операции оказался бы мягче лимитов, которые уже строгие. Любое иное
+    значение даёт `422` — тоже безопасный исход: не удалено ничего.
+
+    Лимиты `None` означают «взять из настроек сервиса»; отличать это от «передан 0» нужно
+    потому, что 0 — дефект запроса, а не «удалить всю историю».
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    # СТРОГИЕ целые. Без `strict` pydantic приводит `true` к `1`, и запрос
+    # `{"summary_limit": true, "confirm": true}` означал бы «хранить одну версию», то есть
+    # уничтожил бы почти всю историю гранулярности. Доменная проверка `bool` в
+    # `validate_purge_params` до этого не доходит: приведение случается раньше неё.
+    summary_limit: StrictInt | None = None
+    detail_limit: StrictInt | None = None
+    chunk_rows: StrictInt | None = None
+    confirm: StrictBool = False
+
+
+def _outcome_to_jsonable(outcome: PurgeOutcome) -> dict[str, Any]:
+    """Отчёт прогона. Меры и суммы — СТРОКОЙ: через `float` третий знак терялся бы.
+
+    Сохранённые характеристики версии отдаются у каждой позиции, а не только у явного
+    удаления: для удалённой версии в регистре их больше нет, и ответ — единственное, что
+    оператор увидит сразу.
+    """
+    body: dict[str, Any] = {
+        "run_id": outcome.run_id,
+        "operation": outcome.operation,
+        "mode": outcome.mode,
+        "chunk_rows": outcome.chunk_rows,
+        "started_at": outcome.started_at.isoformat(),
+        "finished_at": outcome.finished_at.isoformat() if outcome.finished_at else None,
+        "versions_purged": outcome.versions_purged,
+        "versions_skipped": outcome.versions_skipped,
+        "rows_deleted": outcome.rows_deleted,
+        "items": [_item_to_jsonable(item) for item in outcome.items],
+    }
+    if outcome.summary_limit is not None or outcome.detail_limit is not None:
+        body["limits"] = {
+            "summary": outcome.summary_limit,
+            "detail": outcome.detail_limit,
+        }
+    return body
+
+
+def _item_to_jsonable(item: PurgeItemResult) -> dict[str, Any]:
+    version = item.candidate.version
+    payload: dict[str, Any] = {
+        "capture_id": version.capture_id,
+        "as_of": version.as_of.isoformat(),
+        "grain": version.grain,
+        "fingerprint": version.fingerprint,
+        "row_count": version.row_count,
+        "checksums": {
+            "qty_pcs": str(version.checksum_qty_pcs),
+            "mass_g": str(version.checksum_mass_g),
+        },
+        "action": item.action,
+        "rows_planned": item.candidate.rows_planned,
+        "rows_deleted": item.rows_deleted,
+    }
+    if item.candidate.resumed:
+        # Версия взята на ДОЧИСТКУ после прерванного прогона, а не по лимиту. Отличие
+        # существенно для оператора: она попала бы в план даже при щедром лимите.
+        payload["resumed"] = True
+    if item.action == ACTION_SKIPPED:
+        payload["skip_reason"] = item.candidate.skip_reason
+    if version.pinned_refs:
+        # Число ссылок отдаётся ВСЕГДА, когда они есть, а не только при пропуске. Иначе
+        # единственный случай, когда закреплённая версия всё же теряет строки — дочистка
+        # после прерванного прогона (FR-006a), — приходил бы оператору без упоминания
+        # пострадавшего плана. Точки чтения журнала у сервиса нет, поэтому этот ответ и
+        # есть единственная программная поверхность, на которой он такое узнает.
+        payload["pinned_refs"] = len(version.pinned_refs)
+    return payload
+
+
+@router.post("/retention", status_code=status.HTTP_200_OK)
+async def run_retention(
+    request: RetentionRequest | None = None,
+    user: CurrentUser = RequiredUser,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Прогон ретенции по опубликованному правилу.
+
+    **Без `confirm: true` — сухой прогон**: кандидаты посчитаны, регистр не изменён. Отбор
+    кандидатов у сухого и реального прогона выполняет один и тот же код, поэтому
+    расхождение «предпросмотр показал одно, удалило другое» невозможно по построению.
+
+    Строки истёкших версий удаляются, метаданные и контрольные суммы **сохраняются**.
+    Версия, на которую ссылается загрузка плана, не удаляется и попадает в отчёт с
+    причиной пропуска. Каждый прогон — включая прогон, которому нечего удалять, — пишется
+    в журнал удалений.
+
+    `422` — лимит или размер порции меньше 1: правило, оставляющее ноль версий, ретенцией
+    не является.
+    """
+    params = request or RetentionRequest()
+    settings = get_settings()
+    try:
+        plan = await plan_retention(
+            session,
+            summary_limit=params.summary_limit
+            if params.summary_limit is not None
+            else settings.capture_retention_summary_limit,
+            detail_limit=params.detail_limit
+            if params.detail_limit is not None
+            else settings.capture_retention_detail_limit,
+            chunk_rows=params.chunk_rows
+            if params.chunk_rows is not None
+            else settings.capture_purge_chunk_rows,
+        )
+    except CaptureRejectedError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, exc.as_detail()) from exc
+
+    outcome = await execute_plan(
+        session, plan, confirm=params.confirm, requested_by=_loaded_by(user)
+    )
+    return _outcome_to_jsonable(outcome)
+
+
+@router.delete("/batches/{capture_id}", status_code=status.HTTP_200_OK)
+async def delete_capture_version(
+    capture_id: int,
+    confirm: bool = Query(
+        False, description="true — удалять; иначе предпросмотр, ничего не удаляется"
+    ),
+    chunk_rows: int | None = Query(None, ge=1, description="Размер порции удаления строк"),
+    user: CurrentUser = RequiredUser,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Удалить ОДНУ версию целиком — вместе со строками и метаданными.
+
+    Это осознанное **отклонение** от правила «метаданные истёкшей версии сохраняются»
+    (контракт правила §2). Оно применимо к версии, которой не должно было существовать:
+    ошибочной или тестовой публикации. Для такой версии метаданные не свидетельство, а
+    действующий дефект — версия продолжает отвечать на «последняя заданной гранулярности»
+    неправильным ответом. Свидетельство при этом не теряется: характеристики версии
+    переносятся в журнал удалений.
+
+    Удаление **по фильтру не поддерживается вовсе**: у необратимой операции не может быть
+    широкого действия по умолчанию. Идентификатор обязателен, и `confirm=true` — второй
+    независимый сигнал: опечатка в идентификаторе даёт валидный запрос на НЕ ТУ версию.
+
+    `404` — версии нет; `409 capture_pinned` — на версию ссылается загрузка плана
+    (конфликт с состоянием регистра, а не вопрос прав: модели прав в сервисе нет).
+    """
+    settings = get_settings()
+    try:
+        plan = await plan_version_deletion(
+            session,
+            capture_id,
+            chunk_rows=chunk_rows if chunk_rows is not None else settings.capture_purge_chunk_rows,
+        )
+    except CaptureRejectedError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, exc.as_detail()) from exc
+    if plan is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, f"Версия захвата {capture_id} не найдена"
+        )
+
+    try:
+        outcome = await execute_plan(
+            session, plan, confirm=confirm, requested_by=_loaded_by(user)
+        )
+    except CapturePinnedError as exc:
+        log.warning(
+            "Удаление версии %s отклонено: закреплена загрузками %s",
+            exc.capture_id,
+            exc.load_batch_ids,
+        )
+        raise HTTPException(status.HTTP_409_CONFLICT, exc.as_detail()) from exc
+    return _outcome_to_jsonable(outcome)

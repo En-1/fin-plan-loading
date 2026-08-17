@@ -9,6 +9,10 @@
 переход там идёт через пересоздание таблицы — а пересоздание обязано СОХРАНИТЬ данные уже
 загруженных версий плана. Проверка на пустой таблице этого не показала бы.
 
+Миграции накатываются ДО ревизии 0004 явно, а не до `head`: следующая фича (F8.2, `0005`)
+сдвинула `head`, и проверка обратного перехода «на один шаг назад» проверяла бы уже не эту
+миграцию. Прибитая ревизия делает тест устойчивым к появлению новых миграций.
+
 SQLite вместо MS SQL — вынужденно (контейнеры на хосте недоступны). Он не воспроизводит ни
 IDENTITY, ни DATETIME2(6), ни BINARY(16); соответствие типов на MS SQL проверяется
 компиляцией DDL в `tests/test_capture_schema.py`, а не здесь.
@@ -105,7 +109,7 @@ def test_capture_contour_is_created_and_reversible(migrated_db) -> None:
     """upgrade → downgrade → upgrade фактически, со сверкой схемы на каждом шаге (SC-008)."""
     config, engine = migrated_db
 
-    command.upgrade(config, "head")
+    command.upgrade(config, MIGRATION_0004.revision)
     assert _revision(engine) == MIGRATION_0004.revision
     tables = set(_inspector(engine).get_table_names())
     assert {"capture_batch", "capture_row"} <= tables
@@ -117,7 +121,7 @@ def test_capture_contour_is_created_and_reversible(migrated_db) -> None:
     # Плановый контур обратным переходом не задет.
     assert {"load_batch", "plan_output_fact", "dict_plan_direction"} <= after_downgrade
 
-    command.upgrade(config, "head")
+    command.upgrade(config, MIGRATION_0004.revision)
     assert set(_inspector(engine).get_table_names()) == tables
 
 
@@ -126,7 +130,7 @@ def test_load_batch_gains_exactly_two_optional_columns(migrated_db) -> None:
     command.upgrade(config, MIGRATION_0003.revision)
     assert _columns(engine, "load_batch") == LOAD_BATCH_COLUMNS_BEFORE_0004
 
-    command.upgrade(config, "head")
+    command.upgrade(config, MIGRATION_0004.revision)
     columns = {c["name"]: c for c in _inspector(engine).get_columns("load_batch")}
     assert _columns(engine, "load_batch") == [
         *LOAD_BATCH_COLUMNS_BEFORE_0004,
@@ -148,7 +152,7 @@ def test_downgrade_preserves_existing_plan_versions(migrated_db) -> None:
     таблице потеря данных была бы не видна вовсе.
     """
     config, engine = migrated_db
-    command.upgrade(config, "head")
+    command.upgrade(config, MIGRATION_0004.revision)
     _insert_plan_version(engine)
 
     command.downgrade(config, "-1")
@@ -167,7 +171,7 @@ def test_upgrade_preserves_existing_plan_versions(migrated_db) -> None:
     command.upgrade(config, MIGRATION_0003.revision)
     _insert_plan_version(engine)
 
-    command.upgrade(config, "head")
+    command.upgrade(config, MIGRATION_0004.revision)
 
     with engine.connect() as connection:
         row = connection.execute(
@@ -180,7 +184,7 @@ def test_upgrade_preserves_existing_plan_versions(migrated_db) -> None:
 def test_capture_schema_matches_the_declared_contract(migrated_db) -> None:
     """Ключи и индексы, созданные МИГРАЦИЕЙ, а не моделями: расходиться им нельзя."""
     config, engine = migrated_db
-    command.upgrade(config, "head")
+    command.upgrade(config, MIGRATION_0004.revision)
     inspector = _inspector(engine)
 
     assert inspector.get_pk_constraint("capture_row")["constrained_columns"] == [
@@ -236,6 +240,10 @@ def test_migration_and_models_describe_the_same_capture_schema(migrated_db, tmp_
 
     Сравниваем снимок: колонки с типом и обязательностью, первичный ключ, уникальности,
     индексы и внешние ключи.
+
+    Здесь — и только здесь — накат идёт до `head`, а не до `0004`: модели описывают
+    ПОСЛЕДНЮЮ схему, поэтому сравнивать их с промежуточной ревизией бессмысленно (после
+    F8.2 у `capture_batch` появилась колонка `rows_purged_at`).
     """
     from sqlalchemy import create_engine as _create_engine
 
@@ -270,7 +278,7 @@ def test_new_load_batch_columns_match_the_models(migrated_db, tmp_path) -> None:
     from db.models import Base
 
     config, migrated_engine = migrated_db
-    command.upgrade(config, "head")
+    command.upgrade(config, MIGRATION_0004.revision)
 
     models_path = tmp_path / "from_models_load_batch.db"
     models_engine = _create_engine(f"sqlite:///{models_path.as_posix()}")

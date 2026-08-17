@@ -1,0 +1,105 @@
+[
+  {
+    "capture_id": 89,
+    "as_of": "2026-06-09T09:00:00",
+    "grain": "summary",
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000059",
+    "row_count": 10,
+    "checksums": {
+      "qty_pcs": "10.000",
+      "mass_g": "25.500"
+    },
+    "status_before": "purging",
+    "rows_planned": 4,
+    "skip_reason": null,
+    "pinned_refs": [],
+    "resumed": true
+  },
+  {
+    "capture_id": 83,
+    "as_of": "2026-06-03T09:00:00",
+    "grain": "summary",
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000053",
+    "row_count": 10,
+    "checksums": {
+      "qty_pcs": "10.000",
+      "mass_g": "25.500"
+    },
+    "status_before": "purging",
+    "rows_planned": 7,
+    "skip_reason": null,
+    "pinned_refs": [],
+    "resumed": true
+  },
+  {
+    "capture_id": 81,
+    "as_of": "2026-06-01T09:00:00",
+    "grain": "summary",
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000051",
+    "row_count": 10,
+    "checksums": {
+      "qty_pcs": "10.000",
+      "mass_g": "25.500"
+    },
+    "status_before": "purging",
+    "rows_planned": 2,
+    "skip_reason": null,
+    "pinned_refs": [
+      64
+    ],
+    "resumed": true
+  },
+  {
+    "capture_id": 86,
+    "as_of": "2026-06-06T09:00:00",
+    "grain": "summary",
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000056",
+    "row_count": 10,
+    "checksums": {
+      "qty_pcs": "10.000",
+      "mass_g": "25.500"
+    },
+    "status_before": "accepted",
+    "rows_planned": 10,
+    "skip_reason": null,
+    "pinned_refs": [],
+    "resumed": false
+  },
+  {
+    "capture_id": 85,
+    "as_of": "2026-06-05T09:00:00",
+    "grain": "summary",
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000055",
+    "row_count": 10,
+    "checksums": {
+      "qty_pcs": "10.000",
+      "mass_g": "25.500"
+    },
+    "status_before": "accepted",
+    "rows_planned": 10,
+    "skip_reason": "pinned",
+    "pinned_refs": [
+      58,
+      77
+    ],
+    "resumed": false
+  },
+  {
+    "capture_id": 82,
+    "as_of": "2026-06-02T09:00:00",
+    "grain": "summary",
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000052",
+    "row_count": 10,
+    "checksums": {
+      "qty_pcs": "10.000",
+      "mass_g": "25.500"
+    },
+    "status_before": "accepted",
+    "rows_planned": 10,
+    "skip_reason": "pinned",
+    "pinned_refs": [
+      91
+    ],
+    "resumed": false
+  }
+]

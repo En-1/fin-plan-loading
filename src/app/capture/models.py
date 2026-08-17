@@ -33,9 +33,57 @@ GRAIN_SUMMARY = "summary"
 GRAIN_DETAIL = "detail"
 GRAINS: tuple[str, ...] = (GRAIN_SUMMARY, GRAIN_DETAIL)
 
-#: Единственный статус, попадающий в регистр: неуспешная публикация записи не создаёт
-#: (критерий приёмки «после отказа — ноль записей» понимается буквально).
+#: Единственный статус, попадающий в регистр ПРИ ПУБЛИКАЦИИ: неуспешная публикация записи
+#: не создаёт (критерий приёмки «после отказа — ноль записей» понимается буквально).
 STATUS_ACCEPTED = "accepted"
+
+#: Жизненный цикл версии, появившийся в F8.2:
+#:
+#:   accepted ──▶ purging ──▶ purged                (ретенция)
+#:   accepted ──▶ purging ──▶ версии больше нет     (явное удаление)
+#:
+#: `purging` выставляется ДО удаления первой порции строк, а не после последней. Это не
+#: перестраховка: удаление идёт порциями с фиксацией каждой, и если признак ставить в
+#: конце, прерванный прогон оставит версию с частью строк — а чтение отдаст неполный
+#: набор МОЛЧА, при объявленном `row_count` 150 000. Пометив версию заранее и скрывая
+#: строки очищаемой версии на чтении, неполный набор становится ненаблюдаемым при любом
+#: исходе прогона.
+#:
+#: Обратных переходов нет: восстановить удалённые строки нечем, и «разочистить» версию
+#: означало бы соврать о её содержимом.
+STATUS_PURGING = "purging"
+STATUS_PURGED = "purged"
+
+#: Состояния, при которых строки версии НЕ отдаются потребителю. Именно множество, а не
+#: сравнение с `purged`: у версии в `purging` строки физически ещё есть (частично), и
+#: отдавать их нельзя ровно поэтому.
+STATUSES_WITHOUT_ROWS: frozenset[str] = frozenset({STATUS_PURGING, STATUS_PURGED})
+
+#: Перечень значений `status` в схеме НЕ закреплён `CHECK`-ограничением (миграция 0004),
+#: поэтому расширение жизненного цикла — изменение кода, а не DDL.
+
+#: Операции удаления — то, что попадает в `capture_purge_run.operation`.
+OPERATION_RETENTION = "retention"
+OPERATION_DELETE_VERSION = "delete_version"
+
+#: Режим прогона. `dry` — сухой: кандидаты посчитаны, ничего не удалено.
+MODE_DRY = "dry"
+MODE_REAL = "real"
+
+#: Что случилось с версией в рамках прогона — `capture_purge_item.action`.
+ACTION_CANDIDATE = "candidate"
+ACTION_ROWS_PURGED = "rows_purged"
+ACTION_VERSION_DELETED = "version_deleted"
+ACTION_SKIPPED = "skipped"
+
+#: Единственная сегодня причина пропуска: на версию ссылается загрузка плана.
+SKIP_REASON_PINNED = "pinned"
+
+#: Предел параметров прогона (лимиты и размер порции). Это максимум `INT` целевой СУБД:
+#: применённые значения хранятся в журнале прогона колонками `INT`, и большее там не
+#: поместится. Без этой границы «щедрый лимит» вида 3 000 000 000 давал бы 500 на вставке
+#: записи прогона вместо внятного 422.
+PURGE_PARAM_MAX = 2**31 - 1
 
 #: Отпечаток — SHA-256 в шестнадцатеричном виде. Для сервиса это НЕПРОЗРАЧНАЯ строка:
 #: длина и алфавит проверяются, значение — нет (пересчёт означал бы вторую реализацию
@@ -189,6 +237,211 @@ class CaptureAccepted:
     loaded_at: datetime
     loaded_by: str
     unknown_analytic_group_codes: tuple[str, ...] = ()
+
+
+@dataclass(eq=False)
+class CapturePinnedError(Exception):
+    """Версия закреплена: на неё ссылается хотя бы одна загрузка плана (HTTP 409).
+
+    409, а не 403: это конфликт с действующим состоянием регистра, а не вопрос прав —
+    модели прав в сервисе нет. Тот же код и та же логика, что у конфликта публикации на
+    занятый момент.
+    """
+
+    message: str
+    capture_id: int
+    load_batch_ids: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        super().__init__(self.message)
+
+    def __str__(self) -> str:
+        return self.message
+
+    def as_detail(self) -> dict[str, Any]:
+        return {
+            "error": "capture_pinned",
+            "message": self.message,
+            "capture_id": self.capture_id,
+            "load_batch_ids": list(self.load_batch_ids),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureVersionSnapshot:
+    """Состояние одной версии, достаточное для решения об удалении. Без строк захвата.
+
+    Читается ограниченным набором колонок, а НЕ сущностью целиком: у версии есть
+    `source_diagnostics` — документ `NVARCHAR(max)`, и тянуть его для каждой из сотен
+    версий только чтобы посчитать лимит, значит гонять мегабайты впустую.
+
+    `rows_present` — сколько строк версии лежит в регистре СЕЙЧАС (не то же, что
+    `row_count`: у очищенной версии `row_count` остаётся прежним, а строк нет).
+    `pinned_refs` — идентификаторы ссылающихся загрузок плана; пусто = не закреплена.
+    """
+
+    capture_id: int
+    as_of: datetime
+    grain: str
+    fingerprint: str
+    row_count: int
+    checksum_qty_pcs: Decimal
+    checksum_mass_g: Decimal
+    status: str
+    rows_purged_at: datetime | None
+    rows_present: int
+    pinned_refs: tuple[int, ...] = ()
+
+    @property
+    def pinned(self) -> bool:
+        return bool(self.pinned_refs)
+
+
+@dataclass(frozen=True, slots=True)
+class PurgeCandidate:
+    """Версия, попавшая в план прогона, и что с ней предполагается сделать.
+
+    `skip_reason` заполнен ⇒ версия НЕ будет затронута; она в плане, чтобы оператор видел,
+    что удерживает историю, а не догадывался.
+
+    `resumed` ⇒ версия уже была в состоянии очистки: её взяли на дочистку, а не по лимиту.
+    """
+
+    version: CaptureVersionSnapshot
+    rows_planned: int
+    skip_reason: str | None = None
+    resumed: bool = False
+
+    @property
+    def capture_id(self) -> int:
+        return self.version.capture_id
+
+    @property
+    def skipped(self) -> bool:
+        return self.skip_reason is not None
+
+
+@dataclass(frozen=True, slots=True)
+class PurgePlan:
+    """Что прогон СОБИРАЕТСЯ сделать. Один и тот же план у сухого и реального прогона.
+
+    Именно поэтому план — отдельная сущность, а не переменные внутри цикла удаления:
+    расхождение «предпросмотр показал одно, удалило другое» становится невозможным по
+    построению, а не проверяется тестом.
+    """
+
+    operation: str
+    candidates: tuple[PurgeCandidate, ...]
+    chunk_rows: int
+    summary_limit: int | None = None
+    detail_limit: int | None = None
+
+    @property
+    def actionable(self) -> tuple[PurgeCandidate, ...]:
+        return tuple(item for item in self.candidates if not item.skipped)
+
+    @property
+    def skipped(self) -> tuple[PurgeCandidate, ...]:
+        return tuple(item for item in self.candidates if item.skipped)
+
+    @property
+    def rows_planned(self) -> int:
+        return sum(item.rows_planned for item in self.actionable)
+
+
+@dataclass(frozen=True, slots=True)
+class PurgeItemResult:
+    """Что с версией случилось ФАКТИЧЕСКИ."""
+
+    candidate: PurgeCandidate
+    action: str
+    rows_deleted: int
+
+    @property
+    def capture_id(self) -> int:
+        return self.candidate.capture_id
+
+
+@dataclass(frozen=True, slots=True)
+class PurgeOutcome:
+    """Итог прогона — вход для ответа эндпоинта и содержимое записи журнала."""
+
+    run_id: int
+    operation: str
+    mode: str
+    chunk_rows: int
+    started_at: datetime
+    #: `None`, если прогон не был закрыт (прерван) — то же значение, что в журнале.
+    finished_at: datetime | None
+    items: tuple[PurgeItemResult, ...]
+    summary_limit: int | None = None
+    detail_limit: int | None = None
+
+    @property
+    def versions_purged(self) -> int:
+        """Сколько версий ФАКТИЧЕСКИ затронуто. У сухого прогона — ноль.
+
+        Считаются только состоявшиеся действия, а не «`action` не равен `skipped`»:
+        у сухого прогона позиции несут `candidate`, и записать их как «очищено» значило бы
+        соврать в журнале удалений — то есть ровно в том документе, который существует ради
+        доказуемости. Сколько версий было бы затронуто, видно по составу `items`.
+        """
+        return sum(
+            1 for item in self.items if item.action in (ACTION_ROWS_PURGED, ACTION_VERSION_DELETED)
+        )
+
+    @property
+    def versions_skipped(self) -> int:
+        return sum(1 for item in self.items if item.action == ACTION_SKIPPED)
+
+    @property
+    def rows_deleted(self) -> int:
+        return sum(item.rows_deleted for item in self.items)
+
+
+def validate_purge_params(
+    *, chunk_rows: int, summary_limit: int | None = None, detail_limit: int | None = None
+) -> None:
+    """Проверить параметры прогона. Лимит меньше единицы — дефект запроса, а не «удалить всё».
+
+    Правило, оставляющее ноль версий, ретенцией не является: оно уничтожает всю историю,
+    и трактовать так забытый или обнулённый параметр недопустимо.
+
+    Верхняя граница — предел `INT` целевой СУБД: применённые значения записываются в журнал
+    прогона, и без проверки «щедрый лимит» вида 3 000 000 000 давал бы отказ уже на вставке
+    записи, то есть 500 вместо внятного 422. Направление отказа при этом было бы
+    безопасным (падение до первого удаления), но спецификация обещает, что заведомо большой
+    лимит ДОПУСКАЕТСЯ — а фактически он ломался. Найдено гейтом `/speckit-verify`.
+
+    Raises:
+        CaptureRejectedError: параметр не целое число, меньше единицы либо больше предела
+            хранения (HTTP 422).
+    """
+    for name, value in (
+        ("chunk_rows", chunk_rows),
+        ("summary_limit", summary_limit),
+        ("detail_limit", detail_limit),
+    ):
+        if value is None:
+            continue
+        # `bool` — подкласс `int`, и `True` прошёл бы проверку как единица.
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise CaptureRejectedError(
+                f"{name} должен быть целым числом", code="purge_params_invalid"
+            )
+        if value < 1:
+            raise CaptureRejectedError(
+                f"{name} должен быть не меньше 1, получено {value}: правило, оставляющее "
+                "ноль версий, ретенцией не является",
+                code="purge_params_invalid",
+            )
+        if value > PURGE_PARAM_MAX:
+            raise CaptureRejectedError(
+                f"{name} не должен превышать {PURGE_PARAM_MAX}, получено {value}: "
+                "применённое значение записывается в журнал прогона, и большее там не "
+                "поместится",
+                code="purge_params_invalid",
+            )
 
 
 def parse_capture_meta(raw: str | bytes) -> CaptureMeta:

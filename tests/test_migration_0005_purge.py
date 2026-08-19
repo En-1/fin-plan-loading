@@ -43,6 +43,11 @@ def _load(filename: str) -> ModuleType:
 MIGRATION_0004 = _load("0004_capture_register.py")
 MIGRATION_0005 = _load("0005_capture_purge.py")
 
+#: Целевая ревизия задаётся ЯВНО, а не через `head`: с приходом `0006` (шестое измерение
+#: регистра) `head` уехал, и `downgrade -1` откатывал бы уже не ту миграцию — тест про журнал
+#: удалений перестал бы проверять своё поведение. Та же дисциплина, что в тесте `0003`.
+TARGET = MIGRATION_0005.revision
+
 
 def test_0005_follows_0004() -> None:
     assert MIGRATION_0005.down_revision == MIGRATION_0004.revision
@@ -87,7 +92,7 @@ def test_purge_journal_is_created_and_reversible(migrated_db) -> None:
     """SC-010: upgrade → downgrade → upgrade фактически, со сверкой схемы на каждом шаге."""
     config, engine = migrated_db
 
-    command.upgrade(config, "head")
+    command.upgrade(config, TARGET)
     assert _revision(engine) == MIGRATION_0005.revision
     tables = set(inspect(engine).get_table_names())
     assert set(NEW_TABLES) <= tables
@@ -101,7 +106,7 @@ def test_purge_journal_is_created_and_reversible(migrated_db) -> None:
     # Контур захвата и плановый контур обратным переходом не задеты.
     assert {*CAPTURE_TABLES, "load_batch", "plan_output_fact"} <= after
 
-    command.upgrade(config, "head")
+    command.upgrade(config, TARGET)
     assert set(inspect(engine).get_table_names()) == tables
 
 
@@ -111,7 +116,7 @@ def test_upgrade_preserves_existing_capture_versions(migrated_db) -> None:
     command.upgrade(config, MIGRATION_0004.revision)
     _insert_capture_version(engine)
 
-    command.upgrade(config, "head")
+    command.upgrade(config, TARGET)
 
     with engine.connect() as connection:
         rows = connection.execute(
@@ -124,7 +129,7 @@ def test_upgrade_preserves_existing_capture_versions(migrated_db) -> None:
 def test_downgrade_preserves_existing_capture_versions(migrated_db) -> None:
     """Обратный переход снимает колонку, но не данные: откат схемы — не откат данных."""
     config, engine = migrated_db
-    command.upgrade(config, "head")
+    command.upgrade(config, TARGET)
     _insert_capture_version(engine)
 
     command.downgrade(config, "-1")
@@ -148,7 +153,7 @@ def test_purge_item_has_no_foreign_key_to_capture_batch(migrated_db) -> None:
     удаление и только на боевой БД.
     """
     config, engine = migrated_db
-    command.upgrade(config, "head")
+    command.upgrade(config, TARGET)
     inspector = inspect(engine)
 
     foreign_keys = inspector.get_foreign_keys("capture_purge_item")
@@ -162,7 +167,7 @@ def test_purge_item_has_no_foreign_key_to_capture_batch(migrated_db) -> None:
 def test_journal_keys_and_indexes_match_the_declared_contract(migrated_db) -> None:
     """Ключи и индексы, созданные МИГРАЦИЕЙ, а не моделями: расходиться им нельзя."""
     config, engine = migrated_db
-    command.upgrade(config, "head")
+    command.upgrade(config, TARGET)
     inspector = inspect(engine)
 
     assert inspector.get_pk_constraint("capture_purge_run")["constrained_columns"] == ["run_id"]
@@ -218,7 +223,7 @@ def test_migration_and_models_describe_the_same_journal(migrated_db, tmp_path) -
     from db.models import Base
 
     config, migrated_engine = migrated_db
-    command.upgrade(config, "head")
+    command.upgrade(config, TARGET)
 
     models_path = tmp_path / "from_models_purge.db"
     models_engine = _create_engine(f"sqlite:///{models_path.as_posix()}")

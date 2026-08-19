@@ -320,3 +320,21 @@ async def test_export_unknown_batch_id_returns_404(planning_client, auth_headers
 async def test_export_requires_auth(planning_client):
     r = await planning_client.get(f"{EXPORT_URL}?batch_ids=1")
     assert r.status_code == 401
+
+
+async def test_batch_rows_expose_contract_type(planning_client, auth_headers) -> None:
+    """Строки версии отдают шестое измерение (F9.1).
+
+    Без него две строки, различающиеся только видом договора, выглядят в таблице и выгрузке
+    как дубль, и оператор «исправляет» несуществующую ошибку. Новые МЕРЫ здесь не проверяются:
+    их показ — F9.3.
+    """
+    batch_id = (await _load_canon(planning_client, auth_headers))["load_batch_id"]
+
+    response = await planning_client.get(
+        f"{ROWS_URL}?batch_ids={batch_id}&limit=1", headers=auth_headers
+    )
+
+    assert response.status_code == 200, response.text
+    row = response.json()["items"][0]
+    assert row["contract_type_code"] == "С покупателем"

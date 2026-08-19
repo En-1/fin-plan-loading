@@ -7,6 +7,7 @@ FR-020 (`as_of`), FR-021 (golden-master). Без БД и без HTTP: `build_wri
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from app.planning.layouts import MASS_MAX
+from app.planning.measures import DEFAULT_CONTRACT_TYPE
 from app.planning.models import BatchMeta, PlanOutputRow
 from app.planning.parser import parse_plan_output
 from app.planning.writer import (
@@ -26,7 +28,9 @@ from app.planning.writer import (
 )
 from tests.fixtures_planning import (
     DICT_ANALYTIC_GROUPS,
+    DICT_CONTRACT_TYPES,
     DICT_DIRECTIONS,
+    DICT_INDICATOR_MEASURES,
     DICT_INDICATORS,
     DICT_PLAN_KINDS,
     annual_fixture_aggregates_only_cells,
@@ -40,11 +44,23 @@ from tests.fixtures_planning import (
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "golden"
 
+def _measures_by_indicator(
+    declared: tuple[tuple[str, str], ...] = DICT_INDICATOR_MEASURES,
+) -> dict[str, frozenset[str]]:
+    """Объявление «показатель → меры» в форме снимка `DimensionIndex` (как его читает writer)."""
+    grouped: dict[str, set[str]] = {}
+    for indicator, measure in declared:
+        grouped.setdefault(indicator, set()).add(measure)
+    return {indicator: frozenset(codes) for indicator, codes in grouped.items()}
+
+
 DIMENSIONS = DimensionIndex(
     analytic_group=build_analytic_group_index(DICT_ANALYTIC_GROUPS),
     indicators=frozenset(code for code, _ in DICT_INDICATORS),
     plan_kinds=frozenset(code for code, _ in DICT_PLAN_KINDS),
     directions=frozenset(code for code, _ in DICT_DIRECTIONS),
+    contract_types=frozenset(code for code, _ in DICT_CONTRACT_TYPES),
+    measures_by_indicator=_measures_by_indicator(),
 )
 
 LOADED_BY = "analyst@karatov.co"
@@ -61,7 +77,6 @@ def _payload(cells: dict[str, object], *, plan_kind: str, source_file: str, **kw
 
 def _golden(name: str) -> dict:
     return json.loads((GOLDEN_DIR / name).read_text(encoding="utf-8"))
-
 
 # --- golden-master (FR-021, принцип III) ------------------------------------
 
@@ -293,3 +308,230 @@ def test_mass_is_decimal_with_two_decimals() -> None:
     masses = [fact["mass_g"] for fact in payload.facts]
     assert all(isinstance(mass, Decimal) for mass in masses)
     assert all(-mass.as_tuple().exponent == 2 for mass in masses)
+
+# ---------------------------------------------------------------------------
+# F9.1 — вид договора и объявление мер (specs/010-vid-dogovora-i-mery)
+# ---------------------------------------------------------------------------
+
+_BASE_ROW = {
+    "period": date(2026, 1, 1),
+    "indicator_code": "План выпуска",
+    "plan_kind_code": "Годовой",
+    "direction_code": "ВЭД",
+    # МЕТКА группы из Excel — в код зеркала её переводит writer.
+    "analytic_group_code": "Бриллианты",
+}
+
+META = BatchMeta(
+    param_year=2026,
+    param_plan_kind="Годовой",
+    source_file="f9.xlsx",
+    row_count=1,
+)
+
+
+def _build(rows, *, dimensions=None):
+    return build_write_payload(
+        rows, META, loaded_by=LOADED_BY, dimensions=dimensions or DIMENSIONS
+    )
+
+
+def test_missing_contract_type_gets_the_default() -> None:
+    """Раскладка без разреза по виду договора описывает планы под покупателя (решение владельца)."""
+    payload = _build([PlanOutputRow(**_BASE_ROW, mass_g=Decimal("10.00"))])
+
+    assert payload.facts[0]["contract_type_code"] == DEFAULT_CONTRACT_TYPE
+    assert payload.defaults_applied == 1
+
+
+def test_explicit_contract_type_is_kept_and_not_counted_as_default() -> None:
+    payload = _build(
+        [
+            PlanOutputRow(
+                **_BASE_ROW, mass_g=Decimal("10.00"), contract_type_code="С давальцем"
+            )
+        ]
+    )
+
+    assert payload.facts[0]["contract_type_code"] == "С давальцем"
+    assert payload.defaults_applied == 0
+
+
+def test_unknown_contract_type_is_rejected_like_any_dimension() -> None:
+    """reject-don't-map распространяется на шестое измерение — без исключений."""
+    rows = [
+        PlanOutputRow(**_BASE_ROW, mass_g=Decimal("10.00"), contract_type_code="С кем-то")
+    ]
+
+    with pytest.raises(LoadRejectedError, match="Виды договора не найдены в справочнике"):
+        _build(rows)
+
+
+def test_two_rows_differing_only_by_contract_type_are_two_facts() -> None:
+    """Разрез не теряется: две строки, а не одна и не отказ по дублю."""
+    payload = _build(
+        [
+            PlanOutputRow(
+                **_BASE_ROW, mass_g=Decimal("10.00"), contract_type_code="С давальцем"
+            ),
+            PlanOutputRow(
+                **_BASE_ROW, mass_g=Decimal("20.00"), contract_type_code="С покупателем"
+            ),
+        ]
+    )
+
+    assert [fact["contract_type_code"] for fact in payload.facts] == [
+        "С давальцем",
+        "С покупателем",
+    ]
+    assert payload.batch["row_count"] == 2
+
+
+@pytest.mark.parametrize(
+    ("indicator", "values"),
+    [
+        ("План выпуска", {"mass_g": Decimal("10.00")}),
+        ("План остатков", {"mass_g": Decimal("10.00")}),
+        ("План оборачиваемости", {"turnover_months": Decimal("0.50")}),
+        (
+            "План продаж",
+            {
+                "mass_g": Decimal("10.00"),
+                "revenue": Decimal("100.00"),
+                "margin": Decimal("26.40"),
+            },
+        ),
+    ],
+)
+def test_declared_measures_are_accepted(indicator: str, values: dict) -> None:
+    """Каждый показатель со СВОИМИ мерами проходит запись."""
+    row = PlanOutputRow(**{**_BASE_ROW, "indicator_code": indicator}, **values)
+    payload = _build([row])
+
+    fact = payload.facts[0]
+    assert {code: fact[code] for code in values} == values
+    # Меры, не объявленные для показателя, ОТСУТСТВУЮТ, а не равны нулю.
+    for code in ("mass_g", "revenue", "margin", "turnover_months"):
+        if code not in values:
+            assert fact[code] is None
+
+
+@pytest.mark.parametrize(
+    ("indicator", "values", "expected"),
+    [
+        (
+            "План остатков",
+            {"mass_g": Decimal("10.00"), "revenue": Decimal("100.00")},
+            "не несёт меры «Выручка»",
+        ),
+        (
+            "План оборачиваемости",
+            {"mass_g": Decimal("10.00"), "turnover_months": Decimal("0.50")},
+            "не несёт меры «Масса»",
+        ),
+        (
+            "План продаж",
+            {"mass_g": Decimal("10.00"), "margin": Decimal("26.40")},
+            "отсутствуют объявленные меры: «Выручка»",
+        ),
+        (
+            "План выпуска",
+            {"turnover_months": Decimal("0.50")},
+            "не несёт меры «Оборачиваемость»",
+        ),
+        (
+            # Недостающая мера у второго показателя с массой: правило одно для всех, но
+            # проверяется на обоих показателях, а не на одном «представителе».
+            "План остатков",
+            {"turnover_months": Decimal("0.50")},
+            "отсутствуют объявленные меры: «Масса»",
+        ),
+    ],
+)
+def test_measure_not_declared_for_indicator_is_rejected(
+    indicator: str, values: dict, expected: str
+) -> None:
+    """INV-5: строка несёт РОВНО свои меры — лишняя и недостающая равно отклоняются.
+
+    Дефект молчит по-разному: лишняя мера отдаёт потребителю число, которого у показателя не
+    бывает; недостающая — `NULL` там, где потребитель ждёт значение.
+    """
+    row = PlanOutputRow(**{**_BASE_ROW, "indicator_code": indicator}, **values)
+
+    with pytest.raises(LoadRejectedError) as excinfo:
+        _build([row])
+    assert expected in str(excinfo.value)
+    assert "Загрузка отклонена целиком" in str(excinfo.value)
+
+
+def test_row_without_any_measure_is_rejected() -> None:
+    """Строка без мер — не плановый факт (edge case spec)."""
+    row = PlanOutputRow(**_BASE_ROW)
+
+    with pytest.raises(LoadRejectedError, match="отсутствуют объявленные меры"):
+        _build([row])
+
+
+def test_indicator_without_declared_measures_cannot_be_written() -> None:
+    """Отсутствие объявления — не «разрешено всё»: иначе нет правила = самое слабое правило."""
+    dimensions = replace(
+        DIMENSIONS,
+        measures_by_indicator=_measures_by_indicator(
+            tuple(pair for pair in DICT_INDICATOR_MEASURES if pair[0] != "План выпуска")
+        ),
+    )
+    row = PlanOutputRow(**_BASE_ROW, mass_g=Decimal("10.00"))
+
+    with pytest.raises(LoadRejectedError, match="не объявлено ни одной меры"):
+        _build([row], dimensions=dimensions)
+
+
+def test_negative_measure_is_rejected() -> None:
+    """Осознанное сужение контракта: отрицательных значений не принимаем ни у одной меры.
+
+    Убыток (отрицательная маржа) экономически возможен и в образцах отсутствует; отказ здесь
+    громкий и обратимый решением владельца, а тихий приём — нет.
+    """
+    row = PlanOutputRow(
+        **{**_BASE_ROW, "indicator_code": "План продаж"},
+        mass_g=Decimal("10.00"),
+        revenue=Decimal("100.00"),
+        margin=Decimal("-1.00"),
+    )
+
+    with pytest.raises(LoadRejectedError, match="Маржа вне допустимого диапазона"):
+        _build([row])
+
+
+def test_measure_with_three_decimals_is_rejected() -> None:
+    """DECIMAL(…,2) округлил бы третий знак МОЛЧА — то есть изменил принятое значение."""
+    row = PlanOutputRow(
+        **{**_BASE_ROW, "indicator_code": "План оборачиваемости"},
+        turnover_months=Decimal("0.505"),
+    )
+
+    with pytest.raises(LoadRejectedError, match="более 2 знаков после запятой"):
+        _build([row])
+
+
+def test_all_measure_complaints_are_reported_in_one_message() -> None:
+    """Все претензии за одну попытку (FR-015): чинить источник по одной строке — столько
+    попыток, сколько дефектов."""
+    rows = [
+        PlanOutputRow(
+            **{**_BASE_ROW, "indicator_code": "План остатков"},
+            mass_g=Decimal("10.00"),
+            revenue=Decimal("100.00"),
+        ),
+        PlanOutputRow(
+            **{**_BASE_ROW, "indicator_code": "План продаж", "analytic_group_code": "Цепи"},
+            mass_g=Decimal("10.00"),
+            revenue=Decimal("100.00"),
+        ),
+    ]
+
+    with pytest.raises(LoadRejectedError) as excinfo:
+        _build(rows)
+    message = str(excinfo.value)
+    assert "«Выручка»" in message and "«Маржа»" in message
+    assert "План остатков" in message and "План продаж" in message

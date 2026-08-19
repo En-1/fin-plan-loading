@@ -13,6 +13,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.planning.measures import DEFAULT_CONTRACT_TYPE
 from app.planning.models import AggregateScope
 from app.planning.parser import extract_source_aggregates, parse_plan_output
 from app.planning.reconciliation import (
@@ -56,11 +57,13 @@ def _perfect_registry_rows(rows) -> list[RegistryRow]:
             period=row.period,
             direction_code=row.direction_code,
             analytic_group_code=group_index[row.analytic_group_code],
+            # Блочная раскладка вида договора не несёт: и запись, и сверка подставляют один
+            # и тот же дефолт — иначе сверка искала бы строку по другому ключу, чем записанный.
+            contract_type_code=DEFAULT_CONTRACT_TYPE,
             mass_g=row.mass_g,
         )
         for row in rows
     ]
-
 
 # --- FR-007/INV-N: формула допуска -------------------------------------------
 
@@ -152,6 +155,7 @@ def test_compare_leaf_rows_ignores_extra_registry_rows():
         period=date(YEAR, 1, 1),
         direction_code="Казахстан",
         analytic_group_code="00006",
+        contract_type_code=DEFAULT_CONTRACT_TYPE,
         mass_g=Decimal("999.99"),
     )
     registry_index = build_registry_index([*registry_rows, extra])
@@ -303,3 +307,85 @@ async def test_fetch_current_registry_rows_filters_by_plan_kind_and_year(plannin
         assert await fetch_current_registry_rows(
             session, plan_kind_code="Годовой", year=YEAR + 1
         ) == []
+
+# ---------------------------------------------------------------------------
+# F9.1 — допуск по мере и шестое измерение в ключах сверки
+# ---------------------------------------------------------------------------
+
+
+def test_tolerance_defaults_to_mass_rule() -> None:
+    """Прежнее правило массы не изменилось: `max(0.01, 0.005 × N)`."""
+    assert tolerance(1) == Decimal("0.01")
+    assert tolerance(100) == Decimal("0.500")
+
+
+@pytest.mark.parametrize(
+    "measure_code", ["mass_g", "revenue", "margin", "turnover_months"]
+)
+def test_tolerance_is_declared_per_measure(measure_code: str) -> None:
+    """Допуск берётся по мере. Сегодня числа СОВПАДАЮТ у всех четырёх — и это не совпадение
+    задним числом: `0.005` есть половина шага округления до 2 знаков, а шаг у граммов, рублей и
+    месяцев одинаков. Раздельное объявление нужно затем, чтобы смена точности одной меры не
+    поменяла молча допуск остальных."""
+    assert tolerance(100, measure_code) == Decimal("0.500")
+    assert tolerance(1, measure_code) == Decimal("0.01")
+
+
+def test_tolerance_of_unknown_measure_fails_loudly() -> None:
+    """Опечатка в коде меры — падение, а не молчаливый допуск массы по умолчанию."""
+    with pytest.raises(KeyError):
+        tolerance(10, "mass_kg")
+
+
+def test_registry_index_separates_contract_types() -> None:
+    """Без вида договора в ключе вторая строка ПЕРЕЗАПИСАЛА бы первую в словаре, и сверка
+    сравнивала бы источник не с тем, с чем думает."""
+    rows, _ = _source()
+    base = _perfect_registry_rows(rows)[:1]
+    other = replace(base[0], contract_type_code="С давальцем", mass_g=Decimal("777.00"))
+
+    index = build_registry_index([*base, other])
+
+    assert len(index) == 2
+    assert index[
+        (
+            base[0].period,
+            base[0].direction_code,
+            base[0].analytic_group_code,
+            DEFAULT_CONTRACT_TYPE,
+        )
+    ] == base[0].mass_g
+    assert index[
+        (
+            base[0].period,
+            base[0].direction_code,
+            base[0].analytic_group_code,
+            "С давальцем",
+        )
+    ] == Decimal("777.00")
+
+
+def test_source_row_without_contract_type_matches_the_default_key() -> None:
+    """Источник без разреза сверяется с тем же дефолтом, под которым строка записана."""
+    rows, _ = _source()
+    registry_index = build_registry_index(_perfect_registry_rows(rows))
+
+    assert compare_leaf_rows(rows, registry_index, DIMENSIONS.analytic_group) == []
+
+
+def test_row_written_under_another_contract_type_is_reported_as_missing() -> None:
+    """Строка регистра под другим видом договора — НЕ пара строке источника.
+
+    Иначе сверка «нашла» бы план по давальцу вместо плана по покупателю и промолчала.
+    """
+    rows, _ = _source()
+    moved = [
+        replace(row, contract_type_code="С давальцем")
+        for row in _perfect_registry_rows(rows)
+    ]
+    registry_index = build_registry_index(moved)
+
+    discrepancies = compare_leaf_rows(rows, registry_index, DIMENSIONS.analytic_group)
+
+    assert discrepancies
+    assert {d.kind for d in discrepancies} == {"missing_in_registry"}

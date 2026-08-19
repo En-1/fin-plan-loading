@@ -15,7 +15,11 @@
       "plan_kind_code": "Оперативный",
       "direction_code": "Итого",
       "analytic_group_code": "00001",
-      "mass_g": "100.00"
+      "contract_type_code": "С покупателем",
+      "mass_g": "100.00",
+      "revenue": null,
+      "margin": null,
+      "turnover_months": null
     },
     {
       "period": "2026-08-01",
@@ -23,7 +27,11 @@
       "plan_kind_code": "Оперативный",
       "direction_code": "Итого",
       "analytic_group_code": "00001",
-      "mass_g": "200.00"
+      "contract_type_code": "С покупателем",
+      "mass_g": "200.00",
+      "revenue": null,
+      "margin": null,
+      "turnover_months": null
     },
     {
       "period": "2026-07-01",
@@ -31,7 +39,11 @@
       "plan_kind_code": "Оперативный",
       "direction_code": "Итого",
       "analytic_group_code": "00002",
-      "mass_g": "50.00"
+      "contract_type_code": "С покупателем",
+      "mass_g": "50.00",
+      "revenue": null,
+      "margin": null,
+      "turnover_months": null
     }
   ]
 }

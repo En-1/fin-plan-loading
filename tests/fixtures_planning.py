@@ -6,8 +6,14 @@
 «Год»), чтобы тесты доказывали их отбрасывание, а не просто отсутствие в «чистом» файле.
 
 Для F4 здесь же лежит канон справочников (`DICT_INDICATORS` / `DICT_PLAN_KINDS` /
-`DICT_DIRECTIONS` / `DICT_ANALYTIC_GROUPS`) — состояние реальной БД после миграций `0002` + `0003`.
-Расхождение канона с миграциями ловит `tests/test_migration_0003_directions.py`.
+`DICT_DIRECTIONS` / `DICT_ANALYTIC_GROUPS` / `DICT_CONTRACT_TYPES` / `DICT_MEASURES` /
+`DICT_INDICATOR_MEASURES`) — состояние реальной БД после ВСЕХ миграций (`0002` … `0006`).
+Расхождение канона с миграциями ловят `tests/test_migration_0003_directions.py` и
+`tests/test_migration_0006_contract_type.py`.
+
+Для показателей и направлений хранятся ДВА канона: `*_AFTER_0003` (состояние до F9.1) и полный.
+Так тест миграции `0003` продолжает проверять своё состояние, не зная про `0006`, — иначе он
+переставал бы проверять поведение каждый раз, когда справочник пополняется.
 """
 from __future__ import annotations
 
@@ -16,7 +22,15 @@ from io import BytesIO
 from openpyxl import Workbook
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from db.models import AnalyticGroup, PlanDirection, PlanIndicator, PlanKind
+from db.models import (
+    AnalyticGroup,
+    PlanContractType,
+    PlanDirection,
+    PlanIndicator,
+    PlanIndicatorMeasure,
+    PlanKind,
+    PlanMeasure,
+)
 
 
 def workbook_bytes(cells: dict[str, object], sheet_name: str = "Лист1") -> bytes:
@@ -226,7 +240,15 @@ def annual_fixture_aggregates_only_cells() -> dict[str, object]:
 
 # --- Справочники: состояние реальной БД после миграций 0002 + 0003 ----------
 
-DICT_INDICATORS: tuple[tuple[str, str], ...] = (("План выпуска", "План выпуска"),)
+#: Показатели до F9.1 — канон для теста миграции 0003.
+DICT_INDICATORS_AFTER_0003: tuple[tuple[str, str], ...] = (("План выпуска", "План выпуска"),)
+
+#: Показатели после 0006 (+3 значения, F9.1).
+DICT_INDICATORS: tuple[tuple[str, str], ...] = DICT_INDICATORS_AFTER_0003 + (
+    ("План остатков", "План остатков"),
+    ("План оборачиваемости", "План оборачиваемости"),
+    ("План продаж", "План продаж"),
+)
 
 DICT_PLAN_KINDS: tuple[tuple[str, str], ...] = (
     ("Годовой", "Годовой"),
@@ -234,7 +256,7 @@ DICT_PLAN_KINDS: tuple[tuple[str, str], ...] = (
 )
 
 #: Канон направлений: «ОПТ заявки»/«ОПТ остатки» вместо «ОСП заявки»/«Остатки ОСП» (0003).
-DICT_DIRECTIONS: tuple[tuple[str, str], ...] = (
+DICT_DIRECTIONS_AFTER_0003: tuple[tuple[str, str], ...] = (
     ("ВЭД", "ВЭД"),
     ("Сети", "Сети"),
     ("ОПТ заявки", "ОПТ заявки"),
@@ -243,6 +265,34 @@ DICT_DIRECTIONS: tuple[tuple[str, str], ...] = (
     ("Е-ком", "Е-ком"),
     ("Казахстан", "Казахстан"),
     ("Итого", "Итого"),
+)
+
+#: После 0006 справочник направлений становится из девяти. ⚠️ «ОСП» — НЕ возврат канона,
+#: уведённого миграцией 0003 в «ОПТ *», а отдельное девятое направление (F9.1).
+DICT_DIRECTIONS: tuple[tuple[str, str], ...] = DICT_DIRECTIONS_AFTER_0003 + (("ОСП", "ОСП"),)
+
+#: Вид договора — шестое измерение (0006). Значение по умолчанию — «С покупателем».
+DICT_CONTRACT_TYPES: tuple[tuple[str, str], ...] = (
+    ("С давальцем", "С давальцем"),
+    ("С покупателем", "С покупателем"),
+)
+
+#: Меры регистра (0006): код = имя колонки, единица, аддитивность.
+DICT_MEASURES: tuple[tuple[str, str, str, bool], ...] = (
+    ("mass_g", "Масса, г", "грамм", True),
+    ("revenue", "Выручка", "рубль", True),
+    ("margin", "Маржа", "рубль", True),
+    ("turnover_months", "Оборачиваемость, мес", "месяц", False),
+)
+
+#: Объявление «показатель → допустимые меры» (0006).
+DICT_INDICATOR_MEASURES: tuple[tuple[str, str], ...] = (
+    ("План выпуска", "mass_g"),
+    ("План остатков", "mass_g"),
+    ("План оборачиваемости", "turnover_months"),
+    ("План продаж", "mass_g"),
+    ("План продаж", "revenue"),
+    ("План продаж", "margin"),
 )
 
 #: Зеркало `Справочники.АналитическиеГруппы` — снимок источника из миграции 0002.
@@ -261,11 +311,25 @@ DICT_ANALYTIC_GROUPS: tuple[tuple[str, str], ...] = (
 
 
 async def seed_dictionaries(session: AsyncSession) -> None:
-    """Засеять справочники измерений так, как их оставляют миграции 0002 + 0003."""
+    """Засеять справочники и объявление мер так, как их оставляют миграции 0002 … 0006."""
     session.add_all(
         [PlanIndicator(code=code, name=name) for code, name in DICT_INDICATORS]
         + [PlanKind(code=code, name=name) for code, name in DICT_PLAN_KINDS]
         + [PlanDirection(code=code, name=name) for code, name in DICT_DIRECTIONS]
         + [AnalyticGroup(code=code, name=name) for code, name in DICT_ANALYTIC_GROUPS]
+        + [PlanContractType(code=code, name=name) for code, name in DICT_CONTRACT_TYPES]
+        + [
+            PlanMeasure(code=code, name=name, unit=unit, is_additive=additive)
+            for code, name, unit, additive in DICT_MEASURES
+        ]
+    )
+    # Связка ссылается на показатели и меры — flush ДО её вставки, иначе FK на SQLite с
+    # включёнными foreign_keys упадёт на порядке.
+    await session.flush()
+    session.add_all(
+        [
+            PlanIndicatorMeasure(indicator_code=indicator, measure_code=measure)
+            for indicator, measure in DICT_INDICATOR_MEASURES
+        ]
     )
     await session.commit()

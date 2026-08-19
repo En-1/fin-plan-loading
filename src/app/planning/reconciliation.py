@@ -22,18 +22,17 @@ from typing import Any, cast
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.planning import queries
+from app.planning import measures, queries
 from app.planning.layouts import INDICATOR_CODE
 from app.planning.models import AggregateScope, PlanOutputRow, SourceAggregate
 from app.planning.parser import PlanKind, extract_source_aggregates, parse_plan_output
 from app.planning.writer import DimensionIndex, load_dimension_index
 from db.models import LoadBatch
 
-#: Допуск контрольной суммы — минимум и коэффициент на слагаемое (Clarifications spec.md,
-#: data-model.md §4). `0.005` — консервативная верхняя оценка половины шага округления на ячейку
-#: (`layouts.round_mass` квантует до 2 знаков); `0.01` — минимум для агрегатов с малым числом слагаемых.
-_TOLERANCE_MIN = Decimal("0.01")
-_TOLERANCE_PER_TERM = Decimal("0.005")
+#: Параметры допуска контрольной суммы живут ПО МЕРЕ в `measures.MEASURE_TOLERANCE` (F9.1) —
+#: там же обоснование чисел (`0.005` = половина шага округления до 2 знаков, `0.01` — минимум для
+#: агрегатов с малым числом слагаемых; Clarifications spec.md, data-model.md §4). Локальных копий
+#: здесь нет намеренно: правка копии не меняла бы поведение, но выглядела бы как смена допуска.
 
 _LISTING_LIMIT = 10
 
@@ -69,11 +68,17 @@ class ReconciliationRejectedError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class RegistryRow:
-    """Срез строки текущей версии регистра, нужный сверке — не ORM-объект."""
+    """Срез строки текущей версии регистра, нужный сверке — не ORM-объект.
+
+    `contract_type_code` (F9.1) входит в ключ индексации: без него вторая строка, отличающаяся
+    только видом договора, ПЕРЕЗАПИСАЛА бы первую в словаре (`dict[key] = value`), и сверка
+    сравнивала бы источник не с тем, с чем думает.
+    """
 
     period: date
     direction_code: str
     analytic_group_code: str
+    contract_type_code: str
     mass_g: Decimal
 
 
@@ -134,14 +139,20 @@ class ReconciliationReport:
     aggregate_checks: list[AggregateCheck] = field(default_factory=list)
 
 
-def tolerance(n_terms: int) -> Decimal:
-    """Допуск контрольной суммы: `max(0.01, 0.005 × N)` (data-model.md §4).
+def tolerance(n_terms: int, measure_code: str = measures.MASS) -> Decimal:
+    """Допуск контрольной суммы меры: `max(минимум, цена_знака × N)` (data-model.md §4).
 
     `N` — число листовых фактов ИСТОЧНИКА (не регистра), см. `_n_terms_for_scope` и
     specs/004-sverka-s-istochnikom/research.md §R4 — иначе пропавшая строка регистра уменьшала бы
     `N` и вместе с ним допуск ровно тогда, когда данных не хватает.
+
+    F9.1: параметры берутся ПО МЕРЕ. Сегодня они совпадают у всех четырёх мер, и это стоит
+    сказать прямо, а не выдавать за разные правила: `0.005` — половина шага округления до
+    2 знаков, а шаг у граммов, рублей и месяцев одинаков. Раздельное объявление нужно затем,
+    чтобы смена точности ОДНОЙ меры не поменяла молча допуск остальных.
     """
-    return max(_TOLERANCE_MIN, _TOLERANCE_PER_TERM * n_terms)
+    minimum, per_term = measures.MEASURE_TOLERANCE[measure_code]
+    return max(minimum, per_term * n_terms)
 
 
 async def fetch_load_batch_or_404(session: AsyncSession, load_batch_id: int) -> LoadBatch:
@@ -163,6 +174,7 @@ async def fetch_current_registry_rows(
         current.c.period,
         current.c.direction_code,
         current.c.analytic_group_code,
+        current.c.contract_type_code,
         current.c.mass_g,
     ).where(
         current.c.plan_kind_code == plan_kind_code,
@@ -171,14 +183,26 @@ async def fetch_current_registry_rows(
         current.c.period <= date(year, 12, 1),
     )
     result = await session.execute(statement)
+    rows = result.all()
+    # У «Плана выпуска» масса объявлена (`plan_indicator_measure`), поэтому INV-5 гарантирует её
+    # наличие. Если она всё же пуста — инвариант нарушен, и сверка обязана сказать это словами:
+    # иначе суммирование упало бы `TypeError` (500) вместо детерминированного отказа.
+    without_mass = sum(1 for row in rows if row.mass_g is None)
+    if without_mass:
+        raise ReconciliationRejectedError(
+            f"В текущей версии регистра {without_mass} строк «{INDICATOR_CODE}» без массы: "
+            "нарушен инвариант «строка несёт ровно объявленные для показателя меры». "
+            "Сверка отклонена целиком"
+        )
     return [
         RegistryRow(
             period=row.period,
             direction_code=row.direction_code,
             analytic_group_code=row.analytic_group_code,
+            contract_type_code=row.contract_type_code,
             mass_g=row.mass_g,
         )
-        for row in result.all()
+        for row in rows
     ]
 
 
@@ -231,14 +255,28 @@ def validate_dimensions(
         )
 
 
-def build_registry_index(rows: Sequence[RegistryRow]) -> dict[tuple[date, str, str], Decimal]:
-    """Индекс `(period, direction_code, analytic_group_code) → mass_g` (data-model.md §3)."""
-    return {(row.period, row.direction_code, row.analytic_group_code): row.mass_g for row in rows}
+def build_registry_index(
+    rows: Sequence[RegistryRow],
+) -> dict[tuple[date, str, str, str], Decimal]:
+    """Индекс `(period, direction_code, analytic_group_code, contract_type_code) → mass_g`.
+
+    Вид договора в ключе с F9.1 (см. докстринг `RegistryRow`): без него две строки, различающиеся
+    только им, схлопнулись бы в одну запись словаря молча.
+    """
+    return {
+        (
+            row.period,
+            row.direction_code,
+            row.analytic_group_code,
+            row.contract_type_code,
+        ): row.mass_g
+        for row in rows
+    }
 
 
 def compare_leaf_rows(
     source_rows: Sequence[PlanOutputRow],
-    registry_index: Mapping[tuple[date, str, str], Decimal],
+    registry_index: Mapping[tuple[date, str, str, str], Decimal],
     group_index: Mapping[str, str],
 ) -> list[RowDiscrepancy]:
     """Построчная сверка источник → регистр, точное равенство (FR-003/FR-004/FR-005).
@@ -250,7 +288,15 @@ def compare_leaf_rows(
     """
     discrepancies: list[RowDiscrepancy] = []
     for row in source_rows:
-        key = (row.period, row.direction_code, group_index[row.analytic_group_code])
+        # Источник без разреза по виду договора описывает планы под покупателя — тот же дефолт,
+        # что подставляет запись (`writer`), иначе сверка искала бы строку по другому ключу,
+        # чем тот, под которым она записана.
+        key = (
+            row.period,
+            row.direction_code,
+            group_index[row.analytic_group_code],
+            row.contract_type_code or measures.DEFAULT_CONTRACT_TYPE,
+        )
         actual = registry_index.get(key)
         if actual is None:
             discrepancies.append(

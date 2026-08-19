@@ -12,7 +12,7 @@ from decimal import Decimal
 
 @dataclass(frozen=True, slots=True)
 class PlanOutputRow:
-    """Один листовой факт: масса по кортежу 5 измерений.
+    """Один листовой факт: меры по кортежу 6 измерений.
 
     Ссылочная валидация `*_code` по справочникам БД сюда не входит (Clarifications Q1,
     specs/002-excel-parsing-plan-output/spec.md) — коды передаются как есть из файла.
@@ -20,6 +20,13 @@ class PlanOutputRow:
     `sheet`/`row`/`column` — координаты ячейки-источника; опциональны (по умолчанию `None`) и не
     входят в запись (F4 `writer.build_write_payload` их не читает) — нужны ИСКЛЮЧИТЕЛЬНО для
     отчёта о расхождениях сверки (F5, FR-004/FR-005 specs/004-sverka-s-istochnikom/spec.md).
+
+    F9.1: `contract_type_code` — ШЕСТОЕ измерение; `None` означает «раскладка не несёт разреза
+    по виду договора», и запись подставит значение по умолчанию, залогировав это
+    (`writer.build_write_payload`). Меры (`mass_g`, `revenue`, `margin`, `turnover_months`) все
+    необязательны: какие осмысленны, определяет ПОКАЗАТЕЛЬ строки, и это правило объявлено
+    данными (`plan_indicator_measure`), а не структурой этого класса. Отсутствие меры (`None`)
+    и ноль — разные вещи: ноль это значение.
     """
 
     period: date
@@ -27,7 +34,11 @@ class PlanOutputRow:
     plan_kind_code: str
     direction_code: str
     analytic_group_code: str
-    mass_g: Decimal
+    mass_g: Decimal | None = None
+    contract_type_code: str | None = None
+    revenue: Decimal | None = None
+    margin: Decimal | None = None
+    turnover_months: Decimal | None = None
     sheet: str | None = None
     row: int | None = None
     column: str | None = None

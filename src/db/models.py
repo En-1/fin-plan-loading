@@ -207,6 +207,77 @@ class PlanDirection(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
+class PlanContractType(Base, TimestampMixin):
+    """Вид договора (локальный справочник, F9.1). {С давальцем, С покупателем}.
+
+    ШЕСТОЕ измерение регистра. Разрез несёт плоская раскладка плана продаж; раскладки без
+    него описывают планы под покупателя, поэтому значение по умолчанию — «С покупателем».
+
+    Это **утверждение о факте**, а не сентинел «не разбито» (решение владельца, task-spec F9
+    редакция 2): для уже загруженных планов выпуска оно означает «эти планы — под покупателя».
+    Если у выпуска однажды появится собственный разрез по виду договора, прежние строки
+    придётся трактовать аккуратно — нейтральный сентинел («Все») был бы мягче, но выбран
+    реальный факт.
+    """
+
+    __tablename__ = "dict_plan_contract_type"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(Unicode(50), nullable=False, unique=True, index=True)
+    name: Mapped[str] = mapped_column(Unicode(255), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class PlanMeasure(Base, TimestampMixin):
+    """Мера (ресурс) регистра: единица и аддитивность — данными, а не соглашением (F9.1).
+
+    `code` — ЛАТИНИЦА и совпадает с ИМЕНЕМ КОЛОНКИ-ресурса `plan_output_fact` (в отличие от
+    прочих локальных справочников, где `code == метка`). Это осознанно: код меры — не
+    бизнес-метка, а идентификатор ресурса, по которому валидация записи сопоставляет
+    объявление с физической колонкой. Кириллический код потребовал бы второй таблицы
+    соответствия «метка → колонка», живущей в коде, — ровно того неявного правила, которое
+    F9.1 устраняет. Согласованность закрыта тестом (`tests/test_schema_plan_output.py`).
+
+    `is_additive` нужен потому, что дефект «сложили месяцы» не падает, а молча меняет числа:
+    потребитель не обязан догадываться, что оборачиваемость — отношение, а не количество.
+    """
+
+    __tablename__ = "dict_plan_measure"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(Unicode(50), nullable=False, unique=True, index=True)
+    name: Mapped[str] = mapped_column(Unicode(255), nullable=False)
+    unit: Mapped[str] = mapped_column(Unicode(50), nullable=False)
+    is_additive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class PlanIndicatorMeasure(Base, TimestampMixin):
+    """Объявление «показатель → допустимые меры» (F9.1) — правило ДАННЫМИ.
+
+    Пока показатель был один, «какие меры осмысленны» было очевидно. С четырьмя показателями
+    это правило превращается в фольклор, который нечем проверить, — и нарушается молча
+    (строка «Плана остатков» с выручкой не падает нигде). Здесь оно проверяемо дёшево:
+    показатель есть в самой строке регистра.
+
+    Составной PK: связка не имеет собственной сущности, суррогатный ключ ей не нужен, а
+    `(indicator_code, measure_code)` сам запрещает дубль объявления.
+    """
+
+    __tablename__ = "plan_indicator_measure"
+
+    indicator_code: Mapped[str] = mapped_column(
+        Unicode(50),
+        ForeignKey("dict_plan_indicator.code", name="fk_plan_indicator_measure_indicator"),
+        primary_key=True,
+    )
+    measure_code: Mapped[str] = mapped_column(
+        Unicode(50),
+        ForeignKey("dict_plan_measure.code", name="fk_plan_indicator_measure_measure"),
+        primary_key=True,
+    )
+
+
 class AnalyticGroup(Base, TimestampMixin):
     """Аналитическая группа — ЛОКАЛЬНОЕ ЗЕРКАЛО источника.
 
@@ -272,12 +343,19 @@ class LoadBatch(Base):
 
 
 class PlanOutputFact(Base):
-    """Регистр «План выпуска»: масса по кортежу 5 измерений в версии загрузки.
+    """Регистр планов: меры по кортежу 6 измерений в версии загрузки.
 
-    Натуральный ключ строки — кортеж 5 измерений В РАМКАХ версии (`load_batch_id`);
-    физической UNIQUE на 5 измерений без версии нет (иначе повторная загрузка
-    версии невозможна). Ресурс этапа 1 — только `mass_g`; схема расширяема
-    добавлением столбцов-мер (MINOR по контракту).
+    Натуральный ключ строки — кортеж 6 измерений В РАМКАХ версии (`load_batch_id`);
+    физической UNIQUE на 6 измерений без версии нет (иначе повторная загрузка
+    версии невозможна).
+
+    F9.1 (контракт v1.2.0, MINOR): добавлено измерение `contract_type_code` и три меры
+    (`revenue`, `margin`, `turnover_months`); обязательность `mass_g` СНЯТА — строка
+    «Плана оборачиваемости» массы не несёт, а `mass_g = 0` для неё было бы тихой ложью
+    (действующий инвариант: пустая ячейка ≠ строка с 0). Роль снятого `NOT NULL` берёт
+    проверка «строка несёт РОВНО объявленные для её показателя меры»
+    (`plan_indicator_measure`, `writer.build_write_payload`): ограничение не исчезло,
+    оно стало точнее и живёт данными, а не константой в схеме.
     """
 
     __tablename__ = "plan_output_fact"
@@ -308,7 +386,27 @@ class PlanOutputFact(Base):
         ),
         nullable=False,
     )
-    mass_g: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    # Шестое измерение (F9.1). DEFAULT в схеме — решение владельца: схема авторитетный
+    # источник значения. Подстановку на записи путь записи всё равно делает ЯВНО и логирует
+    # (иначе «дефолт применён» не отличить от «в файле честно было „С покупателем“»), а
+    # совпадение константы кода с этим DEFAULT закрыто тестом.
+    contract_type_code: Mapped[str] = mapped_column(
+        Unicode(50),
+        ForeignKey(
+            "dict_plan_contract_type.code", name="fk_plan_output_fact_contract_type"
+        ),
+        server_default="С покупателем",
+        nullable=False,
+    )
+    # --- меры (ресурсы). Все НЕОБЯЗАТЕЛЬНЫ: какие осмысленны, определяет показатель -------
+    # Единицы: mass_g — грамм, revenue/margin — РУБЛЬ (валюта одна на контракт, в строках не
+    # хранится), turnover_months — месяц. Все с 2 знаками.
+    mass_g: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    revenue: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    margin: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    # 9 знаков хватает с запасом: оборачиваемость — месяцы (единицы, редко десятки),
+    # а не деньги; отдельная точность вместо (18,2) названа контрактом осознанно.
+    turnover_months: Mapped[Decimal | None] = mapped_column(Numeric(9, 2), nullable=True)
     load_batch_id: Mapped[int] = mapped_column(
         _bigint_identity(),
         ForeignKey("load_batch.id", name="fk_plan_output_fact_load_batch"),
@@ -317,6 +415,9 @@ class PlanOutputFact(Base):
 
     __table_args__ = (
         # Идемпотентность версии: без дублей кортежа измерений внутри одной загрузки.
+        # Имя сохранено от версии на 5 измерений: имена индексов контрактом не являются
+        # (register-contract §1), а прежнее имя делает diff миграции читаемым — видно, что
+        # ключ ЗАМЕНЁН, а не добавлен второй.
         UniqueConstraint(
             "load_batch_id",
             "period",
@@ -324,6 +425,7 @@ class PlanOutputFact(Base):
             "plan_kind_code",
             "direction_code",
             "analytic_group_code",
+            "contract_type_code",
             name="uq_plan_output_fact_version",
         ),
         # Выборка текущей версии (max(loaded_at) через join к load_batch).
@@ -334,6 +436,7 @@ class PlanOutputFact(Base):
             "plan_kind_code",
             "direction_code",
             "analytic_group_code",
+            "contract_type_code",
             "load_batch_id",
         ),
         # Явный access-path FK/истории по версии — требование F2 (data-model §1).

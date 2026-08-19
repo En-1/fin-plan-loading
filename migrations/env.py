@@ -17,7 +17,13 @@ from db.models import Base
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # `disable_existing_loggers=False` — НЕ косметика. По умолчанию `fileConfig` ОТКЛЮЧАЕТ все
+    # уже созданные логгеры, то есть любой запуск alembic внутри процесса глушит логгеры
+    # приложения до конца этого процесса. В контейнере `migrate` это незаметно (он больше ничего
+    # не делает), а в тестах — обнаруживается только по отсутствию записей: прогон миграции
+    # выключал `fin_plan.planning.writer`, и проверка «факт подстановки дефолта вида договора
+    # виден в аудите» (INV-6, F9.1) падала лишь в полном прогоне, но не по одному файлу.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

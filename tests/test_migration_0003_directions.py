@@ -26,7 +26,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
 
-from tests.fixtures_planning import DICT_ANALYTIC_GROUPS, DICT_DIRECTIONS
+from tests.fixtures_planning import DICT_ANALYTIC_GROUPS, DICT_DIRECTIONS_AFTER_0003
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VERSIONS_DIR = REPO_ROOT / "migrations" / "versions"
@@ -101,7 +101,7 @@ def test_rename_is_reversible_on_a_real_database(migrated_db) -> None:
     assert set(DIRECTIONS_AFTER_0003) <= after_upgrade
     assert not set(DIRECTIONS_BEFORE_0003) & after_upgrade
     assert after_upgrade >= UNTOUCHED_DIRECTIONS
-    assert len(after_upgrade) == len(DICT_DIRECTIONS)
+    assert len(after_upgrade) == len(DICT_DIRECTIONS_AFTER_0003)
 
     command.downgrade(config, "-1")
     assert _revision(engine) == MIGRATION_0002.revision
@@ -160,13 +160,18 @@ def test_rename_refuses_when_register_references_direction(migrated_db) -> None:
 
 
 def test_dictionary_after_migrations_matches_test_canon() -> None:
-    """Seed 0002 + переименования 0003 == канон `DICT_DIRECTIONS`, на котором стоят тесты F4."""
+    """Seed 0002 + переименования 0003 == канон `DICT_DIRECTIONS_AFTER_0003`.
+
+    Именно «после 0003», а не полный канон тестов: справочник пополняется дальше (0006 добавляет
+    «ОСП»), и сверка с полным составом заставляла бы этот тест знать про каждую следующую
+    миграцию — то есть перестать проверять поведение 0003.
+    """
     renamed = dict(MIGRATION_0003.RENAMES)
     directions = tuple(
         (renamed.get(row["code"], row["code"]), renamed.get(row["name"], row["name"]))
         for row in MIGRATION_0002._DIRECTIONS
     )
-    assert directions == DICT_DIRECTIONS
+    assert directions == DICT_DIRECTIONS_AFTER_0003
 
 
 def test_other_directions_untouched() -> None:

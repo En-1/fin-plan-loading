@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import func, select, update
 
 from app.planning import writer
+from app.planning.models import BatchMeta, PlanOutputRow
 from app.planning.parser import parse_plan_output
 from app.planning.queries import current_plan_statement
 from app.planning.writer import LoadRejectedError, load_dimension_index
@@ -488,3 +489,183 @@ async def test_rejection_after_successful_load_keeps_previous_version_intact(
     async with planning_sessionmaker() as session:
         batch = await session.get(LoadBatch, first["load_batch_id"])
     assert batch.row_count == 9
+
+
+# ---------------------------------------------------------------------------
+# F9.1 — шестое измерение на пути записи (specs/010-vid-dogovora-i-mery)
+# ---------------------------------------------------------------------------
+
+
+async def test_two_facts_differing_only_by_contract_type_are_both_written(
+    planning_sessionmaker,
+) -> None:
+    """Гранула действительно шестимерная: разрез по виду договора не теряется и не даёт дубль.
+
+    Проверяется через `write_plan_version` (а не через эндпоинт): разбор раскладки с видом
+    договора — это F9.2, а гранула регистра должна работать уже сейчас.
+    """
+    rows = [
+        PlanOutputRow(
+            period=date(2026, 1, 1),
+            indicator_code="План продаж",
+            plan_kind_code="Годовой",
+            direction_code="ВЭД",
+            # Парсер кладёт в это поле МЕТКУ из Excel; в код зеркала её переводит writer.
+            analytic_group_code="Бриллианты",
+            contract_type_code=contract_type,
+            mass_g=Decimal("10.00"),
+            revenue=Decimal("100.00"),
+            margin=Decimal("26.40"),
+        )
+        for contract_type in ("С давальцем", "С покупателем")
+    ]
+    meta = BatchMeta(
+        param_year=2026,
+        param_plan_kind="Годовой",
+        source_file="ФинПланГод26_Продажи.xlsx",
+        row_count=2,
+    )
+
+    async with planning_sessionmaker() as session:
+        result = await writer.write_plan_version(session, rows, meta, loaded_by="tester")
+
+    assert result.row_count == 2
+    async with planning_sessionmaker() as session:
+        stored = (
+            await session.execute(
+                select(PlanOutputFact.contract_type_code, PlanOutputFact.revenue).order_by(
+                    PlanOutputFact.contract_type_code
+                )
+            )
+        ).all()
+    assert [row.contract_type_code for row in stored] == ["С давальцем", "С покупателем"]
+    assert all(row.revenue == Decimal("100.00") for row in stored)
+
+
+async def test_full_six_dimension_duplicate_is_rejected_without_partial_write(
+    planning_sessionmaker,
+) -> None:
+    """Идемпотентность версии сохранена: повтор кортежа ШЕСТИ измерений — отказ, 0 строк."""
+    row = PlanOutputRow(
+        period=date(2026, 1, 1),
+        indicator_code="План выпуска",
+        plan_kind_code="Годовой",
+        direction_code="ВЭД",
+        analytic_group_code="Бриллианты",
+        contract_type_code="С покупателем",
+        mass_g=Decimal("10.00"),
+    )
+    meta = BatchMeta(
+        param_year=2026, param_plan_kind="Годовой", source_file="dup.xlsx", row_count=2
+    )
+
+    async with planning_sessionmaker() as session:
+        with pytest.raises(LoadRejectedError, match="целостности БД"):
+            await writer.write_plan_version(
+                session, [row, replace(row, mass_g=Decimal("20.00"))], meta, loaded_by="t"
+            )
+
+    assert await _counts(planning_sessionmaker) == (0, 0)
+
+
+async def test_default_contract_type_is_recorded_in_the_audit_log(
+    planning_sessionmaker, caplog
+) -> None:
+    """INV-6: факт подстановки дефолта попадает в журнал приложения, с числом строк.
+
+    Без этой записи «вид договора потерялся при разборе» неотличимо от «в файле честно было
+    „С покупателем“» — а это разные утверждения о данных.
+
+    Проверяется на `write_plan_version`, а не через эндпоинт: логгер сервиса настраивается в
+    `app.main` (`basicConfig`), и перехват записей через HTTP-клиент зависел бы от конфигурации
+    логирования, а не от поведения записи.
+    """
+    rows = [
+        PlanOutputRow(
+            period=date(2026, 1, 1),
+            indicator_code="План выпуска",
+            plan_kind_code="Годовой",
+            direction_code="ВЭД",
+            analytic_group_code="Бриллианты",
+            mass_g=Decimal("10.00"),
+        )
+    ]
+    meta = BatchMeta(
+        param_year=2026, param_plan_kind="Годовой", source_file="default.xlsx", row_count=1
+    )
+
+    with caplog.at_level("INFO", logger="fin_plan.planning.writer"):
+        async with planning_sessionmaker() as session:
+            await writer.write_plan_version(session, rows, meta, loaded_by="tester")
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("значение по умолчанию" in message for message in messages), messages
+    assert any("«С покупателем»" in message for message in messages), messages
+
+    async with planning_sessionmaker() as session:
+        types = (
+            (await session.execute(select(PlanOutputFact.contract_type_code).distinct()))
+            .scalars()
+            .all()
+        )
+    assert set(types) == {"С покупателем"}
+
+
+async def test_annual_load_leaves_new_measures_empty(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """У «Плана выпуска» объявлена только масса: прочие меры ОТСУТСТВУЮТ, а не равны нулю."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(annual_fixture_canon_cells()),
+        data={"year": "2026", "plan_kind": "Годовой"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    async with planning_sessionmaker() as session:
+        rows = (
+            await session.execute(
+                select(
+                    PlanOutputFact.mass_g,
+                    PlanOutputFact.revenue,
+                    PlanOutputFact.margin,
+                    PlanOutputFact.turnover_months,
+                )
+            )
+        ).all()
+    assert rows
+    for row in rows:
+        assert row.mass_g is not None
+        assert (row.revenue, row.margin, row.turnover_months) == (None, None, None)
+
+
+async def test_current_plan_keeps_both_contract_types(planning_sessionmaker) -> None:
+    """Правило «текущая версия» учитывает шестое измерение.
+
+    Без вида договора в окне `row_number()` одна из двух строк молча исчезла бы из ответа
+    потребителю — дефект, который не падает (research R5).
+    """
+    base = PlanOutputRow(
+        period=date(2026, 1, 1),
+        indicator_code="План выпуска",
+        plan_kind_code="Годовой",
+        direction_code="ВЭД",
+        analytic_group_code="Бриллианты",
+        mass_g=Decimal("10.00"),
+    )
+    meta = BatchMeta(
+        param_year=2026, param_plan_kind="Годовой", source_file="two.xlsx", row_count=2
+    )
+    rows = [
+        replace(base, contract_type_code="С покупателем"),
+        replace(base, contract_type_code="С давальцем", mass_g=Decimal("20.00")),
+    ]
+
+    async with planning_sessionmaker() as session:
+        await writer.write_plan_version(session, rows, meta, loaded_by="tester")
+
+    async with planning_sessionmaker() as session:
+        current = (await session.execute(current_plan_statement())).all()
+    assert len(current) == 2
+    assert {row.contract_type_code for row in current} == {"С покупателем", "С давальцем"}

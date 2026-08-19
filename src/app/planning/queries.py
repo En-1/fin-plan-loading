@@ -32,12 +32,16 @@ class BatchNotFoundError(Exception):
 
 
 #: Кортеж измерений — натуральный ключ строки регистра (без версии).
+#: F9.1: шестое измерение `contract_type_code` ОБЯЗАНО быть здесь. Без него две строки,
+#: различающиеся только видом договора, конкурируют за звание «текущей», и одна из них молча
+#: исчезает из ответа потребителю — дефект, который не падает.
 DIMENSION_COLUMNS = (
     PlanOutputFact.period,
     PlanOutputFact.indicator_code,
     PlanOutputFact.plan_kind_code,
     PlanOutputFact.direction_code,
     PlanOutputFact.analytic_group_code,
+    PlanOutputFact.contract_type_code,
 )
 
 
@@ -174,6 +178,12 @@ def _batch_rows_statement(
             PlanOutputFact.direction_code,
             PlanOutputFact.analytic_group_code,
             AnalyticGroup.name.label("analytic_group_name"),
+            # Шестое измерение отдаём с F9.1: без него два разных факта выглядят в таблице
+            # как дубль, и оператор «исправляет» несуществующую ошибку. В ВЫГРУЗКЕ (`export.py`,
+            # явный список колонок) вида договора пока нет — колонка появится в F9.3, и до тех
+            # пор две строки с разными видами договора в `.xlsx` неотличимы. Новые МЕРЫ — тоже
+            # F9.3: это презентация, и её ошибка видна глазами.
+            PlanOutputFact.contract_type_code,
             PlanOutputFact.mass_g,
         )
         .join(LoadBatch, LoadBatch.id == PlanOutputFact.load_batch_id)
@@ -240,6 +250,7 @@ async def fetch_batch_rows(
             "direction_code": r.direction_code,
             "analytic_group_code": r.analytic_group_code,
             "analytic_group_name": r.analytic_group_name,
+            "contract_type_code": r.contract_type_code,
             "mass_g": r.mass_g,
         }
         for r in rows

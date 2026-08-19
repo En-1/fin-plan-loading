@@ -259,12 +259,17 @@ def _validate_month_cells_numeric(
 def _register_unique(
     row_out: PlanOutputRow, seen_keys: set[tuple], sheet_name: str, row_idx: int | None
 ) -> None:
+    # Ключ — те же ШЕСТЬ измерений, что у уникального ключа версии (F9.1). Сегодняшние
+    # раскладки вида договора не несут, поэтому шестой элемент всегда `None` и поведение не
+    # меняется; но без него разбор раскладки С разрезом (план продаж, F9.2) отклонил бы две
+    # законные строки как дубль — а сообщение указывало бы на «повтор», которого нет.
     key = (
         row_out.period,
         row_out.indicator_code,
         row_out.plan_kind_code,
         row_out.direction_code,
         row_out.analytic_group_code,
+        row_out.contract_type_code,
     )
     if key in seen_keys:
         raise ParsingError(

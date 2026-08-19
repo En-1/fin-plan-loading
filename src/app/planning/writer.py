@@ -1,4 +1,4 @@
-"""Запись версии плана выпуска в регистр (F4).
+"""Запись версии плана в регистр (F4; шестое измерение и меры — F9.1).
 
 Единственный путь записи в `plan_output_fact`/`load_batch` (принцип II). Модуль знает про
 SQLAlchemy, но НЕ про FastAPI/HTTP: веб-адаптер — `app/routers/plan_output.py`. Такое деление
@@ -7,7 +7,7 @@ SQLAlchemy, но НЕ про FastAPI/HTTP: веб-адаптер — `app/router
 Гарантии принципа III (NON-NEGOTIABLE):
   - транзакционность: строки регистра и запись журнала пишутся одной транзакцией «всё или ничего»;
   - append-only: прежние версии не изменяются, каждая загрузка добавляет новую;
-  - идемпотентность версии: UNIQUE(load_batch_id + 5 измерений) не даёт дублей внутри версии;
+  - идемпотентность версии: UNIQUE(load_batch_id + 6 измерений) не даёт дублей внутри версии;
   - без тихой перезаписи и без тихого маппинга: несопоставленная метка = отказ всей загрузки.
 
 Формирование нагрузки на запись вынесено в ЧИСТУЮ `build_write_payload` (без БД и без времени) —
@@ -26,13 +26,15 @@ from sqlalchemy import insert, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.planning.layouts import MASS_MAX, MASS_MIN
+from app.planning import measures
 from app.planning.models import BatchMeta, PlanOutputRow
 from db.models import (
     AnalyticGroup,
     LoadBatch,
+    PlanContractType,
     PlanDirection,
     PlanIndicator,
+    PlanIndicatorMeasure,
     PlanKind,
     PlanOutputFact,
 )
@@ -86,22 +88,36 @@ class WritePayload:
 
     batch: dict[str, Any]
     facts: list[dict[str, Any]] = field(default_factory=list)
+    #: Сколько строк получили вид договора по умолчанию (источник его не несёт). Не часть
+    #: записи — свидетельство для аудита (INV-6): без него «дефолт применён» неотличимо от
+    #: «в файле честно было „С покупателем“». В golden-master не входит по той же причине,
+    #: по которой в нём нет `load_batch_id`: это не содержимое версии.
+    defaults_applied: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class DimensionIndex:
-    """Снимок справочников измерений — вход валидации перед записью.
+    """Снимок справочников измерений и объявления мер — вход валидации перед записью.
 
-    Проверять ВСЕ пять измерений в приложении, а не полагаться на FK и длину колонки:
+    Проверять ВСЕ шесть измерений в приложении, а не полагаться на FK и длину колонки:
     FK-отказ даёт понятное сообщение только случайно, а метка длиннее NVARCHAR(50) на MS SQL
     вообще обернулась бы `DataError` (не `IntegrityError`) — то есть 500 вместо
     детерминированного 400 (FR-005, принцип IV). FK остаётся страховкой, а не механизмом.
+
+    `measures_by_indicator` — объявление «показатель → допустимые меры» (F9.1), прочитанное из
+    `plan_indicator_measure`. Правило живёт ДАННЫМИ: показатель есть в самой строке, поэтому
+    проверить «строка несёт ровно свои меры» стоит дёшево, а без проверки правило однажды
+    нарушается молча (строка «Плана остатков» с выручкой нигде не падает).
     """
 
     analytic_group: Mapping[str, str]  # наименование → код зеркала
     indicators: frozenset[str]
     plan_kinds: frozenset[str]
     directions: frozenset[str]
+    # Без значений по умолчанию: снимок без вида договора или без объявления мер — это дефект
+    # вызывающего кода, и он должен быть виден при сборке индекса, а не в виде отказа загрузки.
+    contract_types: frozenset[str]
+    measures_by_indicator: Mapping[str, frozenset[str]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,8 +176,41 @@ def _shortened(value: str) -> str:
     return value if len(value) <= _LISTING_VALUE_MAX else value[: _LISTING_VALUE_MAX - 1] + "…"
 
 
-def _mass_is_writable(mass: Decimal) -> bool:
-    return MASS_MIN <= mass <= MASS_MAX
+def _measure_problems(
+    row: PlanOutputRow,
+    allowed: frozenset[str] | None,
+) -> tuple[set[str], set[str], dict[str, set[str]], dict[str, set[str]]]:
+    """Претензии к мерам одной строки: (лишние, недостающие, вне диапазона, точнее 2 знаков).
+
+    Правило INV-5: строка несёт **ровно** объявленные для её показателя меры. Проверяются оба
+    направления, потому что молчат они по-разному: лишняя мера отдаёт потребителю число, которого
+    у показателя не бывает (выручка у плана остатков), а недостающая — строку, в которой нужного
+    числа нет, и потребитель увидит `NULL` там, где ждёт значение.
+
+    `allowed is None` означает «у показателя не объявлено ни одной меры»: запись невозможна —
+    иначе «объявления нет» толковалось бы как «разрешено всё», то есть отсутствие правила
+    работало бы как самое слабое правило.
+    """
+    present = measures.measure_values(row)
+    out_of_range: dict[str, set[str]] = {}
+    too_precise: dict[str, set[str]] = {}
+    for code, value in present.items():
+        if not measures.is_within_range(code, value):
+            out_of_range.setdefault(code, set()).add(f"{_row_key(row)} = {value}")
+        elif value.as_tuple().exponent < -2:
+            # `elif`, а не `if`: `Decimal("NaN").as_tuple().exponent` это строка `"n"`, и
+            # сравнение с числом бросило бы `TypeError` (500 вместо 400). Нечисло не проходит
+            # проверку диапазона выше, поэтому сюда не доходит. Цена — при значении, которое и
+            # вне диапазона, и с тремя знаками, оператор увидит первую претензию, не обе.
+            # DECIMAL(…,2) округлил бы третий знак МОЛЧА, изменив значение уже после приёма.
+            too_precise.setdefault(code, set()).add(f"{_row_key(row)} = {value}")
+
+    if allowed is None:
+        return set(), set(), out_of_range, too_precise
+
+    extra = {measures.MEASURE_LABEL[code] for code in present.keys() - allowed}
+    missing = {measures.MEASURE_LABEL[code] for code in allowed - present.keys()}
+    return extra, missing, out_of_range, too_precise
 
 
 def build_write_payload(
@@ -174,12 +223,19 @@ def build_write_payload(
 ) -> WritePayload:
     """Собрать нагрузку на запись из payload парсера. Чистая функция: без БД, без времени.
 
-    Проверяет все пять измерений и ресурс ДО обращения к БД и собирает ВСЕ претензии разом,
-    чтобы оператор увидел полный список дефектов источника за одну попытку.
+    Проверяет все шесть измерений и меры ДО обращения к БД и собирает ВСЕ претензии разом,
+    чтобы оператор увидел полный список дефектов источника за одну попытку (чинить источник по
+    одной строке за загрузку — столько попыток, сколько дефектов).
+
+    Вид договора, не заданный источником, замещается `measures.DEFAULT_CONTRACT_TYPE`; число
+    таких строк возвращается в `WritePayload.defaults_applied`, чтобы вызывающий записал факт
+    подстановки в журнал (INV-6): иначе «дефолт применён» неотличимо от «в файле честно было
+    „С покупателем“».
 
     Raises:
-        LoadRejectedError: файл без плановых значений, значение измерения вне справочника
-            либо масса вне допустимого диапазона.
+        LoadRejectedError: файл без плановых значений, значение измерения вне справочника,
+            мера не объявлена для показателя (или объявленная отсутствует), значение меры вне
+            допустимого диапазона либо точнее 2 знаков.
     """
     if not rows:
         raise LoadRejectedError("Файл не содержит ни одного планового значения")
@@ -190,8 +246,14 @@ def build_write_payload(
         "Направления": set(),
         "Показатели": set(),
         "Виды плана": set(),
+        "Виды договора": set(),
     }
-    bad_mass: set[str] = set()
+    out_of_range: dict[str, set[str]] = {}
+    too_precise: dict[str, set[str]] = {}
+    extra_measures: dict[str, set[str]] = {}
+    missing_measures: dict[str, set[str]] = {}
+    indicators_without_measures: set[str] = set()
+    defaults_applied = 0
 
     for row in rows:
         # Парсер кладёт в это поле МЕТКУ из Excel (см. его docstring): ссылочная валидация —
@@ -205,8 +267,30 @@ def build_write_payload(
             unknown["Показатели"].add(row.indicator_code)
         if row.plan_kind_code not in dimensions.plan_kinds:
             unknown["Виды плана"].add(row.plan_kind_code)
-        if not _mass_is_writable(row.mass_g):
-            bad_mass.add(f"{_row_key(row)} = {row.mass_g}")
+
+        if row.contract_type_code is None:
+            contract_type = measures.DEFAULT_CONTRACT_TYPE
+            defaults_applied += 1
+        else:
+            contract_type = row.contract_type_code
+        # Сверяется и ПОДСТАВЛЕННОЕ значение: если справочник не содержит дефолта (не накатана
+        # миграция, значение удалено), отказ должен быть детерминированным «нет в справочнике»,
+        # а не `IntegrityError` из драйвера, то есть 500 вместо 400 (принцип IV).
+        if contract_type not in dimensions.contract_types:
+            unknown["Виды договора"].add(contract_type)
+
+        allowed = dimensions.measures_by_indicator.get(row.indicator_code)
+        if allowed is None and row.indicator_code in dimensions.indicators:
+            indicators_without_measures.add(row.indicator_code)
+        extra, missing, bad_range, bad_scale = _measure_problems(row, allowed)
+        if extra:
+            extra_measures.setdefault(row.indicator_code, set()).update(extra)
+        if missing:
+            missing_measures.setdefault(row.indicator_code, set()).update(missing)
+        for code, coords in bad_range.items():
+            out_of_range.setdefault(code, set()).update(coords)
+        for code, coords in bad_scale.items():
+            too_precise.setdefault(code, set()).update(coords)
 
         if group_code is None:
             continue
@@ -217,7 +301,11 @@ def build_write_payload(
                 "plan_kind_code": row.plan_kind_code,
                 "direction_code": row.direction_code,
                 "analytic_group_code": group_code,
-                "mass_g": row.mass_g,
+                "contract_type_code": contract_type,
+                # Меры перечисляются ПО `measures.MEASURE_CODES`, а не поимённо: при хардкоде
+                # новая мера, добавленная в объявление, стала бы требоваться валидацией и при
+                # этом не записывалась бы — расхождение, которое не падает.
+                **{code: getattr(row, code) for code in measures.MEASURE_CODES},
             }
         )
 
@@ -229,10 +317,33 @@ def build_write_payload(
         for dimension, values in unknown.items()
         if values
     ]
-    if bad_mass:
+    for indicator in sorted(indicators_without_measures):
         problems.append(
-            f"Масса вне допустимого диапазона {MASS_MIN}…{MASS_MAX}: {_listed(bad_mass)}"
+            f"Для показателя «{indicator}» не объявлено ни одной меры "
+            "(plan_indicator_measure): записать его строки нельзя"
         )
+    for indicator, labels in sorted(extra_measures.items()):
+        problems.append(
+            f"Показатель «{indicator}» не несёт меры {_listed(labels)} — они не объявлены "
+            "для него"
+        )
+    for indicator, labels in sorted(missing_measures.items()):
+        problems.append(
+            f"У показателя «{indicator}» отсутствуют объявленные меры: {_listed(labels)}"
+        )
+    for code in measures.MEASURE_CODES:
+        if coords := out_of_range.get(code):
+            low, high = measures.MEASURE_RANGE[code]
+            problems.append(
+                f"{measures.MEASURE_LABEL[code]} вне допустимого диапазона {low}…{high}: "
+                f"{_listed(coords)}"
+            )
+    for code in measures.MEASURE_CODES:
+        if coords := too_precise.get(code):
+            problems.append(
+                f"{measures.MEASURE_LABEL[code]}: более 2 знаков после запятой "
+                f"(DECIMAL(…,2) округлил бы значение молча): {_listed(coords)}"
+            )
     if problems:
         raise LoadRejectedError("; ".join(problems) + ". Загрузка отклонена целиком")
 
@@ -246,12 +357,21 @@ def build_write_payload(
         "row_count": len(facts),
         "status": STATUS_SUCCEEDED,
     }
-    return WritePayload(batch=batch, facts=facts)
+    return WritePayload(batch=batch, facts=facts, defaults_applied=defaults_applied)
 
 
 def _row_key(row: PlanOutputRow) -> str:
-    """Человекочитаемая координата строки payload — в терминах измерений, не ячеек Excel."""
-    return f"{row.direction_code} / {row.analytic_group_code} / {row.period:%Y-%m}"
+    """Человекочитаемая координата строки payload — в терминах измерений, не ячеек Excel.
+
+    Вид договора попадает в координату только когда он задан источником: у раскладок без разреза
+    он одинаков у всех строк и лишь удлинял бы сообщение, а у раскладки С разрезом (план продаж)
+    без него две строки-соседки выглядели бы как одна и та же координата.
+    """
+    parts = [row.direction_code, row.analytic_group_code]
+    if row.contract_type_code is not None:
+        parts.append(row.contract_type_code)
+    parts.append(f"{row.period:%Y-%m}")
+    return " / ".join(parts)
 
 
 def _normalize_source_file(source_file: str | None) -> str:
@@ -271,6 +391,13 @@ async def load_dimension_index(session: AsyncSession) -> DimensionIndex:
     indicators = await session.execute(select(PlanIndicator.code))
     plan_kinds = await session.execute(select(PlanKind.code))
     directions = await session.execute(select(PlanDirection.code))
+    contract_types = await session.execute(select(PlanContractType.code))
+    declared = await session.execute(
+        select(PlanIndicatorMeasure.indicator_code, PlanIndicatorMeasure.measure_code)
+    )
+    measures_by_indicator: dict[str, set[str]] = {}
+    for indicator_code, measure_code in declared.all():
+        measures_by_indicator.setdefault(indicator_code, set()).add(measure_code)
     return DimensionIndex(
         analytic_group=build_analytic_group_index(
             (row.code, row.name) for row in groups.all()
@@ -278,6 +405,10 @@ async def load_dimension_index(session: AsyncSession) -> DimensionIndex:
         indicators=frozenset(indicators.scalars()),
         plan_kinds=frozenset(plan_kinds.scalars()),
         directions=frozenset(directions.scalars()),
+        contract_types=frozenset(contract_types.scalars()),
+        measures_by_indicator={
+            indicator: frozenset(codes) for indicator, codes in measures_by_indicator.items()
+        },
     )
 
 
@@ -306,6 +437,17 @@ async def write_plan_version(
         dimensions=dimensions,
         as_of_override=as_of_override,
     )
+
+    if payload.defaults_applied:
+        # INV-6: факт подстановки обязан быть виден в аудите, иначе «вид договора потерялся при
+        # разборе» неотличимо от «в файле честно было „С покупателем“».
+        log.info(
+            "Вид договора не задан источником для %s строк из %s: применено значение по "
+            "умолчанию «%s»",
+            payload.defaults_applied,
+            len(payload.facts),
+            measures.DEFAULT_CONTRACT_TYPE,
+        )
 
     try:
         batch = LoadBatch(**payload.batch)

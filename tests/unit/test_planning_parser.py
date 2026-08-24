@@ -20,10 +20,20 @@ from tests.fixtures_planning import (
     annual_fixture_non_numeric_mass_cells,
     annual_fixture_unrecognized_header_cells,
     annual_fixture_with_empty_cell_cells,
+    block_fixture_broken_first_header_cells,
+    block_fixture_no_preamble_cells,
+    block_fixture_with_preamble_cells,
     operational_fixture_cells,
     operational_fixture_invalid_as_of_cells,
     operational_fixture_unrecognized_header_cells,
     operational_fixture_without_asof_cells,
+    sales_fixture_cells,
+    sales_fixture_duplicate_header_label_cells,
+    sales_fixture_itog_row_cells,
+    sales_fixture_no_measure_columns_cells,
+    sales_fixture_reordered_header_cells,
+    sales_fixture_row_without_measures_cells,
+    sales_fixture_year_mismatch_cells,
     workbook_bytes,
 )
 
@@ -308,6 +318,202 @@ class TestExtractSourceAggregates:
         assert subtotal.expected_value == Decimal("150.005")
 
 
+# --------------------------------------------------------------- F9.2: блочная раскладка по показателю
+class TestBlockLayoutByIndicator:
+    """specs/011-raskladki-po-pokazatelyu/spec.md US1: преамбула, месяцы в произвольных
+    столбцах, мера по показателю."""
+
+    def test_preamble_skipped_and_visible_in_meta(self):
+        rows, meta = parse_plan_output(
+            workbook_bytes(block_fixture_with_preamble_cells("Остатки")),
+            plan_kind="Годовой",
+            year=YEAR,
+            source_file="ostatki.xlsx",
+            indicator="План остатков",
+        )
+        assert meta.skipped_preamble == ("Остатки",)
+        assert len(rows) == 6  # 2 группы × 3 месяца
+        assert all(row.mass_g is not None for row in rows)
+        assert all(row.turnover_months is None for row in rows)
+
+    def test_measure_routed_to_turnover_for_turnover_indicator(self):
+        rows, meta = parse_plan_output(
+            workbook_bytes(block_fixture_with_preamble_cells("ОБ-ть")),
+            plan_kind="Годовой",
+            year=YEAR,
+            source_file="obt.xlsx",
+            indicator="План оборачиваемости",
+        )
+        assert meta.skipped_preamble == ("ОБ-ть",)
+        assert all(row.turnover_months is not None for row in rows)
+        assert all(row.mass_g is None for row in rows)
+
+    def test_no_preamble_gives_empty_skipped_tuple(self):
+        rows, meta = parse_plan_output(
+            workbook_bytes(block_fixture_no_preamble_cells()),
+            plan_kind="Годовой",
+            year=YEAR,
+            source_file="ostatki.xlsx",
+            indicator="План остатков",
+        )
+        assert meta.skipped_preamble == ()
+        assert len(rows) == 6
+
+    def test_months_in_shifted_columns_parse_correctly(self):
+        """Месяцы в B..D (не D..F) читаются по подписи, не по букве столбца."""
+        rows, _ = parse_plan_output(
+            workbook_bytes(block_fixture_no_preamble_cells()),
+            plan_kind="Годовой",
+            year=YEAR,
+            source_file="x.xlsx",
+            indicator="План остатков",
+        )
+        diamonds_jan = next(
+            r for r in rows if r.analytic_group_code == "Бриллианты" and r.period.month == 1
+        )
+        assert diamonds_jan.mass_g == Decimal("100.00")
+
+    def test_preamble_indicator_mismatch_rejected(self):
+        """FR-017/Clarifications Q2: титул называет «Остатки», параметр — «Оборачиваемость»."""
+        with pytest.raises(ParsingError, match="показатель"):
+            parse_plan_output(
+                workbook_bytes(block_fixture_with_preamble_cells("Остатки")),
+                plan_kind="Годовой",
+                year=YEAR,
+                source_file="x.xlsx",
+                indicator="План оборачиваемости",
+            )
+
+    def test_broken_first_header_still_rejected_not_swallowed_as_preamble(self):
+        """Регрессия research.md R1: опечатка ПЕРВОГО блока (столбец A заполнен) — отказ, а не
+        тихое поглощение как преамбулы."""
+        with pytest.raises(ParsingError):
+            parse_plan_output(
+                workbook_bytes(block_fixture_broken_first_header_cells()),
+                plan_kind="Годовой",
+                year=YEAR,
+                source_file="broken.xlsx",
+                indicator="План остатков",
+            )
+
+    def test_default_indicator_is_backward_compatible(self):
+        """SC-005: вызов без `indicator` ведёт себя как «План выпуска» — не регрессия F3/F4."""
+        rows, meta = parse_plan_output(
+            workbook_bytes(annual_fixture_cells()),
+            plan_kind="Годовой",
+            year=YEAR,
+            source_file="annual.xlsx",
+        )
+        assert len(rows) == 12
+        assert all(row.indicator_code == "План выпуска" for row in rows)
+        assert all(row.mass_g is not None for row in rows)
+        assert meta.skipped_preamble == ()
+
+    def test_unmapped_plan_kind_indicator_combination_rejected(self):
+        """FR-020: «Оперативный» + новый показатель — раскладка не объявлена."""
+        with pytest.raises(ParsingError, match="не объявлена"):
+            parse_plan_output(
+                workbook_bytes(block_fixture_no_preamble_cells()),
+                plan_kind="Оперативный",
+                year=YEAR,
+                source_file="x.xlsx",
+                indicator="План остатков",
+            )
+
+
+# --------------------------------------------------------------- F9.2: плоская раскладка «Продажи»
+class TestSalesLayout:
+    """specs/011-raskladki-po-pokazatelyu/spec.md US2: период из данных, три меры, вид договора
+    из файла."""
+
+    def _rows(self, cells=None):
+        return parse_plan_output(
+            workbook_bytes(cells if cells is not None else sales_fixture_cells()),
+            plan_kind="Годовой",
+            year=YEAR,
+            source_file="sales.xlsx",
+            indicator="План продаж",
+        )
+
+    def test_one_row_per_source_row(self):
+        rows, meta = self._rows()
+        assert len(rows) == 30  # SC-002: фикстура ≥30 строк
+        assert meta.row_count == 30
+
+    def test_period_not_normalized_to_first_of_month(self):
+        rows, _ = self._rows()
+        target = next(
+            r for r in rows if r.analytic_group_code == "Бриллианты" and r.direction_code == "ВЭД"
+        )
+        assert target.period == date(2026, 1, 15)
+
+    def test_measures_from_columns_and_empty_is_none(self):
+        rows, _ = self._rows()
+        no_revenue = next(r for r in rows if r.mass_g == Decimal("200.00"))
+        assert no_revenue.revenue is None
+        assert no_revenue.margin == Decimal("40.00")
+        no_margin = next(r for r in rows if r.mass_g == Decimal("30.00"))
+        assert no_margin.margin is None
+        assert no_margin.revenue == Decimal("80.00")
+
+    def test_negative_margin_accepted_structurally(self):
+        rows, _ = self._rows()
+        negative = next(
+            r for r in rows if r.direction_code == "ВЭД" and r.analytic_group_code == "Массовка"
+        )
+        assert negative.margin == Decimal("-12.50")
+
+    def test_contract_type_from_file_not_none(self):
+        rows, _ = self._rows()
+        assert {r.contract_type_code for r in rows} == {"С покупателем", "С давальцем"}
+
+    def test_reordered_header_gives_same_result(self):
+        rows_default, _ = self._rows()
+        rows_reordered, _ = self._rows(sales_fixture_reordered_header_cells())
+        keys_default = sorted(
+            (r.period, r.direction_code, r.analytic_group_code) for r in rows_default
+        )
+        keys_reordered = sorted(
+            (r.period, r.direction_code, r.analytic_group_code) for r in rows_reordered
+        )
+        assert keys_default == keys_reordered
+
+    def test_year_mismatch_rejected(self):
+        with pytest.raises(ParsingError, match="[Гг]од"):
+            self._rows(sales_fixture_year_mismatch_cells())
+
+    def test_extract_source_aggregates_always_empty_for_sales(self):
+        aggregates = extract_source_aggregates(
+            workbook_bytes(sales_fixture_cells()),
+            plan_kind="Годовой",
+            year=YEAR,
+            indicator="План продаж",
+        )
+        assert aggregates == []
+
+    def test_header_without_any_measure_column_rejected(self):
+        """/speckit-review M1: без единого столбца меры строка данных несла бы ноль значений, и
+        сверка такую строку не сравнивала бы вовсе (пустой `measures.measure_values`)."""
+        with pytest.raises(ParsingError, match="ни одного столбца меры"):
+            self._rows(sales_fixture_no_measure_columns_cells())
+
+    def test_row_without_any_measure_rejected(self):
+        """Та же находка M1, на уровне строки: шапка в порядке, но одна строка пуста по всем
+        трём мерам."""
+        with pytest.raises(ParsingError, match="без единого значения меры"):
+            self._rows(sales_fixture_row_without_measures_cells())
+
+    def test_duplicate_header_label_rejected(self):
+        with pytest.raises(ParsingError, match="повторяющуюся подпись"):
+            self._rows(sales_fixture_duplicate_header_label_cells())
+
+    def test_itog_direction_row_rejected(self):
+        """Плоская раскладка не содержит строк-агрегатов (contracts §5) — метка сентинела
+        оперативной раскладки в столбце «Направление» не может быть листовым фактом продаж."""
+        with pytest.raises(ParsingError, match="Строка-итог"):
+            self._rows(sales_fixture_itog_row_cells())
+
+
 # --------------------------------------------------------------------------------- Polish
 PLANNING_DIR = Path(__file__).resolve().parents[2] / "src" / "app" / "planning"
 
@@ -350,3 +556,61 @@ def test_planning_package_has_no_web_imports():
     """
     for py_file in PLANNING_DIR.glob("*.py"):
         assert "fastapi" not in _imported_roots(py_file), f"{py_file}: запрещённый импорт fastapi"
+
+
+# ------------------------------------------------------------------------- F9.2: вторые источники
+# правды, которые докстринги ОБЕЩАЮТ проверять тестом (measures.py/plan_output.py) — без этих
+# тестов расхождение объявления с каноном не падает, оно просто накапливается.
+
+
+def test_block_layout_measure_matches_indicator_measure_canon():
+    """`measures.BLOCK_LAYOUT_MEASURE` — статическое зеркало ПОДМНОЖЕСТВА `plan_indicator_measure`
+    (показатели с ровно одной объявленной мерой). Расхождение с каноном означает, что парсер
+    положит значение в поле, которое запись потом отклонит как «чужую меру» (research.md R2)."""
+    from app.planning import measures
+    from tests.fixtures_planning import DICT_INDICATOR_MEASURES
+
+    declared: dict[str, set[str]] = {}
+    for indicator, measure in DICT_INDICATOR_MEASURES:
+        declared.setdefault(indicator, set()).add(measure)
+
+    for indicator, measure_code in measures.BLOCK_LAYOUT_MEASURE.items():
+        assert declared.get(indicator) == {measure_code}, (
+            f"{indicator}: BLOCK_LAYOUT_MEASURE={measure_code!r}, "
+            f"а канон plan_indicator_measure объявляет {declared.get(indicator)!r}"
+        )
+
+
+def test_indicator_param_literal_matches_indicator_canon():
+    """`IndicatorParam` роутера (`Literal` из 4 значений) обязан совпадать с каноном
+    `dict_plan_indicator` — иначе опечатка в `Literal` проявилась бы только как 422 на бою."""
+    from typing import get_args
+
+    from app.routers.plan_output import IndicatorParam
+    from tests.fixtures_planning import DICT_INDICATORS
+
+    assert set(get_args(IndicatorParam)) == {code for code, _ in DICT_INDICATORS}
+
+
+def test_indicator_filename_slugs_cover_every_indicator():
+    """Пятый показатель, добавленный в `IndicatorParam`, но забытый в
+    `_INDICATOR_FILENAME_SLUGS`, дал бы необработанный `KeyError` (500) при запросе шаблона
+    вместо детерминированного 400 (найдено /speckit-review, S6)."""
+    from typing import get_args
+
+    from app.routers.plan_output import _INDICATOR_FILENAME_SLUGS, IndicatorParam
+
+    assert set(get_args(IndicatorParam)) == set(_INDICATOR_FILENAME_SLUGS)
+
+
+def test_block_layout_measure_covers_every_block_indicator():
+    """Пятый БЛОЧНЫЙ показатель, добавленный в `indicators.LAYOUT_BY_INDICATOR`, но забытый в
+    `measures.BLOCK_LAYOUT_MEASURE`, дал бы необработанный `KeyError` (500) при разборе вместо
+    детерминированного 400 (найдено /speckit-review, S6)."""
+    from app.planning import indicators, measures
+
+    block_indicators = {
+        indicator for indicator, layout in indicators.LAYOUT_BY_INDICATOR.items()
+        if layout == "block"
+    }
+    assert block_indicators == set(measures.BLOCK_LAYOUT_MEASURE)

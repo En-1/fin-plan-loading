@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+from datetime import date, timedelta
 from io import BytesIO
 
 from openpyxl import Workbook
@@ -236,6 +237,204 @@ def annual_fixture_aggregates_only_cells() -> dict[str, object]:
         "A3": "ИТОГ", "D3": "Январь", "E3": "Февраль", "P3": "Год",
         "A4": "Бриллианты", "D4": 110, "E4": 220, "P4": 330,
     }
+
+
+# ---------------------------------------------------------------------------
+# F9.2: блочная раскладка «Остатки»/«Оборачиваемость» (преамбула, месяцы в B..D) и плоская
+# раскладка «Плана продаж» (specs/011-raskladki-po-pokazatelyu).
+# ---------------------------------------------------------------------------
+
+
+def block_fixture_with_preamble_cells(title: str = "Остатки") -> dict[str, object]:
+    """Блочная раскладка: титульная строка (только столбец B, столбец A пуст) перед первым
+    блоком; месяцы стоят в `B..D`, а не в `D..F` — воспроизводит сдвиг `B..M` реального образца
+    остатков/оборачиваемости в меньшем масштабе (парсер читает по подписи, не по букве столбца).
+    Один блок «ВЭД», 2 группы × 3 месяца — ожидаемый payload: 6 строк.
+    """
+    return {
+        "B1": title,
+        "A3": "ВЭД", "B3": "Январь", "C3": "Февраль", "D3": "Март",
+        "A4": "Бриллианты", "B4": 100, "C4": 200, "D4": 300,
+        "A5": "Массовка", "B5": 50, "C5": 60, "D5": 70,
+    }
+
+
+def block_fixture_no_preamble_cells() -> dict[str, object]:
+    """Тот же блок, без титульной строки — для сравнения «с преамбулой / без» (регрессия)."""
+    return {
+        "A1": "ВЭД", "B1": "Январь", "C1": "Февраль", "D1": "Март",
+        "A2": "Бриллианты", "B2": 100, "C2": 200, "D2": 300,
+        "A3": "Массовка", "B3": 50, "C3": 60, "D3": 70,
+    }
+
+
+def block_fixture_broken_first_header_cells() -> dict[str, object]:
+    """Первый блок сломан опечаткой в шапке (столбец A ЗАПОЛНЕН — не преамбула по критерию R1),
+    второй блок корректен. Регрессия: опечатка первого блока обязана отклонить файл целиком, а
+    не быть тихо принятой за преамбулу (research.md R1, Rationale).
+    """
+    cells: dict[str, object] = {
+        "A3": "ВЭД", "B3": "Январь", "C3": "Мартobre",
+        "A4": "Бриллианты", "B4": 100, "C4": 200,
+    }
+    cells.update(
+        {
+            "A8": "Розница", "B8": "Январь", "C8": "Февраль",
+            "A9": "Бриллианты", "B9": 10, "C9": 20,
+        }
+    )
+    return cells
+
+
+#: Шапка плоской раскладки «Плана продаж» (F9.2) — порядок столбцов такой же, что и в контракте;
+#: `sales_fixture_reordered_header_cells` ниже доказывает, что порядок не имеет значения.
+_SALES_HEADER_ROW: dict[str, object] = {
+    "A1": "Период",
+    "B1": "Направление",
+    "C1": "Вид договора",
+    "D1": "Аналитическая группа",
+    "E1": "Масса",
+    "F1": "Выручка",
+    "G1": "Маржа",
+}
+
+#: (период, направление, вид договора, группа, масса, выручка, маржа) — `None` = пустая ячейка.
+#: Четыре первые строки — именованные сценарии (оба вида договора, отрицательная и пустые меры),
+#: на них ссылаются тесты по точным значениям массы; остальные — заполнение объёма до ≥30 строк
+#: (spec.md SC-002), с уникальным периодом у каждой (шаг 7 дней), чтобы кортеж измерений не
+#: повторился ни с именованными строками, ни между собой (`_register_unique`, PR-REJECT).
+_SALES_NAMED_ROWS: tuple[tuple, ...] = (
+    (date(2026, 1, 15), "ВЭД", "С покупателем", "Бриллианты", 100, 250, 25),
+    (date(2026, 2, 10), "ВЭД", "С давальцем", "Массовка", 50, 120, -12.5),
+    (date(2026, 3, 5), "Розница", "С покупателем", "Бриллианты", 200, None, 40),
+    (date(2026, 4, 20), "Розница", "С покупателем", "Массовка", 30, 80, None),
+    # Дата ПОСЛЕ 1 декабря — регрессия верхней границы окна сверки
+    # (`reconciliation.fetch_current_registry_rows`): `period <= date(year, 12, 1)` молча
+    # вырезал бы эту строку из сверки (найдено /speckit-verify, third round), при том что
+    # блочные раскладки всегда несут день=01, и граница была написана в расчёте на них.
+    (date(2026, 12, 15), "Е-ком", "С покупателем", "Цепи", 400, 900, 90),
+)
+
+_SALES_FILLER_ROWS: tuple[tuple, ...] = tuple(
+    (
+        date(2026, 1, 1) + timedelta(days=i * 7),
+        ("ВЭД", "Розница", "Е-ком")[i % 3],
+        ("С покупателем", "С давальцем")[i % 2],
+        ("Бриллианты", "Массовка", "Цепи")[i % 3],
+        1000 + i,
+        2000 + i,
+        100 + i,
+    )
+    for i in range(25)
+)
+
+_SALES_DATA_ROWS: tuple[tuple, ...] = _SALES_NAMED_ROWS + _SALES_FILLER_ROWS
+
+
+def sales_fixture_cells() -> dict[str, object]:
+    """Плоская раскладка «Плана продаж»: 30 строк (spec.md SC-002), оба вида договора,
+    отрицательная маржа (строка 2), пустая выручка (строка 3), пустая маржа (строка 4) —
+    PR-EMPTY на всех трёх мерах; остальные 26 строк — заполнение объёма, все три меры заданы.
+    """
+    cells: dict[str, object] = dict(_SALES_HEADER_ROW)
+    for offset, (period, direction, contract, group, mass, revenue, margin) in enumerate(
+        _SALES_DATA_ROWS, start=2
+    ):
+        cells[f"A{offset}"] = period
+        cells[f"B{offset}"] = direction
+        cells[f"C{offset}"] = contract
+        cells[f"D{offset}"] = group
+        if mass is not None:
+            cells[f"E{offset}"] = mass
+        if revenue is not None:
+            cells[f"F{offset}"] = revenue
+        if margin is not None:
+            cells[f"G{offset}"] = margin
+    return cells
+
+
+#: Та же семантика, что `_SALES_HEADER_ROW`, но столбцы физически переставлены — доказывает, что
+#: шапка плоской раскладки читается по подписи, а не по букве столбца (research.md R3).
+_SALES_HEADER_ROW_REORDERED: dict[str, str] = {
+    "period": "C",
+    "direction": "D",
+    "contract_type": "G",
+    "analytic_group": "A",
+    "mass": "B",
+    "revenue": "E",
+    "margin": "F",
+}
+
+
+def sales_fixture_reordered_header_cells() -> dict[str, object]:
+    """Тот же набор строк, что `sales_fixture_cells`, но столбцы шапки переставлены."""
+    labels = {
+        _SALES_HEADER_ROW_REORDERED["analytic_group"]: "Аналитическая группа",
+        _SALES_HEADER_ROW_REORDERED["mass"]: "Масса",
+        _SALES_HEADER_ROW_REORDERED["period"]: "Период",
+        _SALES_HEADER_ROW_REORDERED["direction"]: "Направление",
+        _SALES_HEADER_ROW_REORDERED["revenue"]: "Выручка",
+        _SALES_HEADER_ROW_REORDERED["margin"]: "Маржа",
+        _SALES_HEADER_ROW_REORDERED["contract_type"]: "Вид договора",
+    }
+    cells: dict[str, object] = {f"{col}1": label for col, label in labels.items()}
+    for offset, (period, direction, contract, group, mass, revenue, margin) in enumerate(
+        _SALES_DATA_ROWS, start=2
+    ):
+        cells[f"{_SALES_HEADER_ROW_REORDERED['period']}{offset}"] = period
+        cells[f"{_SALES_HEADER_ROW_REORDERED['direction']}{offset}"] = direction
+        cells[f"{_SALES_HEADER_ROW_REORDERED['contract_type']}{offset}"] = contract
+        cells[f"{_SALES_HEADER_ROW_REORDERED['analytic_group']}{offset}"] = group
+        if mass is not None:
+            cells[f"{_SALES_HEADER_ROW_REORDERED['mass']}{offset}"] = mass
+        if revenue is not None:
+            cells[f"{_SALES_HEADER_ROW_REORDERED['revenue']}{offset}"] = revenue
+        if margin is not None:
+            cells[f"{_SALES_HEADER_ROW_REORDERED['margin']}{offset}"] = margin
+    return cells
+
+
+def sales_fixture_year_mismatch_cells() -> dict[str, object]:
+    """Одна строка датирована другим годом — PR-SALES-YEAR (FR-008)."""
+    cells = sales_fixture_cells()
+    cells["A3"] = date(2027, 3, 5)
+    return cells
+
+
+def sales_fixture_no_measure_columns_cells() -> dict[str, object]:
+    """Шапка без единого столбца меры — структурный отказ (найдено /speckit-review, M1):
+    без этой проверки каждая строка данных была бы фактом без единого числа, а сверка такую
+    строку не сравнивала бы вовсе (`measures.measure_values(row)` пуст)."""
+    cells = sales_fixture_cells()
+    for coord in ("E1", "F1", "G1"):
+        del cells[coord]
+    return cells
+
+
+def sales_fixture_row_without_measures_cells() -> dict[str, object]:
+    """Шапка в порядке, но ОДНА строка данных не несёт ни одной меры — та же находка M1, но на
+    уровне строки, а не шапки целиком."""
+    cells = sales_fixture_cells()
+    for coord in ("E3", "F3", "G3"):
+        cells.pop(coord, None)
+    return cells
+
+
+def sales_fixture_duplicate_header_label_cells() -> dict[str, object]:
+    """Два столбца с одинаковой распознанной подписью «Масса» — правка источника, не оставившая
+    понятно, какой из них актуален (найдено /speckit-review, S3)."""
+    cells = sales_fixture_cells()
+    cells["H1"] = "Масса"
+    return cells
+
+
+def sales_fixture_itog_row_cells() -> dict[str, object]:
+    """Строка с меткой направления «Итого» (сентинел оперативной раскладки) — у плоской раскладки
+    продаж нет понятия строки-агрегата, и `reject-don't-map` её не ловит, т.к. «Итого» — валидный
+    код `dict_plan_direction` (найдено /speckit-review, S2)."""
+    cells = sales_fixture_cells()
+    cells["B3"] = "Итого"
+    return cells
 
 
 # --- Справочники: состояние реальной БД после миграций 0002 + 0003 ----------

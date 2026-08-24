@@ -430,13 +430,20 @@ def test_declared_measures_are_accepted(indicator: str, values: dict) -> None:
             "не несёт меры «Масса»",
         ),
         (
-            "План продаж",
-            {"mass_g": Decimal("10.00"), "margin": Decimal("26.40")},
-            "отсутствуют объявленные меры: «Выручка»",
-        ),
-        (
             "План выпуска",
             {"turnover_months": Decimal("0.50")},
+            "не несёт меры «Оборачиваемость»",
+        ),
+        (
+            # Многомерный показатель с ЧУЖОЙ мерой при том, что свои меры на месте (F9.2
+            # ослабление INV-5 касается только «недостающей» претензии — «лишняя» не изменилась).
+            "План продаж",
+            {
+                "mass_g": Decimal("10.00"),
+                "revenue": Decimal("100.00"),
+                "margin": Decimal("5.00"),
+                "turnover_months": Decimal("0.50"),
+            },
             "не несёт меры «Оборачиваемость»",
         ),
         (
@@ -444,7 +451,7 @@ def test_declared_measures_are_accepted(indicator: str, values: dict) -> None:
             # проверяется на обоих показателях, а не на одном «представителе».
             "План остатков",
             {"turnover_months": Decimal("0.50")},
-            "отсутствуют объявленные меры: «Масса»",
+            "не несёт ни одной из объявленных ему мер",
         ),
     ],
 )
@@ -468,7 +475,39 @@ def test_row_without_any_measure_is_rejected() -> None:
     """Строка без мер — не плановый факт (edge case spec)."""
     row = PlanOutputRow(**_BASE_ROW)
 
-    with pytest.raises(LoadRejectedError, match="отсутствуют объявленные меры"):
+    with pytest.raises(LoadRejectedError, match="не несёт ни одной из объявленных ему мер"):
+        _build([row])
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"mass_g": Decimal("10.00"), "margin": Decimal("26.40")},  # без выручки
+        {"mass_g": Decimal("10.00")},  # только масса
+        {"revenue": Decimal("100.00"), "margin": Decimal("26.40")},  # без массы
+    ],
+)
+def test_sales_row_with_partial_measures_is_accepted(values: dict) -> None:
+    """F9.2 (ослабление INV-5, эскалация владельцу): «План продаж» объявляет три меры, но строка
+    источника несёт ХОТЯ БЫ ОДНУ из них — не обязательно все. Пустая ячейка меры на плоской
+    раскладке продаж — валидные данные (FR-009 specs/011/spec.md), не повод отклонять всю загрузку.
+    """
+    row = PlanOutputRow(**{**_BASE_ROW, "indicator_code": "План продаж"}, **values)
+
+    payload = _build([row])
+
+    fact = payload.facts[0]
+    for code in ("mass_g", "revenue", "margin"):
+        assert fact[code] == values.get(code)
+
+
+def test_sales_row_without_any_measure_is_still_rejected() -> None:
+    """Единственный случай, где «недостающая» претензия остаётся: строка «Плана продаж» без
+    единой из трёх объявленных мер — не частично заполненный факт, а факт без единого значения.
+    """
+    row = PlanOutputRow(**{**_BASE_ROW, "indicator_code": "План продаж"})
+
+    with pytest.raises(LoadRejectedError, match="не несёт ни одной из объявленных ему мер"):
         _build([row])
 
 
@@ -486,11 +525,10 @@ def test_indicator_without_declared_measures_cannot_be_written() -> None:
         _build([row], dimensions=dimensions)
 
 
-def test_negative_measure_is_rejected() -> None:
-    """Осознанное сужение контракта: отрицательных значений не принимаем ни у одной меры.
-
-    Убыток (отрицательная маржа) экономически возможен и в образцах отсутствует; отказ здесь
-    громкий и обратимый решением владельца, а тихий приём — нет.
+def test_negative_margin_is_accepted_and_counted() -> None:
+    """F9.2: маржа принимает отрицательные значения — плановый убыток (акция/промо) экономически
+    возможен (Clarifications Q3, specs/011-raskladki-po-pokazatelyu/spec.md). Диапазон расширен
+    ТОЛЬКО у маржи; факт учитывается для аудита, не отклоняет загрузку (FR-021).
     """
     row = PlanOutputRow(
         **{**_BASE_ROW, "indicator_code": "План продаж"},
@@ -499,7 +537,17 @@ def test_negative_measure_is_rejected() -> None:
         margin=Decimal("-1.00"),
     )
 
-    with pytest.raises(LoadRejectedError, match="Маржа вне допустимого диапазона"):
+    payload = _build([row])
+
+    assert payload.negative_margin_rows == 1
+    assert payload.facts[0]["margin"] == Decimal("-1.00")
+
+
+def test_negative_mass_is_still_rejected() -> None:
+    """Остальные три меры остаются неотрицательными — F9.2 сужает диапазон только маржи."""
+    row = PlanOutputRow(**{**_BASE_ROW, "indicator_code": "План выпуска"}, mass_g=Decimal("-5.00"))
+
+    with pytest.raises(LoadRejectedError, match="Масса вне допустимого диапазона"):
         _build([row])
 
 
@@ -516,17 +564,23 @@ def test_measure_with_three_decimals_is_rejected() -> None:
 
 def test_all_measure_complaints_are_reported_in_one_message() -> None:
     """Все претензии за одну попытку (FR-015): чинить источник по одной строке — столько
-    попыток, сколько дефектов."""
+    попыток, сколько дефектов.
+
+    F9.2 ослабила INV-5 для показателей с несколькими мерами (см. `_measure_problems`): частично
+    заполненная строка «Плана продаж» больше не «недостающая» претензия (тест на это —
+    `test_sales_row_with_partial_measures_is_accepted`). Здесь — два случая, которые ОСТАЮТСЯ
+    претензией и после ослабления: показатель с единственной мерой получил чужую (без своей) и
+    показатель с несколькими мерами не получил НИ ОДНОЙ.
+    """
     rows = [
         PlanOutputRow(
             **{**_BASE_ROW, "indicator_code": "План остатков"},
-            mass_g=Decimal("10.00"),
-            revenue=Decimal("100.00"),
+            revenue=Decimal("100.00"),  # чужая мера, своей (массы) нет вовсе
         ),
         PlanOutputRow(
             **{**_BASE_ROW, "indicator_code": "План продаж", "analytic_group_code": "Цепи"},
-            mass_g=Decimal("10.00"),
-            revenue=Decimal("100.00"),
+            # ни одной из трёх объявленных мер — единственный случай «недостающей» для
+            # многомерного показателя после ослабления INV-5
         ),
     ]
 

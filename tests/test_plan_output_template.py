@@ -108,6 +108,44 @@ async def test_template_invalid_plan_kind_returns_422(planning_client, auth_head
     assert r.status_code == 422
 
 
+# ---------------------------------------------------------------------------
+# F9.2 (specs/011-raskladki-po-pokazatelyu): показатель — параметр шаблона.
+# ---------------------------------------------------------------------------
+
+
+async def test_template_default_indicator_filename_unchanged(planning_client, auth_headers):
+    """Regression guard (найдено /speckit-verify, F6): имя файла шаблона «Плана выпуска» — уже
+    задокументированный контракт v1 (specs/007-shablony-i-filtry/contracts/template-endpoint-v1.md);
+    добавление параметра `indicator` не должно молча его менять."""
+    r = await planning_client.get(f"{TEMPLATE_URL}?plan_kind=Годовой", headers=auth_headers)
+    assert r.status_code == 200
+    assert 'filename="shablon-godovoy.xlsx"' in r.headers["content-disposition"]
+
+    r = await planning_client.get(
+        f"{TEMPLATE_URL}?plan_kind=Оперативный", headers=auth_headers
+    )
+    assert r.status_code == 200
+    assert 'filename="shablon-operativny.xlsx"' in r.headers["content-disposition"]
+
+
+async def test_template_new_indicator_filename_gets_slug(planning_client, auth_headers):
+    r = await planning_client.get(
+        f"{TEMPLATE_URL}?plan_kind=Годовой&indicator=План остатков", headers=auth_headers
+    )
+    assert r.status_code == 200
+    assert 'filename="shablon-godovoy-ostatki.xlsx"' in r.headers["content-disposition"]
+
+
+async def test_template_operational_with_new_indicator_rejected(planning_client, auth_headers):
+    """FR-020 применяется и к шаблону: «Оперативный» объявлен только для «Плана выпуска» — иначе
+    шаблон отдал бы раскладку плана выпуска под именем файла другого показателя (найдено
+    /speckit-verify, F-NEW-3)."""
+    r = await planning_client.get(
+        f"{TEMPLATE_URL}?plan_kind=Оперативный&indicator=План остатков", headers=auth_headers
+    )
+    assert r.status_code == 400
+
+
 async def test_template_requires_auth(planning_client):
     r = await planning_client.get(f"{TEMPLATE_URL}?plan_kind=Годовой")
     assert r.status_code == 401

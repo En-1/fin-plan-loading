@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import CurrentUser, RequiredUser
 from app.planning.export import build_batches_workbook
+from app.planning.layouts import INDICATOR_CODE
 from app.planning.models import ParsingError
 from app.planning.parser import parse_plan_output
 from app.planning.queries import (
@@ -48,6 +49,19 @@ router = APIRouter()
 
 PlanKindParam = Literal["Годовой", "Оперативный"]
 
+#: F9.2: показатель — явный параметр загрузки/шаблона, а не вывод из титульной строки файла.
+#: Дефолт «План выпуска» на `/load` — обратная совместимость с вызовами до этой фичи.
+#: Локальный справочник `dict_plan_indicator` меняется только миграцией (как `dict_plan_kind`
+#: выше) — согласованность со схемой закрыта тестом.
+IndicatorParam = Literal["План выпуска", "План остатков", "План оборачиваемости", "План продаж"]
+
+_INDICATOR_FILENAME_SLUGS: dict[str, str] = {
+    INDICATOR_CODE: "vypusk",
+    "План остатков": "ostatki",
+    "План оборачиваемости": "oborachivaemost",
+    "План продаж": "prodazhi",
+}
+
 #: Сентинел оперативного плана в `dict_plan_direction.code` — не блок годового шаблона (это ось
 #: «без разбивки по направлению», не направление). См. `parser._OPERATIONAL_SENTINEL_DIRECTION`.
 _OPERATIONAL_DIRECTION_SENTINEL = "Итого"
@@ -72,14 +86,19 @@ async def get_plan_output_dictionaries(
 @router.get("/template", status_code=status.HTTP_200_OK)
 async def get_plan_output_template(
     plan_kind: PlanKindParam = Query(..., description="Вид плана шаблона"),
+    indicator: IndicatorParam = Query(
+        default=INDICATOR_CODE, description="Показатель шаблона (F9.2)"
+    ),
     _user: CurrentUser = RequiredUser,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
-    """Пустой `.xlsx`-шаблон для вида плана, построенный из ТЕКУЩИХ активных справочников (F7.2).
+    """Пустой `.xlsx`-шаблон для (вида плана, показателя), построенный из ТЕКУЩИХ активных
+    справочников (F7.2; параметр показателя — F9.2).
 
     Переиспользует `plan_output_dictionaries()` (тот же набор, что `/dictionaries`) — не заводит
-    отдельный SQL-запрос (`research.md` R5). Гарантия: файл, заполненный массой, проходит `/load`
-    без отказа по подписи измерения — закреплено round-trip тестом.
+    отдельный SQL-запрос (`research.md` R5). Гарантия: файл, заполненный по своей раскладке,
+    проходит `/load` тем же показателем без отказа по подписи измерения — закреплено round-trip
+    тестом на каждый из четырёх показателей.
     """
     dictionaries = await plan_output_dictionaries(session)
     analytic_groups = [g["name"] for g in dictionaries["analytic_group"] if g["is_active"]]
@@ -88,8 +107,23 @@ async def get_plan_output_template(
         for d in dictionaries["direction"]
         if d["is_active"] and d["code"] != _OPERATIONAL_DIRECTION_SENTINEL
     ]
-    content = build_plan_template(plan_kind, directions=directions, analytic_groups=analytic_groups)
-    filename = f"shablon-{_TEMPLATE_FILENAME_SLUGS[plan_kind]}.xlsx"
+    try:
+        content = build_plan_template(
+            plan_kind, indicator=indicator, directions=directions, analytic_groups=analytic_groups
+        )
+    except ParsingError as exc:
+        # FR-020 применяется и к шаблону, не только к разбору: «Оперативный» объявлен только для
+        # «Плана выпуска» — иначе имя файла лгало бы о показателе, которого лист не несёт.
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    # «План выпуска» — имя файла БЕЗ слага показателя: контракт v1
+    # (specs/007-shablony-i-filtry/contracts/template-endpoint-v1.md) фиксирует ровно
+    # "shablon-godovoy.xlsx"/"shablon-operativny.xlsx" для уже развёрнутого эндпоинта; менять его
+    # молча ради нового параметра — та же ошибка, что и с ОСП в шаблоне (research.md R8). Слаг
+    # показателя добавляется только для трёх НОВЫХ значений, у которых прежнего имени не было.
+    slug = _TEMPLATE_FILENAME_SLUGS[plan_kind]
+    if indicator != INDICATOR_CODE:
+        slug = f"{slug}-{_INDICATOR_FILENAME_SLUGS[indicator]}"
+    filename = f"shablon-{slug}.xlsx"
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -104,9 +138,12 @@ def _loaded_by(user: CurrentUser) -> str:
 
 @router.post("/load", status_code=status.HTTP_201_CREATED)
 async def load_plan_output(
-    file: UploadFile = File(..., description="Excel-файл плана выпуска (.xlsx)"),
+    file: UploadFile = File(..., description="Excel-файл плана (.xlsx) — раскладка по показателю"),
     year: int = Form(..., ge=2000, le=2100, description="Год планового периода"),
     plan_kind: PlanKindParam = Form(..., description="Вид плана: Годовой или Оперативный"),
+    indicator: IndicatorParam = Form(
+        default=INDICATOR_CODE, description="Показатель загрузки (F9.2)"
+    ),
     as_of: date | None = Form(
         default=None, description="Дата версии плана; перекрывает «На ДД.ММ» из файла"
     ),
@@ -118,6 +155,10 @@ async def load_plan_output(
     Успех — 201 и сводка версии. Отказ по содержимому файла — 400 с причиной; регистр при этом
     не меняется (транзакция «всё или ничего», принцип III). 422 остаётся за проверкой формы
     запроса самим FastAPI — так клиент отличает «запрос не той формы» от «файл не принят».
+
+    `indicator` — источник истины для показателя строк (F9.2, дефолт «План выпуска» ради обратной
+    совместимости); титульная строка файла, если она есть, только сверяется с ним на разборе
+    (`ParsingError` при явном расхождении), не переопределяет его.
     """
     content = await file.read()
     try:
@@ -126,6 +167,7 @@ async def load_plan_output(
             plan_kind=plan_kind,
             year=year,
             source_file=file.filename or "",
+            indicator=indicator,
         )
         result = await write_plan_version(
             session,
@@ -136,13 +178,24 @@ async def load_plan_output(
         )
     except (ParsingError, LoadRejectedError) as exc:
         log.warning(
-            "Загрузка плана отклонена: файл=%r, год=%s, вид=%s, причина=%s",
+            "Загрузка плана отклонена: файл=%r, год=%s, вид=%s, показатель=%s, причина=%s",
             file.filename,
             year,
             plan_kind,
+            indicator,
             exc,
         )
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+    if meta.skipped_preamble:
+        # F9.2: «не молча» реализовано через метаданные разбора (парсер без побочных эффектов,
+        # research.md R6), а видимость в аудите обеспечивает лог здесь — тем же приёмом, что
+        # `write_plan_version` уже применяет к подстановке вида договора по умолчанию.
+        log.info(
+            "Пропущены строки преамбулы перед первой шапкой блока (файл=%r): %s",
+            file.filename,
+            meta.skipped_preamble,
+        )
 
     log.info(
         "Загружена версия плана %s: строк=%s, файл=%r, автор=%s",
@@ -165,7 +218,7 @@ async def load_plan_output(
 
 @router.post("/reconcile", status_code=status.HTTP_200_OK)
 async def reconcile_plan_output(
-    file: UploadFile = File(..., description="Excel-файл плана выпуска (.xlsx) — источник сверки"),
+    file: UploadFile = File(..., description="Excel-файл плана (.xlsx) — источник сверки"),
     load_batch_id: int = Form(..., description="Идентификатор проверяемой версии загрузки"),
     _user: CurrentUser = RequiredUser,
     session: AsyncSession = Depends(get_session),

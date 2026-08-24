@@ -6,10 +6,18 @@ specs/004-sverka-s-istochnikom/spec.md: US1 (построчно), US2 (конт�
 """
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
+
 from sqlalchemy import func, select
 
 from db.models import AnalyticGroup, LoadBatch, PlanDirection, PlanOutputFact
-from tests.fixtures_planning import annual_fixture_canon_cells, workbook_bytes
+from tests.fixtures_planning import (
+    annual_fixture_canon_cells,
+    block_fixture_no_preamble_cells,
+    sales_fixture_cells,
+    workbook_bytes,
+)
 
 LOAD_URL = "/api/v1/fin-plan/plan-output/load"
 RECONCILE_URL = "/api/v1/fin-plan/plan-output/reconcile"
@@ -321,3 +329,123 @@ async def test_reconcile_never_writes_on_discrepancies(
     assert response.status_code == 200
     assert response.json()["status"] == "discrepancies_found"
     assert await _db_snapshot(planning_sessionmaker) == snapshot_before
+
+
+# ---------------------------------------------------------------------------
+# F9.2 (specs/011-raskladki-po-pokazatelyu): показатель версии определяется из строк регистра
+# (research.md R7), сверка обобщена на меру/показатель.
+# ---------------------------------------------------------------------------
+
+
+async def test_reconcile_new_indicator_reports_match(planning_client, auth_headers) -> None:
+    """Сквозная сверка «Плана остатков» (не «Плана выпуска») — контрольная сумма считается по
+    массе (единственная объявленная показателю мера), не падает на попытке обратиться к
+    несуществующей колонке/показателю."""
+    load_response = await planning_client.post(
+        LOAD_URL,
+        files={
+            "file": (
+                "ostatki.xlsx",
+                workbook_bytes(block_fixture_no_preamble_cells()),
+                XLSX_MIME,
+            )
+        },
+        data={"year": "2026", "plan_kind": "Годовой", "indicator": "План остатков"},
+        headers=auth_headers,
+    )
+    assert load_response.status_code == 201, load_response.text
+    load_batch_id = load_response.json()["load_batch_id"]
+
+    response = await planning_client.post(
+        RECONCILE_URL,
+        files={
+            "file": (
+                "ostatki.xlsx",
+                workbook_bytes(block_fixture_no_preamble_cells()),
+                XLSX_MIME,
+            )
+        },
+        data={"load_batch_id": str(load_batch_id)},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "match"
+    assert body["row_count"]["match"] is True
+
+
+async def test_reconcile_sales_with_partial_measures_reports_match(
+    planning_client, auth_headers
+) -> None:
+    """T030/contracts/reconciliation-by-measure.md §3: сверка «Плана продаж» с частично пустыми
+    мерами (те же строки, что успешно грузятся, FR-022/Q6) даёт `match`, без агрегатов (их у этой
+    раскладки нет вовсе), с построчной проверкой и проверкой числа строк.
+
+    Две регрессии, найденные `/speckit-verify` на этом же сценарии:
+      - второй прогон: `fetch_current_registry_rows` отклонял сверку любой частично заполненной
+        строки продаж тем же строгим INV-5, который уже был ослаблен на записи, — версия, которую
+        `/load` принимает, не поддавалась `/reconcile`;
+      - третий прогон: верхняя граница окна дат сверки (`period <= date(year, 12, 1)`) молча
+        вырезала строки продаж, датированные позже 1 декабря (`sales_fixture_cells` несёт такую
+        строку — `date(2026, 12, 15)` — специально ради этой регрессии).
+    """
+    cells = sales_fixture_cells()
+    load_response = await planning_client.post(
+        LOAD_URL,
+        files={"file": ("prodazhi.xlsx", workbook_bytes(cells), XLSX_MIME)},
+        data={"year": "2026", "plan_kind": "Годовой", "indicator": "План продаж"},
+        headers=auth_headers,
+    )
+    assert load_response.status_code == 201, load_response.text
+    load_batch_id = load_response.json()["load_batch_id"]
+
+    response = await planning_client.post(
+        RECONCILE_URL,
+        files={"file": ("prodazhi.xlsx", workbook_bytes(cells), XLSX_MIME)},
+        data={"load_batch_id": str(load_batch_id)},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "match"
+    assert body["aggregate_checks"] == []
+    assert body["row_discrepancies"] == []
+    assert body["row_count"] == {"source_count": 30, "load_batch_row_count": 30, "match": True}
+
+
+async def test_reconcile_rejects_batch_with_inconsistent_indicators(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """research.md R7: показатель версии — `DISTINCT indicator_code` её строк. Версия,
+    ссылающаяся на несколько РАЗНЫХ показателей (сигнал повреждения данных — по построению
+    системы одна загрузка несёт ровно один показатель), отклоняется явно, а не молча берёт
+    первое попавшееся значение.
+    """
+    loaded = await _load_canon(planning_client, auth_headers)
+    load_batch_id = loaded["load_batch_id"]
+
+    async with planning_sessionmaker() as session:
+        session.add(
+            PlanOutputFact(
+                period=date(2026, 1, 1),
+                indicator_code="План остатков",
+                plan_kind_code="Годовой",
+                direction_code="ВЭД",
+                analytic_group_code="00001",
+                mass_g=Decimal("1.00"),
+                load_batch_id=load_batch_id,
+            )
+        )
+        await session.commit()
+
+    response = await planning_client.post(
+        RECONCILE_URL,
+        files=_upload(annual_fixture_canon_cells()),
+        data={"load_batch_id": str(load_batch_id)},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 400
+    assert "показателей" in response.json()["detail"]

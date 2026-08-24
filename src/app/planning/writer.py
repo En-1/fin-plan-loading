@@ -93,6 +93,10 @@ class WritePayload:
     #: «в файле честно было „С покупателем“». В golden-master не входит по той же причине,
     #: по которой в нём нет `load_batch_id`: это не содержимое версии.
     defaults_applied: int = 0
+    #: F9.2: сколько строк несут отрицательную маржу (плановый убыток акции/промо, диапазон
+    #: расширен `measures.MEASURE_RANGE[MARGIN]`). Не претензия — факт для аудита загрузки
+    #: (Clarifications Q3, specs/011/spec.md FR-021), тем же приёмом, что `defaults_applied`.
+    negative_margin_rows: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,10 +186,17 @@ def _measure_problems(
 ) -> tuple[set[str], set[str], dict[str, set[str]], dict[str, set[str]]]:
     """Претензии к мерам одной строки: (лишние, недостающие, вне диапазона, точнее 2 знаков).
 
-    Правило INV-5: строка несёт **ровно** объявленные для её показателя меры. Проверяются оба
-    направления, потому что молчат они по-разному: лишняя мера отдаёт потребителю число, которого
-    у показателя не бывает (выручка у плана остатков), а недостающая — строку, в которой нужного
-    числа нет, и потребитель увидит `NULL` там, где ждёт значение.
+    Правило INV-5, ОСЛАБЛЕНО F9.2 для показателей с НЕСКОЛЬКИМИ объявленными мерами: строка НЕ
+    ИМЕЕТ ПРАВА нести ни одной лишней меры (лишняя мера отдаёт потребителю число, которого у
+    показателя не бывает, например выручку у плана остатков), но из объявленных ей достаточно
+    нести ХОТЯ БЫ ОДНУ, не обязательно все. Для показателя с ЕДИНСТВЕННОЙ объявленной мерой это
+    условие эквивалентно прежнему «мера обязана присутствовать» — поведение показателей F9.1
+    (План выпуска/План остатков/План оборачиваемости) не меняется. Для «Плана продаж» (три
+    объявленные меры) строка с частично заполненными мерами (например, без выручки) — валидные
+    данные источника (FR-009 specs/011-raskladki-po-pokazatelyu/spec.md: пустая ячейка меры =
+    мера отсутствует, а не 0), а не дефект: отказ нужен только когда строка не несёт НИ ОДНОЙ из
+    объявленных ей мер — тогда это строка без единого планового значения, и её присутствие в
+    файле уже подозрительно.
 
     `allowed is None` означает «у показателя не объявлено ни одной меры»: запись невозможна —
     иначе «объявления нет» толковалось бы как «разрешено всё», то есть отсутствие правила
@@ -209,7 +220,12 @@ def _measure_problems(
         return set(), set(), out_of_range, too_precise
 
     extra = {measures.MEASURE_LABEL[code] for code in present.keys() - allowed}
-    missing = {measures.MEASURE_LABEL[code] for code in allowed - present.keys()}
+    # F9.2: «недостающая» претензия — только когда присутствующих мер и объявленных не пересекается
+    # ВООБЩЕ (ни одной из своих мер); частичное покрытие (1 из 3 у «Плана продаж») — не претензия.
+    if present.keys() & allowed:
+        missing: set[str] = set()
+    else:
+        missing = {measures.MEASURE_LABEL[code] for code in allowed}
     return extra, missing, out_of_range, too_precise
 
 
@@ -254,6 +270,7 @@ def build_write_payload(
     missing_measures: dict[str, set[str]] = {}
     indicators_without_measures: set[str] = set()
     defaults_applied = 0
+    negative_margin_rows = 0
 
     for row in rows:
         # Парсер кладёт в это поле МЕТКУ из Excel (см. его docstring): ссылочная валидация —
@@ -283,6 +300,13 @@ def build_write_payload(
         if allowed is None and row.indicator_code in dimensions.indicators:
             indicators_without_measures.add(row.indicator_code)
         extra, missing, bad_range, bad_scale = _measure_problems(row, allowed)
+        # F9.2: маржа принимает отрицательные значения (measures.MEASURE_RANGE) — это не
+        # претензия к диапазону, а факт для аудита (INV-6-подобная гарантия: подстановка/факт
+        # обязан быть виден, Clarifications Q3 specs/011/spec.md). Считаем независимо от
+        # претензий к другим полям строки — если загрузка в итоге отклонена, счётчик не уйдёт
+        # никуда дальше `raise` ниже.
+        if row.margin is not None and row.margin < 0:
+            negative_margin_rows += 1
         if extra:
             extra_measures.setdefault(row.indicator_code, set()).update(extra)
         if missing:
@@ -328,8 +352,13 @@ def build_write_payload(
             "для него"
         )
     for indicator, labels in sorted(missing_measures.items()):
+        # После ослабления INV-5 (F9.2) `missing` наступает ТОЛЬКО когда нет ни одной из
+        # объявленных мер сразу (см. `_measure_problems`) — формулировка не должна читаться как
+        # «нужны все перечисленные», иначе оператор многомерного показателя решит, что не хватает
+        # только части мер, и станет заполнять их по одной (найдено `/speckit-review`).
         problems.append(
-            f"У показателя «{indicator}» отсутствуют объявленные меры: {_listed(labels)}"
+            f"У показателя «{indicator}» строка не несёт ни одной из объявленных ему мер "
+            f"(нужна хотя бы одна): {_listed(labels)}"
         )
     for code in measures.MEASURE_CODES:
         if coords := out_of_range.get(code):
@@ -357,7 +386,12 @@ def build_write_payload(
         "row_count": len(facts),
         "status": STATUS_SUCCEEDED,
     }
-    return WritePayload(batch=batch, facts=facts, defaults_applied=defaults_applied)
+    return WritePayload(
+        batch=batch,
+        facts=facts,
+        defaults_applied=defaults_applied,
+        negative_margin_rows=negative_margin_rows,
+    )
 
 
 def _row_key(row: PlanOutputRow) -> str:
@@ -447,6 +481,15 @@ async def write_plan_version(
             payload.defaults_applied,
             len(payload.facts),
             measures.DEFAULT_CONTRACT_TYPE,
+        )
+
+    if payload.negative_margin_rows:
+        # F9.2/Clarifications Q3: отрицательная маржа — валидные данные (плановый убыток), но
+        # факт обязан быть виден в аудите, тем же приёмом, что и подстановка вида договора выше.
+        log.info(
+            "Отрицательная маржа в %s строках из %s",
+            payload.negative_margin_rows,
+            len(payload.facts),
         )
 
     try:

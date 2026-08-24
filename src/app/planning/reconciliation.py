@@ -23,11 +23,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.planning import measures, queries
-from app.planning.layouts import INDICATOR_CODE
 from app.planning.models import AggregateScope, PlanOutputRow, SourceAggregate
 from app.planning.parser import PlanKind, extract_source_aggregates, parse_plan_output
 from app.planning.writer import DimensionIndex, load_dimension_index
-from db.models import LoadBatch
+from db.models import LoadBatch, PlanOutputFact
 
 #: Параметры допуска контрольной суммы живут ПО МЕРЕ в `measures.MEASURE_TOLERANCE` (F9.1) —
 #: там же обоснование чисел (`0.005` = половина шага округления до 2 знаков, `0.01` — минимум для
@@ -73,13 +72,20 @@ class RegistryRow:
     `contract_type_code` (F9.1) входит в ключ индексации: без него вторая строка, отличающаяся
     только видом договора, ПЕРЕЗАПИСАЛА бы первую в словаре (`dict[key] = value`), и сверка
     сравнивала бы источник не с тем, с чем думает.
+
+    F9.2: все четыре меры — `Decimal | None`, как в самом регистре (не только масса): показатель
+    строки определяет, какие из них заполнены (`measures.BLOCK_LAYOUT_MEASURE` для блочных
+    раскладок, все три для «Плана продаж»).
     """
 
     period: date
     direction_code: str
     analytic_group_code: str
     contract_type_code: str
-    mass_g: Decimal
+    mass_g: Decimal | None
+    revenue: Decimal | None
+    margin: Decimal | None
+    turnover_months: Decimal | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +95,10 @@ class RowDiscrepancy:
     Обратное направление (строка регистра без пары в источнике) не проверяется — append-only
     модель допускает, что «текущий план» содержит строки из более ранних версий по кортежам,
     отсутствующим в новом файле (см. plan.md, решение 4).
+
+    F9.2: `measure_code` называет, КАКАЯ мера расходится — строка «Плана продаж» несёт до трёх
+    мер одновременно, и без этого поля два независимых расхождения (масса и маржа одной и той же
+    строки) неотличимы одно от другого в отчёте.
     """
 
     kind: str  # "missing_in_registry" | "value_mismatch"
@@ -98,6 +108,7 @@ class RowDiscrepancy:
     period: date
     direction_code: str
     analytic_group_code: str
+    measure_code: str
     expected: Decimal
     actual: Decimal | None
     delta: Decimal | None
@@ -163,11 +174,22 @@ async def fetch_load_batch_or_404(session: AsyncSession, load_batch_id: int) -> 
 
 
 async def fetch_current_registry_rows(
-    session: AsyncSession, *, plan_kind_code: str, year: int
+    session: AsyncSession,
+    *,
+    plan_kind_code: str,
+    year: int,
+    indicator_code: str,
+    allowed_measures: frozenset[str],
 ) -> list[RegistryRow]:
     """Текущая версия регистра (`max(loaded_at)`), отфильтрованная под параметры проверяемой версии.
 
-    `indicator_code` всегда `layouts.INDICATOR_CODE` — единственное значение на этапе 1.
+    F9.2: `indicator_code` — показатель ПРОВЕРЯЕМОЙ версии (определяется `run_reconciliation` из
+    строк регистра этой версии, не параметром запроса, research.md R7), не всегда «План выпуска».
+    `allowed_measures` — объявленные показателю меры (`DimensionIndex.measures_by_indicator`);
+    INV-5, ослабленное F9.2 для показателей с несколькими мерами (spec.md FR-022, Clarifications
+    Q6, `writer._measure_problems`), гарантирует не «все объявленные меры заполнены», а «хотя бы
+    одна из них» — здесь та же формула: строка без единой из своих мер нарушает инвариант (это не
+    плановый факт), частично заполненная — нет.
     """
     current = queries.current_plan_statement().subquery()
     statement = select(
@@ -176,23 +198,31 @@ async def fetch_current_registry_rows(
         current.c.analytic_group_code,
         current.c.contract_type_code,
         current.c.mass_g,
+        current.c.revenue,
+        current.c.margin,
+        current.c.turnover_months,
     ).where(
         current.c.plan_kind_code == plan_kind_code,
-        current.c.indicator_code == INDICATOR_CODE,
+        current.c.indicator_code == indicator_code,
         current.c.period >= date(year, 1, 1),
-        current.c.period <= date(year, 12, 1),
+        # Верхняя граница — ИСКЛЮЧАЮЩАЯ, начало следующего года, а не «31 декабря» и тем более не
+        # «1 декабря»: блочные раскладки нормализуют период к 1-му числу месяца (день всегда 01),
+        # но плоская раскладка продаж (F9.2) сохраняет день из данных как есть (Clarifications
+        # Q1) — `<= date(year, 12, 1)` молча вырезал бы из сверки любую строку продаж со 2 по
+        # 31 декабря: не структурный отказ, а правдоподобный на вид отчёт «строки нет в
+        # регистре», хотя она там есть (найдено третьим прогоном /speckit-verify).
+        current.c.period < date(year + 1, 1, 1),
     )
     result = await session.execute(statement)
     rows = result.all()
-    # У «Плана выпуска» масса объявлена (`plan_indicator_measure`), поэтому INV-5 гарантирует её
-    # наличие. Если она всё же пуста — инвариант нарушен, и сверка обязана сказать это словами:
-    # иначе суммирование упало бы `TypeError` (500) вместо детерминированного отказа.
-    without_mass = sum(1 for row in rows if row.mass_g is None)
-    if without_mass:
+    without_any_measure = sum(
+        1 for row in rows if not any(getattr(row, code) is not None for code in allowed_measures)
+    )
+    if without_any_measure:
         raise ReconciliationRejectedError(
-            f"В текущей версии регистра {without_mass} строк «{INDICATOR_CODE}» без массы: "
-            "нарушен инвариант «строка несёт ровно объявленные для показателя меры». "
-            "Сверка отклонена целиком"
+            f"В текущей версии регистра {without_any_measure} строк «{indicator_code}» без "
+            "единой из объявленных ему мер: нарушен инвариант «строка несёт хотя бы одну "
+            "объявленную для показателя меру». Сверка отклонена целиком"
         )
     return [
         RegistryRow(
@@ -201,6 +231,9 @@ async def fetch_current_registry_rows(
             analytic_group_code=row.analytic_group_code,
             contract_type_code=row.contract_type_code,
             mass_g=row.mass_g,
+            revenue=row.revenue,
+            margin=row.margin,
+            turnover_months=row.turnover_months,
         )
         for row in rows
     ]
@@ -257,8 +290,10 @@ def validate_dimensions(
 
 def build_registry_index(
     rows: Sequence[RegistryRow],
-) -> dict[tuple[date, str, str, str], Decimal]:
-    """Индекс `(period, direction_code, analytic_group_code, contract_type_code) → mass_g`.
+) -> dict[tuple[date, str, str, str], dict[str, Decimal]]:
+    """Индекс `(period, direction_code, analytic_group_code, contract_type_code) → {код меры:
+    значение}` (F9.2: раньше — только `mass_g`, теперь строка может нести несколько мер сразу,
+    «План продаж»).
 
     Вид договора в ключе с F9.1 (см. докстринг `RegistryRow`): без него две строки, различающиеся
     только им, схлопнулись бы в одну запись словаря молча.
@@ -269,17 +304,25 @@ def build_registry_index(
             row.direction_code,
             row.analytic_group_code,
             row.contract_type_code,
-        ): row.mass_g
+        ): {
+            code: value
+            for code in measures.MEASURE_CODES
+            if (value := getattr(row, code)) is not None
+        }
         for row in rows
     }
 
 
 def compare_leaf_rows(
     source_rows: Sequence[PlanOutputRow],
-    registry_index: Mapping[tuple[date, str, str, str], Decimal],
+    registry_index: Mapping[tuple[date, str, str, str], Mapping[str, Decimal]],
     group_index: Mapping[str, str],
 ) -> list[RowDiscrepancy]:
     """Построчная сверка источник → регистр, точное равенство (FR-003/FR-004/FR-005).
+
+    F9.2: сравниваются МЕРЫ, ПРИСУТСТВУЮЩИЕ в строке источника (`measures.measure_values`), а не
+    жёстко `mass_g` — строка «Плана продаж» может нести до трёх мер одновременно, каждая сверяется
+    независимо (`RowDiscrepancy.measure_code`).
 
     `group_index` (имя → код зеркала) переводит метку источника в код регистра ТОЛЬКО для поиска
     по `registry_index`; в самом расхождении координаты и метка измерения — как в Excel-файле
@@ -297,37 +340,41 @@ def compare_leaf_rows(
             group_index[row.analytic_group_code],
             row.contract_type_code or measures.DEFAULT_CONTRACT_TYPE,
         )
-        actual = registry_index.get(key)
-        if actual is None:
-            discrepancies.append(
-                RowDiscrepancy(
-                    kind="missing_in_registry",
-                    sheet=row.sheet,
-                    row=row.row,
-                    column=row.column,
-                    period=row.period,
-                    direction_code=row.direction_code,
-                    analytic_group_code=row.analytic_group_code,
-                    expected=row.mass_g,
-                    actual=None,
-                    delta=None,
+        actual_measures = registry_index.get(key)
+        for measure_code, expected in measures.measure_values(row).items():
+            actual = actual_measures.get(measure_code) if actual_measures is not None else None
+            if actual is None:
+                discrepancies.append(
+                    RowDiscrepancy(
+                        kind="missing_in_registry",
+                        sheet=row.sheet,
+                        row=row.row,
+                        column=row.column,
+                        period=row.period,
+                        direction_code=row.direction_code,
+                        analytic_group_code=row.analytic_group_code,
+                        measure_code=measure_code,
+                        expected=expected,
+                        actual=None,
+                        delta=None,
+                    )
                 )
-            )
-        elif actual != row.mass_g:
-            discrepancies.append(
-                RowDiscrepancy(
-                    kind="value_mismatch",
-                    sheet=row.sheet,
-                    row=row.row,
-                    column=row.column,
-                    period=row.period,
-                    direction_code=row.direction_code,
-                    analytic_group_code=row.analytic_group_code,
-                    expected=row.mass_g,
-                    actual=actual,
-                    delta=actual - row.mass_g,
+            elif actual != expected:
+                discrepancies.append(
+                    RowDiscrepancy(
+                        kind="value_mismatch",
+                        sheet=row.sheet,
+                        row=row.row,
+                        column=row.column,
+                        period=row.period,
+                        direction_code=row.direction_code,
+                        analytic_group_code=row.analytic_group_code,
+                        measure_code=measure_code,
+                        expected=expected,
+                        actual=actual,
+                        delta=actual - expected,
+                    )
                 )
-            )
     return discrepancies
 
 
@@ -352,25 +399,40 @@ def compute_aggregate_checks(
     source_rows: Sequence[PlanOutputRow],
     registry_rows: Sequence[RegistryRow],
     group_index: Mapping[str, str],
+    *,
+    indicator: str,
 ) -> list[AggregateCheck]:
     """Пересчитать контрольные суммы регистра и сравнить с агрегатами источника, с допуском
     (FR-006/FR-007/FR-008; формула — data-model.md §3/§4, research.md R3/R4).
+
+    F9.2: суммируется мера, объявленная показателю блочной раскладки
+    (`measures.BLOCK_LAYOUT_MEASURE`) — масса для «Плана выпуска»/«Плана остатков», месяцы для
+    «Плана оборачиваемости» (агрегат «Год»/подытог для неё — СУММА месяцев, контроль чтения ячеек,
+    не бизнес-величина, `contracts/reconciliation-by-measure.md` §3). Показатели без объявленной
+    блочной меры (сегодня — «План продаж») не имеют строк-агрегатов в источнике вовсе
+    (`extract_source_aggregates` возвращает `[]`), поэтому `aggregates` в этом случае и так пуст;
+    защита ниже — на случай рассинхрона, а не штатный путь.
 
     `n_terms` считается по `source_rows` СО СВОИМИ (не переведёнными) метками — сравнение с
     `agg.scope` корректно без перевода, т.к. обе стороны из источника; `actual` считается по
     `registry_rows` (коды) — фильтр берёт `_registry_scope` (см. research.md R4: N не должен
     падать вместе с пропавшими строками регистра).
     """
+    measure_code = measures.BLOCK_LAYOUT_MEASURE.get(indicator)
+    if measure_code is None or not aggregates:
+        return []
+
     checks: list[AggregateCheck] = []
     for agg in aggregates:
         registry_scope = _registry_scope(agg.scope, group_index)
         actual = sum(
             (
-                row.mass_g
+                value
                 for row in registry_rows
                 if _matches_scope(
                     (row.period, row.direction_code, row.analytic_group_code), registry_scope
                 )
+                and (value := getattr(row, measure_code)) is not None
             ),
             start=Decimal("0"),
         )
@@ -379,7 +441,7 @@ def compute_aggregate_checks(
             for row in source_rows
             if _matches_scope((row.period, row.direction_code, row.analytic_group_code), agg.scope)
         )
-        tol = tolerance(n_terms)
+        tol = tolerance(n_terms, measure_code=measure_code)
         delta = actual - agg.expected_value
         checks.append(
             AggregateCheck(
@@ -407,35 +469,73 @@ def check_row_count(source_count: int, load_batch: LoadBatch) -> RowCountCheck:
     )
 
 
+async def _batch_indicator(session: AsyncSession, load_batch_id: int) -> str:
+    """Показатель проверяемой версии — из уже вставленных строк, БЕЗ новой колонки в `load_batch`
+    (F9.2, research.md R7). Одна загрузка несёт ровно один показатель по построению
+    (`writer.build_write_payload` кладёт единый `indicator_code` во все строки файла); ноль или
+    больше одного различных значений — сигнал рассинхрона данных, не штатный случай.
+    """
+    result = await session.execute(
+        select(PlanOutputFact.indicator_code)
+        .where(PlanOutputFact.load_batch_id == load_batch_id)
+        .distinct()
+    )
+    values = result.scalars().all()
+    if len(values) != 1:
+        raise ReconciliationRejectedError(
+            f"Версия загрузки id={load_batch_id} ссылается на несогласованный набор "
+            f"показателей ({len(values)} различных значений) — сверка отклонена целиком"
+        )
+    return values[0]
+
+
 async def run_reconciliation(
     session: AsyncSession, *, load_batch_id: int, file_bytes: bytes
 ) -> ReconciliationReport:
     """Собрать полный отчёт о сверке — единственная точка вызова со стороны роутера.
 
-    Порядок: найти версию (404) → разобрать файл её параметрами (`ParsingError` — как при
-    загрузке) → проверить измерения (`ReconciliationRejectedError`) → прочитать текущий регистр →
-    три проверки → итоговый `status`. НЕ пишет в БД (FR-011).
+    Порядок: найти версию (404) → определить её показатель из строк регистра (F9.2) → разобрать
+    файл её параметрами (`ParsingError` — как при загрузке) → проверить измерения
+    (`ReconciliationRejectedError`) → прочитать текущий регистр → три проверки → итоговый
+    `status`. НЕ пишет в БД (FR-011).
     """
     batch = await fetch_load_batch_or_404(session, load_batch_id)
     # `param_plan_kind` пришёл из БД как `str` (колонка `Unicode`), но значение гарантированно
     # одно из двух литералов — их же писал `/load` через ту же валидацию формы (FastAPI `Literal`).
     plan_kind = cast(PlanKind, batch.param_plan_kind)
+    indicator = await _batch_indicator(session, batch.id)
 
     source_rows, _meta = parse_plan_output(
         file_bytes,
         plan_kind=plan_kind,
         year=batch.param_year,
         source_file=batch.source_file,
+        indicator=indicator,
     )
     aggregates = extract_source_aggregates(
-        file_bytes, plan_kind=plan_kind, year=batch.param_year
+        file_bytes, plan_kind=plan_kind, year=batch.param_year, indicator=indicator
     )
 
     dimensions = await load_dimension_index(session)
     validate_dimensions(source_rows, aggregates, dimensions)
 
+    allowed_measures = dimensions.measures_by_indicator.get(indicator, frozenset())
+    if not allowed_measures:
+        # Отличаем «объявления нет вовсе» (справочник `plan_indicator_measure` не накатан или
+        # подчищен) от «строки регистра без единой меры» — `fetch_current_registry_rows` не
+        # различила бы эти две причины и дала бы то же сообщение «без единой из объявленных мер»,
+        # хотя причина другая (найдено `/speckit-review`; на записи то же различие уже есть,
+        # `writer.build_write_payload`, `indicators_without_measures`).
+        raise ReconciliationRejectedError(
+            f"Для показателя «{indicator}» не объявлено ни одной меры (plan_indicator_measure): "
+            "сверка невозможна"
+        )
     registry_rows = await fetch_current_registry_rows(
-        session, plan_kind_code=batch.param_plan_kind, year=batch.param_year
+        session,
+        plan_kind_code=batch.param_plan_kind,
+        year=batch.param_year,
+        indicator_code=indicator,
+        allowed_measures=allowed_measures,
     )
     registry_index = build_registry_index(registry_rows)
 
@@ -443,7 +543,7 @@ async def run_reconciliation(
         source_rows, registry_index, dimensions.analytic_group
     )
     aggregate_checks = compute_aggregate_checks(
-        aggregates, source_rows, registry_rows, dimensions.analytic_group
+        aggregates, source_rows, registry_rows, dimensions.analytic_group, indicator=indicator
     )
     row_count = check_row_count(len(source_rows), batch)
 
@@ -504,6 +604,7 @@ def report_to_jsonable(report: ReconciliationReport) -> dict[str, Any]:
                 "period": _value(d.period),
                 "direction_code": d.direction_code,
                 "analytic_group_code": d.analytic_group_code,
+                "measure_code": d.measure_code,
                 "expected": _value(d.expected),
                 "actual": _value(d.actual),
                 "delta": _value(d.delta),

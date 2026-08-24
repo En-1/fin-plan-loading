@@ -1,14 +1,18 @@
-"""Парсинг Excel «План выпуска» → payload (F3).
+"""Парсинг Excel-раскладок регистра плановых показателей → payload (F3; показатель — F9.2).
 
 Чистая функция `(байты, параметры) → (payload, метаданные) | ParsingError` (принцип «чистое
 чтение», FR-010 specs/002-excel-parsing-plan-output/spec.md): без обращения к БД, без HTTP, без
 побочных эффектов. Ссылочная валидация значений измерений по справочникам — вне скоупа (Decision 1
 в spec.md Clarifications) — коды измерений передаются как есть, F4 проверит их через FK.
+
+Раскладка и показатель строки определяются параметром `indicator` (дефолт «План выпуска» —
+обратная совместимость с вызовами до F9.2), а не только `plan_kind`: см.
+`specs/011-raskladki-po-pokazatelyu/contracts/parsing-rules-multi-indicator.md`.
 """
 from __future__ import annotations
 
 import zipfile
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from typing import Literal
@@ -18,6 +22,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.worksheet import Worksheet
 
+from app.planning import indicators, measures
 from app.planning.layouts import (
     ANNUAL_AGGREGATE_DIRECTION,
     INDICATOR_CODE,
@@ -48,19 +53,43 @@ def parse_plan_output(
     plan_kind: PlanKind,
     year: int,
     source_file: str,
+    indicator: str = INDICATOR_CODE,
 ) -> tuple[list[PlanOutputRow], BatchMeta]:
-    """Разобрать байты `.xlsx` в payload по контракту `parsing-rules.md` (specs/001-...).
+    """Разобрать байты `.xlsx` в payload по контракту `parsing-rules.md` (specs/001-...) +
+    `parsing-rules-multi-indicator.md` (specs/011-..., F9.2).
+
+    `indicator` выбирает и раскладку (`indicators.LAYOUT_BY_INDICATOR`, F9.2), и меру, в которую
+    попадает значение блочной ячейки (`measures.BLOCK_LAYOUT_MEASURE`) — источник истины для
+    показателя строки ПАРАМЕТР, не титульная строка файла (см. `contracts/parsing-rules-multi-
+    indicator.md` §1). Дефолт — «План выпуска»: обратная совместимость с вызовами, предшествующими
+    F9.2.
 
     Raises:
-        ParsingError: любой структурный дефект — без частичного результата (принцип III).
+        ParsingError: любой структурный дефект, включая незаявленную комбинацию (вид плана,
+            показатель) — без частичного результата (принцип III).
     """
     worksheet = _load_worksheet(file_bytes)
+    skipped_preamble: tuple[str, ...] = ()
 
-    if plan_kind == "Годовой":
-        rows = _parse_annual(worksheet, year=year, plan_kind=plan_kind)
-        as_of = None
-    elif plan_kind == "Оперативный":
+    if plan_kind == "Оперативный":
+        if indicator != INDICATOR_CODE:
+            raise ParsingError(
+                f"Раскладка не объявлена для (Оперативный, {indicator!r}) — оперативные планы "
+                "новых показателей вне объёма"
+            )
         rows, as_of = _parse_operational(worksheet, year=year, plan_kind=plan_kind)
+    elif plan_kind == "Годовой":
+        layout = indicators.LAYOUT_BY_INDICATOR.get(indicator)
+        if layout == "block":
+            rows, skipped_preamble = _parse_annual(
+                worksheet, year=year, plan_kind=plan_kind, indicator=indicator
+            )
+            as_of = None
+        elif layout == "flat":
+            rows = _parse_sales(worksheet, year=year, plan_kind=plan_kind, indicator=indicator)
+            as_of = None
+        else:
+            raise ParsingError(f"Раскладка не объявлена для (Годовой, {indicator!r})")
     else:  # pragma: no cover - Literal сужает на этапе тайпчека, оставляем на рантайм-вход
         raise ParsingError(f"Неизвестный вид плана: {plan_kind!r}")
 
@@ -70,6 +99,7 @@ def parse_plan_output(
         source_file=source_file,
         row_count=len(rows),
         as_of=as_of,
+        skipped_preamble=skipped_preamble,
     )
     return rows, meta
 
@@ -144,9 +174,40 @@ def _parse_header_row(
     return direction, month_cols
 
 
-def _parse_annual(worksheet: Worksheet, *, year: int, plan_kind: str) -> list[PlanOutputRow]:
+def _preamble_label(cells: dict[int, object]) -> str:
+    """Текст первой непустой ячейки строки-преамбулы (для сводки разбора, F9.2)."""
+    return str(next(iter(cells.values()))).strip()
+
+
+def _check_preamble_indicator(
+    label: str, indicator: str, sheet_name: str, row_idx: int
+) -> None:
+    """Отказ, если титульная строка называет показатель, ОТЛИЧНЫЙ от параметра (FR-017).
+
+    Метка, которой нет в `indicators.INDICATOR_TITLE_ALIASES`, не проверяется — отсутствие
+    известной пометки не повод для отказа (Clarifications Q2, specs/011/spec.md).
+    """
+    alias = indicators.INDICATOR_TITLE_ALIASES.get(label)
+    if alias is not None and alias != indicator:
+        raise ParsingError(
+            f"Титульная строка файла называет показатель «{label}» ({alias!r}), а параметр "
+            f"загрузки — {indicator!r}",
+            sheet=sheet_name,
+            row=row_idx,
+        )
+
+
+def _parse_annual(
+    worksheet: Worksheet, *, year: int, plan_kind: str, indicator: str
+) -> tuple[list[PlanOutputRow], tuple[str, ...]]:
+    """Блочная раскладка (specs/011/contracts/parsing-rules-multi-indicator.md §§2–4, F9.2):
+    значение ячейки идёт в меру `measures.BLOCK_LAYOUT_MEASURE[indicator]`, а не всегда в массу;
+    строки преамбулы перед первой шапкой (PR-PREAMBLE) собираются, а не отклоняют файл.
+    """
     rows_out: list[PlanOutputRow] = []
     seen_keys: set[tuple] = set()
+    skipped: list[str] = []
+    measure_field = measures.BLOCK_LAYOUT_MEASURE[indicator]
 
     expecting_header = True
     current_direction: str | None = None
@@ -165,6 +226,17 @@ def _parse_annual(worksheet: Worksheet, *, year: int, plan_kind: str) -> list[Pl
             continue
 
         if expecting_header:
+            # Преамбула: до первого успешно распознанного заголовка блока, столбец A (направление)
+            # пуст. Настоящий заголовок блока — даже сломанный опечаткой — ВСЕГДА несёт направление
+            # в столбце A, поэтому критерий не путает преамбулу со сломанным первым заголовком
+            # (research.md R1): непустой столбец A разбирается строго, ниже, независимо от того,
+            # была ли уже преамбула.
+            if not any_header_found and cells.get(1) is None:
+                label = _preamble_label(cells)
+                _check_preamble_indicator(label, indicator, worksheet.title, row_idx)
+                skipped.append(label)
+                continue
+
             direction, month_cols = _parse_header_row(cells, worksheet.title, row_idx)
             if direction is None:
                 raise ParsingError(
@@ -202,17 +274,17 @@ def _parse_annual(worksheet: Worksheet, *, year: int, plan_kind: str) -> list[Pl
         for col_idx, month_num in current_month_cols.items():
             value = cells.get(col_idx)
             if value is None:
-                continue  # пустая ячейка = отсутствие строки (PR-EMPTY), не mass_g=0
+                continue  # пустая ячейка = отсутствие строки (PR-EMPTY), не значение 0
             row_out = PlanOutputRow(
                 period=date(year, month_num, 1),
-                indicator_code=INDICATOR_CODE,
+                indicator_code=indicator,
                 plan_kind_code=plan_kind,
                 direction_code=current_direction,
                 analytic_group_code=analytic_group_code,
-                mass_g=round_mass(value),
                 sheet=worksheet.title,
                 row=row_idx,
                 column=_col_letter(col_idx),
+                **{measure_field: round_mass(value)},
             )
             _register_unique(row_out, seen_keys, worksheet.title, row_idx)
             rows_out.append(row_out)
@@ -223,7 +295,7 @@ def _parse_annual(worksheet: Worksheet, *, year: int, plan_kind: str) -> list[Pl
             sheet=worksheet.title,
         )
 
-    return rows_out
+    return rows_out, tuple(skipped)
 
 
 def _validate_month_cells_numeric(
@@ -238,7 +310,7 @@ def _validate_month_cells_numeric(
             continue
         if not is_number(value):
             raise ParsingError(
-                f"Ячейка массы содержит нечисловое значение: {value!r}",
+                f"Ячейка меры содержит нечисловое значение: {value!r}",
                 sheet=sheet_name,
                 row=row_idx,
                 column=_col_letter(col_idx),
@@ -246,10 +318,11 @@ def _validate_month_cells_numeric(
         # Величину проверяем ДО round_mass: на значениях порядка 1e26 и выше `quantize`
         # бросает decimal.InvalidOperation — необработанное исключение вместо отказа по
         # контракту (тот же дефект детерминированности, что и «На 32.13»). Знак и точный
-        # диапазон ресурса проверяет запись (F4) — там есть кортеж измерений для сообщения.
+        # диапазон меры (в т.ч. меньший максимум оборачиваемости) проверяет запись (F4) — там
+        # есть кортеж измерений для сообщения; здесь только представимость числа (R9).
         if not is_mass_representable(value):
             raise ParsingError(
-                f"Значение массы вне допустимого диапазона (не более {MASS_MAX}): {value!r}",
+                f"Значение меры вне допустимого диапазона (не более {MASS_MAX}): {value!r}",
                 sheet=sheet_name,
                 row=row_idx,
                 column=_col_letter(col_idx),
@@ -259,10 +332,10 @@ def _validate_month_cells_numeric(
 def _register_unique(
     row_out: PlanOutputRow, seen_keys: set[tuple], sheet_name: str, row_idx: int | None
 ) -> None:
-    # Ключ — те же ШЕСТЬ измерений, что у уникального ключа версии (F9.1). Сегодняшние
-    # раскладки вида договора не несут, поэтому шестой элемент всегда `None` и поведение не
-    # меняется; но без него разбор раскладки С разрезом (план продаж, F9.2) отклонил бы две
-    # законные строки как дубль — а сообщение указывало бы на «повтор», которого нет.
+    # Ключ — те же ШЕСТЬ измерений, что у уникального ключа версии (F9.1). Блочные раскладки не
+    # несут разреза по виду договора (шестой элемент всегда `None`), а плоская раскладка продаж
+    # (F9.2) несёт — без него разбор раскладки С разрезом отклонил бы две законные строки как
+    # дубль, а сообщение указывало бы на «повтор», которого нет.
     key = (
         row_out.period,
         row_out.indicator_code,
@@ -272,9 +345,15 @@ def _register_unique(
         row_out.contract_type_code,
     )
     if key in seen_keys:
+        # `%Y-%m-%d` (не `%Y-%m`) и вид договора, когда задан: у плоской раскладки продаж день и
+        # вид договора значимы для ключа (Clarifications Q1) — сообщение с точностью до месяца
+        # без вида договора сделало бы координату двусмысленной именно для этой раскладки.
+        coordinate = f"{row_out.direction_code} / {row_out.analytic_group_code}"
+        if row_out.contract_type_code is not None:
+            coordinate += f" / {row_out.contract_type_code}"
+        coordinate += f" / {row_out.period:%Y-%m-%d}"
         raise ParsingError(
-            "Повторяющийся кортеж измерений внутри файла: "
-            f"{row_out.direction_code} / {row_out.analytic_group_code} / {row_out.period:%Y-%m}",
+            f"Повторяющийся кортеж измерений внутри файла: {coordinate}",
             sheet=sheet_name,
             row=row_idx,
         )
@@ -389,6 +468,248 @@ def _first_non_blank_row(rows_iter) -> tuple[int, dict[int, object]] | None:
 
 
 # ---------------------------------------------------------------------------
+# Плоская раскладка «План продаж» (F9.2, specs/011/research.md R3) — не вариация
+# `_parse_operational`: направление и вид договора идут из данных (не сентинел), период — дата
+# в ячейке (не заголовок столбца), три меры на строку из трёх отдельных столбцов.
+# ---------------------------------------------------------------------------
+
+#: Подпись столбца шапки → внутренний ключ. Порядок столбцов НЕ фиксирован — шапка читается по
+#: подписям, тем же принципом, что и месяцы блочной раскладки (устойчивость к перестановке).
+_SALES_HEADER_LABELS: dict[str, str] = {
+    "Период": "period",
+    "Направление": "direction",
+    "Вид договора": "contract_type",
+    "Аналитическая группа": "analytic_group",
+    "Масса": measures.MASS,
+    "Выручка": measures.REVENUE,
+    "Маржа": measures.MARGIN,
+}
+
+#: Обязательные подписи — без них шапка не даёт однозначно собрать строку (PR-SALES, §5).
+_SALES_REQUIRED_LABELS: tuple[str, ...] = ("Период", "Направление", "Аналитическая группа")
+
+#: Меры, которые эта раскладка может нести — три из четырёх (без оборачиваемости).
+_SALES_MEASURE_CODES: tuple[str, ...] = (measures.MASS, measures.REVENUE, measures.MARGIN)
+
+
+def _parse_sales_header(
+    cells: dict[int, object], sheet_name: str, row_idx: int
+) -> dict[str, int]:
+    """Разобрать шапку плоской раскладки по подписям столбцов → {внутренний ключ: номер столбца}.
+
+    Raises ParsingError:
+        - отсутствует хотя бы одна обязательная подпись (`_SALES_REQUIRED_LABELS`);
+        - НИ ОДНОЙ подписи меры (Масса/Выручка/Маржа) — без этого каждая строка данных была бы
+          факт-строкой без единого числа, а сверка такую строку не сравнивает вообще (пустой
+          `measures.measure_values(row)` — цикл по нему не выполняется ни разу), из-за чего
+          `/reconcile` молча вернул бы `match`, не сравнив ни одного значения (найдено
+          `/speckit-review`);
+        - повторяющаяся распознанная подпись (два столбца с одним смыслом — правка источника,
+          не оставившая понятно, какой из них актуален).
+
+    Нераспознанные подписи (посторонний столбец) просто игнорируются — в отличие от блочной шапки,
+    здесь нет закрытого перечня «месяц или „Год“», поэтому лишний столбец не структурный дефект.
+    """
+    columns: dict[str, int] = {}
+    duplicates: dict[str, list[int]] = {}
+    for col_idx, value in cells.items():
+        if not isinstance(value, str):
+            continue
+        label = value.strip()
+        key = _SALES_HEADER_LABELS.get(label)
+        if key is None:
+            continue
+        if key in columns:
+            duplicates.setdefault(label, [columns[key]]).append(col_idx)
+        columns[key] = col_idx
+
+    if duplicates:
+        details = "; ".join(
+            f"«{label}» в столбцах {', '.join(_col_letter(c) for c in cols)}"
+            for label, cols in duplicates.items()
+        )
+        raise ParsingError(
+            f"Шапка плоской раскладки содержит повторяющуюся подпись: {details}",
+            sheet=sheet_name,
+            row=row_idx,
+        )
+
+    missing = [
+        label
+        for label in _SALES_REQUIRED_LABELS
+        if _SALES_HEADER_LABELS[label] not in columns
+    ]
+    if missing:
+        raise ParsingError(
+            f"Шапка плоской раскладки без обязательных столбцов: {', '.join(missing)}",
+            sheet=sheet_name,
+            row=row_idx,
+        )
+    if not any(code in columns for code in _SALES_MEASURE_CODES):
+        raise ParsingError(
+            "Шапка плоской раскладки не содержит ни одного столбца меры "
+            "(Масса/Выручка/Маржа)",
+            sheet=sheet_name,
+            row=row_idx,
+        )
+    return columns
+
+
+def _cell_period(
+    value: object, sheet_name: str, row_idx: int, column: str
+) -> date:
+    """Ячейка «Период» как дата — БЕЗ нормализации к 1-му числу (PR-SALES-PERIOD).
+
+    `openpyxl` (`data_only=True`) отдаёт ячейку с датовым форматом как `datetime.datetime`
+    (реже `datetime.date`); всё остальное — структурный дефект (дата ожидается, не текст/число).
+    """
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if value is None:
+        raise ParsingError(
+            "Строка плоской раскладки без периода",
+            sheet=sheet_name,
+            row=row_idx,
+            column=column,
+        )
+    raise ParsingError(
+        f"Ячейка «Период» не распознана как дата: {value!r}",
+        sheet=sheet_name,
+        row=row_idx,
+        column=column,
+    )
+
+
+def _parse_sales(
+    worksheet: Worksheet, *, year: int, plan_kind: str, indicator: str
+) -> list[PlanOutputRow]:
+    rows_iter = enumerate(worksheet.iter_rows(), start=1)
+    header = _first_non_blank_row(rows_iter)
+    if header is None:
+        raise ParsingError("Файл плоской раскладки пуст — не найдена шапка", sheet=worksheet.title)
+    header_row_idx, header_cells = header
+    columns = _parse_sales_header(header_cells, worksheet.title, header_row_idx)
+
+    rows_out: list[PlanOutputRow] = []
+    seen_keys: set[tuple] = set()
+
+    for row_idx, row in rows_iter:
+        cells = _row_cells(row)
+        if not cells:
+            continue
+
+        period_col = columns["period"]
+        period = _cell_period(
+            cells.get(period_col), worksheet.title, row_idx, _col_letter(period_col)
+        )
+        if period.year != year:
+            # PR-SALES-YEAR: год — только проверка параметром, не источник периода (FR-007/FR-008).
+            raise ParsingError(
+                f"Год данных ({period.year}) не совпадает с параметром загрузки year={year}",
+                sheet=worksheet.title,
+                row=row_idx,
+                column=_col_letter(period_col),
+            )
+
+        direction_col = columns["direction"]
+        direction_value = cells.get(direction_col)
+        if direction_value is None:
+            raise ParsingError(
+                "Строка плоской раскладки без направления",
+                sheet=worksheet.title,
+                row=row_idx,
+                column=_col_letter(direction_col),
+            )
+        # У этой раскладки нет понятия строки-агрегата (PR-DROP неприменим — контракт §5): строка
+        # с меткой сентинела/агрегата других раскладок — не листовой факт, а вероятная порча
+        # источника (правка/копипаста из блочного файла); тихий приём удвоил бы сумму по
+        # направлению для потребителя (найдено `/speckit-review`).
+        if str(direction_value).strip() in (
+            _OPERATIONAL_SENTINEL_DIRECTION,
+            ANNUAL_AGGREGATE_DIRECTION,
+        ):
+            raise ParsingError(
+                f"Строка-итог («{direction_value}») недопустима в плоской раскладке продаж",
+                sheet=worksheet.title,
+                row=row_idx,
+                column=_col_letter(direction_col),
+            )
+
+        group_col = columns["analytic_group"]
+        group_value = cells.get(group_col)
+        if group_value is None:
+            raise ParsingError(
+                "Строка плоской раскладки без аналитической группы",
+                sheet=worksheet.title,
+                row=row_idx,
+                column=_col_letter(group_col),
+            )
+
+        contract_type_col = columns.get("contract_type")
+        contract_type_value = cells.get(contract_type_col) if contract_type_col is not None else None
+
+        measure_values: dict[str, Decimal] = {}
+        for measure_code in _SALES_MEASURE_CODES:
+            col_idx = columns.get(measure_code)
+            if col_idx is None:
+                continue
+            value = cells.get(col_idx)
+            if value is None:
+                continue  # пустая ячейка = мера отсутствует (PR-EMPTY), не значение 0
+            if not is_number(value):
+                raise ParsingError(
+                    f"Ячейка меры содержит нечисловое значение: {value!r}",
+                    sheet=worksheet.title,
+                    row=row_idx,
+                    column=_col_letter(col_idx),
+                )
+            # Отрицательная маржа структурно валидна (PR-MARGIN-SIGN) — представимость числа
+            # проверяется тем же способом, что и для блочной раскладки (R9); знак и диапазон —
+            # запись (measures.MEASURE_RANGE), не парсер.
+            if not is_mass_representable(value):
+                raise ParsingError(
+                    f"Значение меры вне допустимого диапазона (не более {MASS_MAX}): {value!r}",
+                    sheet=worksheet.title,
+                    row=row_idx,
+                    column=_col_letter(col_idx),
+                )
+            measure_values[measure_code] = round_mass(value)
+
+        if not measure_values:
+            # Симметрично проверке шапки выше: строка данных без единого значения меры — не
+            # плановый факт. Без этой проверки такая строка проходила бы разбор, но сверка
+            # (`measures.measure_values(row)` пуст → цикл сравнения не выполняется ни разу) не
+            # сравнила бы по ней ничего и всё равно вернула бы `match` (найдено `/speckit-review`).
+            raise ParsingError(
+                "Строка плоской раскладки без единого значения меры",
+                sheet=worksheet.title,
+                row=row_idx,
+                column=_col_letter(group_col),
+            )
+
+        row_out = PlanOutputRow(
+            period=period,
+            indicator_code=indicator,
+            plan_kind_code=plan_kind,
+            direction_code=str(direction_value).strip(),
+            analytic_group_code=str(group_value).strip(),
+            contract_type_code=(
+                str(contract_type_value).strip() if contract_type_value is not None else None
+            ),
+            sheet=worksheet.title,
+            row=row_idx,
+            column=_col_letter(group_col),
+            **measure_values,
+        )
+        _register_unique(row_out, seen_keys, worksheet.title, row_idx)
+        rows_out.append(row_out)
+
+    return rows_out
+
+
+# ---------------------------------------------------------------------------
 # Отбрасываемые агрегаты источника — контрольные суммы для сверки (F5).
 # Второй проход по тому же листу той же логикой распознавания блоков, что и
 # `_parse_annual` (см. specs/004-sverka-s-istochnikom/research.md §R2): не меняет
@@ -403,19 +724,26 @@ def _first_non_blank_row(rows_iter) -> tuple[int, dict[int, object]] | None:
 
 
 def extract_source_aggregates(
-    file_bytes: bytes, *, plan_kind: PlanKind, year: int
+    file_bytes: bytes,
+    *,
+    plan_kind: PlanKind,
+    year: int,
+    indicator: str = INDICATOR_CODE,
 ) -> list[SourceAggregate]:
     """Собрать отбрасываемые агрегатные ячейки источника («ИТОГ», подытоги, столбец «Год»).
 
     Оперативная раскладка не содержит агрегатов по контракту (`parsing-rules.md` §2) — для неё
-    всегда пустой список; годовая раскладка разбирается вторым проходом, не затрагивающим
-    `parse_plan_output`/`_parse_annual`.
+    всегда пустой список; плоская раскладка «Плана продаж» (F9.2) — тоже, у неё нет строк-агрегатов
+    вовсе (FR-012, `contracts/reconciliation-by-measure.md` §3); годовая блочная раскладка
+    разбирается вторым проходом, не затрагивающим `parse_plan_output`/`_parse_annual`.
 
     ПРЕДУСЛОВИЕ (не проверяется в рантайме): `file_bytes` уже успешно прошли `parse_plan_output`
-    с теми же `plan_kind`/`year` — иначе структурная ошибка поднимется здесь как `ParsingError`,
-    но без координат уровня отдельной листовой ячейки, которые дал бы основной парсер.
+    с теми же `plan_kind`/`year`/`indicator` — иначе структурная ошибка поднимется здесь как
+    `ParsingError`, но без координат уровня отдельной листовой ячейки, которые дал бы основной парсер.
     """
     if plan_kind != "Годовой":
+        return []
+    if indicators.LAYOUT_BY_INDICATOR.get(indicator) != "block":
         return []
     worksheet = _load_worksheet(file_bytes)
     return _extract_annual_aggregates(worksheet, year=year)
@@ -511,6 +839,7 @@ def _extract_annual_aggregates(worksheet: Worksheet, *, year: int) -> list[Sourc
     current_month_cols: dict[int, int] = {}
     current_year_col: int | None = None
     is_aggregate_block = False
+    any_header_found = False
 
     for row_idx, row in enumerate(worksheet.iter_rows(), start=1):
         cells = _row_cells(row)
@@ -524,6 +853,12 @@ def _extract_annual_aggregates(worksheet: Worksheet, *, year: int) -> list[Sourc
             continue
 
         if expecting_header:
+            # Преамбула (F9.2): тот же критерий, что в `_parse_annual` — до первого успешно
+            # распознанного заголовка блока, столбец A пуст. Оба прохода ОБЯЗАНЫ видеть одну и ту
+            # же преамбулу одинаково, иначе эта функция упала бы на титульной строке, которую
+            # `_parse_annual` уже научился пропускать (research.md R1).
+            if not any_header_found and cells.get(1) is None:
+                continue
             # НЕ перехватываем `ParsingError`: эта функция вызывается ТОЛЬКО после успешного
             # `parse_plan_output` на тех же байтах (инвариант `run_reconciliation`) — если здесь
             # всё же поднимется `ParsingError`, это сигнал о рассинхроне между двумя проходами
@@ -534,6 +869,7 @@ def _extract_annual_aggregates(worksheet: Worksheet, *, year: int) -> list[Sourc
             current_year_col = _find_year_column(cells)
             is_aggregate_block = current_direction == ANNUAL_AGGREGATE_DIRECTION
             expecting_header = False
+            any_header_found = True
             continue
 
         label = cells.get(1)

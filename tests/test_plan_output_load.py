@@ -34,8 +34,11 @@ from tests.fixtures_planning import (
     annual_fixture_unknown_direction_cells,
     annual_fixture_unknown_group_cells,
     annual_fixture_unrecognized_header_cells,
+    block_fixture_no_preamble_cells,
+    block_fixture_with_preamble_cells,
     operational_fixture_cells,
     operational_fixture_invalid_as_of_cells,
+    sales_fixture_cells,
     workbook_bytes,
 )
 
@@ -97,6 +100,89 @@ async def test_annual_load_writes_all_leaf_facts(
     # Направления — канон «ОПТ» (миграция 0003), агрегатного «ИТОГ» в регистре нет.
     assert {row.direction_code for row in rows} == {"ВЭД", "ОПТ заявки", "ОПТ остатки"}
     assert Decimal("100.01") in {row.mass_g for row in rows}
+
+
+# --- F9.2: показатель — явный параметр загрузки ------------------------------
+
+
+async def test_load_without_indicator_defaults_to_plan_vypuska(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """SC-005: вызов без `indicator` ведёт себя так же, как до F9.2 (обратная совместимость)."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(annual_fixture_canon_cells()),
+        data={"year": "2026", "plan_kind": "Годовой"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    async with planning_sessionmaker() as session:
+        rows = (await session.execute(select(PlanOutputFact))).scalars().all()
+    assert {row.indicator_code for row in rows} == {"План выпуска"}
+    assert all(row.mass_g is not None for row in rows)
+
+
+async def test_load_with_explicit_indicator_routes_value_to_declared_measure(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """FR-005: показатель «План остатков» кладёт значения в массу, не в оборачиваемость."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(block_fixture_no_preamble_cells(), "ostatki.xlsx"),
+        data={"year": "2026", "plan_kind": "Годовой", "indicator": "План остатков"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    async with planning_sessionmaker() as session:
+        rows = (await session.execute(select(PlanOutputFact))).scalars().all()
+    assert {row.indicator_code for row in rows} == {"План остатков"}
+    assert rows and all(row.mass_g is not None for row in rows)
+    assert all(row.turnover_months is None for row in rows)
+
+
+async def test_load_sales_file_with_partial_measures_succeeds(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """US2 сквозным путём: плоская раскладка продаж с частично пустыми мерами (одна строка без
+    выручки, одна без маржи) и отрицательной маржой грузится целиком, не отклоняется по INV-5
+    (F9.2 ослабила её для показателей с несколькими объявленными мерами — эскалация владельцу)."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(sales_fixture_cells(), "prodazhi.xlsx"),
+        data={"year": "2026", "plan_kind": "Годовой", "indicator": "План продаж"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["row_count"] == 30
+
+    async with planning_sessionmaker() as session:
+        rows = (await session.execute(select(PlanOutputFact))).scalars().all()
+    assert len(rows) == 30
+    assert {row.indicator_code for row in rows} == {"План продаж"}
+    assert any(row.revenue is None for row in rows)
+    assert any(row.margin is None for row in rows)
+    assert any(row.margin is not None and row.margin < 0 for row in rows)
+
+
+async def test_load_rejects_title_indicator_mismatch(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """FR-017/Clarifications Q2: титульная строка называет «Остатки», параметр — другой показатель."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(block_fixture_with_preamble_cells("Остатки"), "x.xlsx"),
+        data={"year": "2026", "plan_kind": "Годовой", "indicator": "План оборачиваемости"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 400
+    assert "показатель" in response.json()["detail"]
+
+    facts, batches = await _counts(planning_sessionmaker)
+    assert (facts, batches) == (0, 0)
 
 
 async def test_operational_load_uses_sentinel_direction_and_file_as_of(
@@ -374,7 +460,9 @@ REJECTED_CASES = [
     pytest.param(
         workbook_bytes(annual_fixture_astronomic_mass_cells()),
         "Годовой",
-        "Значение массы вне допустимого диапазона",
+        # F9.2: сообщение обобщено на «меру» — та же структурная проверка представимости
+        # числа теперь используется всеми блочными мерами, не только массой (research.md R9).
+        "Значение меры вне допустимого диапазона",
         id="astronomic-mass",
     ),
 ]

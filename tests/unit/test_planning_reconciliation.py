@@ -14,7 +14,7 @@ from decimal import Decimal
 import pytest
 
 from app.planning.measures import DEFAULT_CONTRACT_TYPE
-from app.planning.models import AggregateScope
+from app.planning.models import AggregateScope, PlanOutputRow, SourceAggregate
 from app.planning.parser import extract_source_aggregates, parse_plan_output
 from app.planning.reconciliation import (
     ReconciliationNotFoundError,
@@ -61,6 +61,10 @@ def _perfect_registry_rows(rows) -> list[RegistryRow]:
             # и тот же дефолт — иначе сверка искала бы строку по другому ключу, чем записанный.
             contract_type_code=DEFAULT_CONTRACT_TYPE,
             mass_g=row.mass_g,
+            # F9.2: «План выпуска» несёт ровно одну меру — остальные три у него не объявлены.
+            revenue=None,
+            margin=None,
+            turnover_months=None,
         )
         for row in rows
     ]
@@ -124,6 +128,7 @@ def test_compare_leaf_rows_value_mismatch_pinpoints_exact_cell():
     d = discrepancies[0]
     assert d.kind == "value_mismatch"
     assert d.direction_code == "ВЭД"
+    assert d.measure_code == "mass_g"
     assert d.delta == Decimal("0.50")
     assert d.sheet == "Лист1"
     assert d.row is not None and d.column is not None
@@ -157,6 +162,9 @@ def test_compare_leaf_rows_ignores_extra_registry_rows():
         analytic_group_code="00006",
         contract_type_code=DEFAULT_CONTRACT_TYPE,
         mass_g=Decimal("999.99"),
+        revenue=None,
+        margin=None,
+        turnover_months=None,
     )
     registry_index = build_registry_index([*registry_rows, extra])
 
@@ -173,7 +181,9 @@ def test_compute_aggregate_checks_all_within_tolerance_on_real_fixture():
     rows, aggregates = _source()
     registry_rows = _perfect_registry_rows(rows)
 
-    checks = compute_aggregate_checks(aggregates, rows, registry_rows, DIMENSIONS.analytic_group)
+    checks = compute_aggregate_checks(
+        aggregates, rows, registry_rows, DIMENSIONS.analytic_group, indicator="План выпуска"
+    )
 
     assert len(checks) == 11
     assert all(c.within_tolerance for c in checks)
@@ -186,7 +196,9 @@ def test_compute_aggregate_checks_missing_direction_exceeds_tolerance():
     rows, aggregates = _source()
     registry_rows = [r for r in _perfect_registry_rows(rows) if r.direction_code != "ВЭД"]
 
-    checks = compute_aggregate_checks(aggregates, rows, registry_rows, DIMENSIONS.analytic_group)
+    checks = compute_aggregate_checks(
+        aggregates, rows, registry_rows, DIMENSIONS.analytic_group, indicator="План выпуска"
+    )
 
     vad_subtotal_year = next(
         c for c in checks if c.label == "подытог направления (Год)" and c.scope.direction_code == "ВЭД"
@@ -205,9 +217,11 @@ def test_compute_aggregate_checks_n_terms_from_source_not_registry():
     full_registry = _perfect_registry_rows(rows)
     reduced_registry = [r for r in full_registry if r.direction_code != "ВЭД"]
 
-    checks_full = compute_aggregate_checks(aggregates, rows, full_registry, DIMENSIONS.analytic_group)
+    checks_full = compute_aggregate_checks(
+        aggregates, rows, full_registry, DIMENSIONS.analytic_group, indicator="План выпуска"
+    )
     checks_reduced = compute_aggregate_checks(
-        aggregates, rows, reduced_registry, DIMENSIONS.analytic_group
+        aggregates, rows, reduced_registry, DIMENSIONS.analytic_group, indicator="План выпуска"
     )
 
     def _tolerance_of(checks, label, direction):
@@ -224,7 +238,9 @@ def test_compute_aggregate_checks_itog_block_scope_wildcards_direction():
     """Блок «ИТОГ» (см. data-model.md §3): группа зафиксирована, направление — нет (сумма по всем)."""
     rows, aggregates = _source()
     registry_rows = _perfect_registry_rows(rows)
-    checks = compute_aggregate_checks(aggregates, rows, registry_rows, DIMENSIONS.analytic_group)
+    checks = compute_aggregate_checks(
+        aggregates, rows, registry_rows, DIMENSIONS.analytic_group, indicator="План выпуска"
+    )
 
     itog_checks = [c for c in checks if c.label in {"блок ИТОГ", "блок ИТОГ (Год)"}]
     assert itog_checks
@@ -296,16 +312,29 @@ async def test_fetch_current_registry_rows_filters_by_plan_kind_and_year(plannin
     async with planning_sessionmaker() as session:
         await write_plan_version(session, rows, meta, loaded_by="tester@karatov.co")
 
+        allowed_measures = frozenset({"mass_g"})
         registry_rows = await fetch_current_registry_rows(
-            session, plan_kind_code="Годовой", year=YEAR
+            session,
+            plan_kind_code="Годовой",
+            year=YEAR,
+            indicator_code="План выпуска",
+            allowed_measures=allowed_measures,
         )
         assert len(registry_rows) == len(rows) == 9
 
         assert await fetch_current_registry_rows(
-            session, plan_kind_code="Оперативный", year=YEAR
+            session,
+            plan_kind_code="Оперативный",
+            year=YEAR,
+            indicator_code="План выпуска",
+            allowed_measures=allowed_measures,
         ) == []
         assert await fetch_current_registry_rows(
-            session, plan_kind_code="Годовой", year=YEAR + 1
+            session,
+            plan_kind_code="Годовой",
+            year=YEAR + 1,
+            indicator_code="План выпуска",
+            allowed_measures=allowed_measures,
         ) == []
 
 # ---------------------------------------------------------------------------
@@ -354,7 +383,7 @@ def test_registry_index_separates_contract_types() -> None:
             base[0].analytic_group_code,
             DEFAULT_CONTRACT_TYPE,
         )
-    ] == base[0].mass_g
+    ] == {"mass_g": base[0].mass_g}
     assert index[
         (
             base[0].period,
@@ -362,7 +391,7 @@ def test_registry_index_separates_contract_types() -> None:
             base[0].analytic_group_code,
             "С давальцем",
         )
-    ] == Decimal("777.00")
+    ] == {"mass_g": Decimal("777.00")}
 
 
 def test_source_row_without_contract_type_matches_the_default_key() -> None:
@@ -389,3 +418,88 @@ def test_row_written_under_another_contract_type_is_reported_as_missing() -> Non
 
     assert discrepancies
     assert {d.kind for d in discrepancies} == {"missing_in_registry"}
+
+
+# ---------------------------------------------------------------------------
+# F9.2 — сверка обобщена на меру/показатель (specs/011-raskladki-po-pokazatelyu)
+# ---------------------------------------------------------------------------
+
+
+def test_compute_aggregate_checks_sums_turnover_not_mass() -> None:
+    """Показатель «План оборачиваемости»: контрольная сумма считается по `turnover_months`, а не
+    по массе — «Год»/подытог этой меры является суммой месяцев (не средним), см.
+    contracts/reconciliation-by-measure.md §3.
+    """
+    source_rows = [
+        PlanOutputRow(
+            period=date(YEAR, 1, 1),
+            indicator_code="План оборачиваемости",
+            plan_kind_code="Годовой",
+            direction_code="ВЭД",
+            analytic_group_code="Бриллианты",
+            turnover_months=Decimal("0.50"),
+        ),
+        PlanOutputRow(
+            period=date(YEAR, 2, 1),
+            indicator_code="План оборачиваемости",
+            plan_kind_code="Годовой",
+            direction_code="ВЭД",
+            analytic_group_code="Бриллианты",
+            turnover_months=Decimal("0.50"),
+        ),
+    ]
+    registry_rows = [
+        RegistryRow(
+            period=row.period,
+            direction_code=row.direction_code,
+            analytic_group_code="00001",
+            contract_type_code=DEFAULT_CONTRACT_TYPE,
+            mass_g=None,
+            revenue=None,
+            margin=None,
+            turnover_months=row.turnover_months,
+        )
+        for row in source_rows
+    ]
+    aggregates = [
+        SourceAggregate(
+            sheet="Лист1",
+            row=5,
+            column="P",
+            scope=AggregateScope(direction_code="ВЭД", analytic_group_code="Бриллианты"),
+            expected_value=Decimal("1.00"),  # «Год» = сумма 0.5 + 0.5, не среднее
+            label="столбец Год",
+        )
+    ]
+
+    checks = compute_aggregate_checks(
+        aggregates,
+        source_rows,
+        registry_rows,
+        {"Бриллианты": "00001"},
+        indicator="План оборачиваемости",
+    )
+
+    assert len(checks) == 1
+    assert checks[0].actual == Decimal("1.00")
+    assert checks[0].within_tolerance
+
+
+def test_compute_aggregate_checks_empty_for_indicator_without_block_measure() -> None:
+    """«План продаж» не объявляет единственную блочную меру — контрольных сумм нет, даже если
+    `aggregates` почему-то не пуст (защита от рассинхрона; штатно `extract_source_aggregates`
+    и так возвращает `[]` для этого показателя, FR-012).
+    """
+    stray_aggregate = SourceAggregate(
+        sheet="Лист1",
+        row=1,
+        column="A",
+        scope=AggregateScope(),
+        expected_value=Decimal("1"),
+        label="аномалия",
+    )
+
+    assert compute_aggregate_checks([], [], [], {}, indicator="План продаж") == []
+    assert (
+        compute_aggregate_checks([stray_aggregate], [], [], {}, indicator="План продаж") == []
+    )

@@ -25,12 +25,14 @@ from app.planning.models import ParsingError
 from app.planning.parser import parse_plan_output
 from app.planning.queries import (
     BatchNotFoundError,
+    batch_indicators,
     batch_row_to_jsonable,
     batch_summary_to_jsonable,
     count_batch_rows,
     fetch_batch_rows,
     latest_load_batches,
     plan_output_dictionaries,
+    select_measure_columns,
     validate_batch_ids,
 )
 from app.planning.reconciliation import (
@@ -74,11 +76,14 @@ async def get_plan_output_dictionaries(
     _user: CurrentUser = RequiredUser,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Плановые справочники (`code`/`name`/`is_active`) для списков формы загрузки (F7).
+    """Плановые справочники для списков формы загрузки и таблицы просмотра (F7; F9.3).
 
     Только чтение — эти справочники НЕ входят в CRUD-реестр `dictionaries_meta.py` (решение
-    оператора F7): `direction`/`plan_kind`/`indicator` меняются миграцией, `analytic_group` —
-    зеркало внешнего источника; правка вручную через UI сломала бы обе гарантии.
+    оператора F7): `direction`/`plan_kind`/`indicator`/`contract_type` меняются миграцией,
+    `analytic_group` — зеркало внешнего источника; правка вручную через UI сломала бы обе гарантии.
+    Форма ответа — `queries.plan_output_dictionaries()`: пять справочников `code`/`name`/
+    `is_active`, плюс `measure` (единица, аддитивность) и `indicator_measure` (показатель → его
+    меры) другой формы (F9.3).
     """
     return await plan_output_dictionaries(session)
 
@@ -213,6 +218,12 @@ async def load_plan_output(
         "loaded_at": result.loaded_at,
         "loaded_by": result.loaded_by,
         "source_file": result.source_file,
+        # F9.3/REQ-8: то же, что уже уходит в лог выше — оператору эти факты доступны только через
+        # тело ответа (лог сервиса недоступен извне, AR-6). `indicator` — уже существующий параметр
+        # функции (включая случай дефолта), не новая логика.
+        "indicator": indicator,
+        "skipped_preamble": list(meta.skipped_preamble),
+        "negative_margin_rows": result.negative_margin_rows,
     }
 
 
@@ -295,7 +306,14 @@ async def get_load_batches(
     batches = await latest_load_batches(
         session, limit, plan_kind=plan_kind, indicator_code=indicator_code
     )
-    return {"batches": [batch_summary_to_jsonable(b) for b in batches]}
+    # F9.3/REQ-7: показатель версии выводится из строк регистра, не хранится (Р9) — один запрос
+    # на весь список версий (research.md R3), не N+1.
+    indicators = await batch_indicators(session, [b.id for b in batches])
+    return {
+        "batches": [
+            batch_summary_to_jsonable(b, indicators.get(b.id, [])) for b in batches
+        ]
+    }
 
 
 @router.get("/batches/rows", status_code=status.HTTP_200_OK)
@@ -353,8 +371,38 @@ async def export_batches(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
     rows = await fetch_batch_rows(session, ids, plan_kind=plan_kind, indicator_code=indicator_code)
-    content = build_batches_workbook(rows)
-    filename = f"plan-vypuska-{date.today().isoformat()}.xlsx"
+
+    # F9.3/Р2/Р4: состав колонок мер — из данных, не из имени показателя (research.md R4,
+    # contracts/measure-column-selection-rule.md). `indicator_codes` — по ФАКТУ отобранных строк,
+    # не по параметру фильтра: смешанная выборка без фильтра тоже обязана получить все четыре меры.
+    dictionaries = await plan_output_dictionaries(session)
+    row_indicator_codes = sorted({r["indicator_code"] for r in rows})
+    measure_columns = select_measure_columns(
+        dictionaries["measure"], dictionaries["indicator_measure"], row_indicator_codes
+    )
+    # Один показатель, ЗНАКОМЫЙ слагу имени файла (тот же guard, что и ниже) → её берём для имени
+    # ЛИСТА тоже (найдено `/speckit-review`, S2): без этой проверки строка из данных попала бы в
+    # `sheet.title` напрямую, а openpyxl кидает `ValueError` на `\/?*[]` и >31 символе — 500 вместо
+    # отказа. Показатель НЕ в карте (гипотетический пятый) → нейтральное «Планы», не падение.
+    single_known_indicator = (
+        row_indicator_codes[0]
+        if len(row_indicator_codes) == 1 and row_indicator_codes[0] in _INDICATOR_FILENAME_SLUGS
+        else None
+    )
+    # Имя ЛИСТА — по содержимому (найдено `/speckit-verify`, З-2): до этой правки лист ЛЮБОГО
+    # показателя назывался «План выпуска» — та же ложь, что FR-012 уже устранил для имени файла,
+    # только внутри самого файла.
+    sheet_title = single_known_indicator or "Планы"
+    content = build_batches_workbook(rows, measure_columns=measure_columns, sheet_title=sheet_title)
+
+    # Имя файла — по содержимому (Р7, research.md R6): один показатель среди отобранных строк →
+    # его слаг (тот же список, что уже использует `/template`); иначе — нейтральное имя. Замена
+    # прежнего хардкода "plan-vypuska-..." (лгал о содержимом для любого другого показателя).
+    if single_known_indicator is not None:
+        slug = _INDICATOR_FILENAME_SLUGS[single_known_indicator]
+        filename = f"plan-{slug}-{date.today().isoformat()}.xlsx"
+    else:
+        filename = f"plan-{date.today().isoformat()}.xlsx"
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

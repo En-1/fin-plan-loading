@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -16,13 +17,17 @@ from typing import Any
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.planning import measures
 from db.models import (
     AnalyticGroup,
     Base,
     LoadBatch,
+    PlanContractType,
     PlanDirection,
     PlanIndicator,
+    PlanIndicatorMeasure,
     PlanKind,
+    PlanMeasure,
     PlanOutputFact,
 )
 
@@ -69,20 +74,31 @@ def current_plan_statement() -> Select:
     return select(ranked).where(ranked.c.rn == 1)
 
 
-#: Плановые справочники для списков формы загрузки (F7) — ключ ответа → модель.
+#: Плановые справочники для списков формы загрузки (F7; `contract_type` — F9.3) — ключ ответа →
+#: модель. Все четыре имеют одну форму (`code`/`name`/`is_active`) — `measure`/`indicator_measure`
+#: (F9.3) другой формы, поэтому собираются отдельно ниже, не через эту таблицу.
 _PLAN_DICTIONARY_MODELS: dict[str, type[Base]] = {
     "plan_kind": PlanKind,
     "direction": PlanDirection,
     "indicator": PlanIndicator,
     "analytic_group": AnalyticGroup,
+    "contract_type": PlanContractType,
 }
+
+#: Порядок мер в ответе `/dictionaries` — как в шапке выгрузки (`export.py`) и в объявлении
+#: `measures.MEASURE_CODES`, НЕ по алфавиту `code` (research.md R2, specs/012-.../). Общий для
+#: ключей `measure` и `measure_codes` внутри `indicator_measure`, чтобы экран и файл не расходились
+#: в порядке колонок без единой на то причины.
+_MEASURE_ORDER = {code: index for index, code in enumerate(measures.MEASURE_CODES)}
 
 
 async def plan_output_dictionaries(session: AsyncSession) -> dict[str, list[dict[str, Any]]]:
-    """Прочитать `code`/`name`/`is_active` плановых справочников для формы загрузки.
+    """Прочитать плановые справочники для формы загрузки и таблицы просмотра (F7/F9.3).
 
     Только чтение — справочники правит миграция или зеркало-синхронизация, не эта функция и не UI
-    (решение F7, `docs/roadmap.md`). Порядок внутри списка — по `code`, как в `dictionaries_meta.py`.
+    (решение F7, `docs/roadmap.md`). Порядок внутри списка `code`/`name`/`is_active`-справочников —
+    по `code`, как в `dictionaries_meta.py`; `measure`/`indicator_measure` — по `_MEASURE_ORDER`
+    (см. её докстринг), не по `code`.
     """
     result: dict[str, list[dict[str, Any]]] = {}
     for key, model in _PLAN_DICTIONARY_MODELS.items():
@@ -95,7 +111,87 @@ async def plan_output_dictionaries(session: AsyncSession) -> dict[str, list[dict
             {"code": code, "name": name, "is_active": is_active}
             for code, name, is_active in rows
         ]
+
+    measure_rows = (
+        await session.execute(
+            select(
+                PlanMeasure.code,
+                PlanMeasure.name,
+                PlanMeasure.unit,
+                PlanMeasure.is_additive,
+                PlanMeasure.is_active,
+            )
+            # Тай-брейк для кодов ВНЕ `_MEASURE_ORDER` (найдено `/speckit-review`, S6): без него
+            # `sorted()` ниже — стабильная сортировка поверх порядка строк из СУБД, который для
+            # запроса без ORDER BY ничем не гарантирован на MS SQL. Для четырёх текущих мер
+            # результат не меняется (все они в `_MEASURE_ORDER`), но контракт AR-2 («отсортировано
+            # по `MEASURE_CODES`») для будущей пятой меры иначе воспроизводился бы не всегда.
+            .order_by(PlanMeasure.code)
+        )
+    ).all()
+    result["measure"] = [
+        {
+            "code": r.code,
+            "name": r.name,
+            "unit": r.unit,
+            "is_additive": r.is_additive,
+            "is_active": r.is_active,
+        }
+        for r in sorted(measure_rows, key=lambda r: _MEASURE_ORDER.get(r.code, len(_MEASURE_ORDER)))
+    ]
+
+    declared = (
+        await session.execute(
+            select(PlanIndicatorMeasure.indicator_code, PlanIndicatorMeasure.measure_code).order_by(
+                PlanIndicatorMeasure.indicator_code, PlanIndicatorMeasure.measure_code
+            )
+        )
+    ).all()
+    codes_by_indicator: dict[str, list[str]] = {}
+    for indicator_code, measure_code in declared:
+        codes_by_indicator.setdefault(indicator_code, []).append(measure_code)
+    result["indicator_measure"] = [
+        {
+            "indicator_code": indicator_code,
+            "measure_codes": sorted(
+                codes, key=lambda c: _MEASURE_ORDER.get(c, len(_MEASURE_ORDER))
+            ),
+        }
+        for indicator_code, codes in sorted(codes_by_indicator.items())
+    ]
     return result
+
+
+def select_measure_columns(
+    measure_rows: list[dict[str, Any]],
+    indicator_measure_rows: list[dict[str, Any]],
+    indicator_codes: Iterable[str],
+) -> list[dict[str, Any]]:
+    """Правило Р2/Р4 (`contracts/measure-column-selection-rule.md`, specs/012-.../): какие меры
+    показывать для набора показателей, фактически присутствующих в выборке (F9.3).
+
+    Чистая функция без БД — оба списка уже прочитаны вызывающим через `plan_output_dictionaries()`
+    (тот же снимок, что видит и `/dictionaries`, и это правило — не второй источник истины про то,
+    какие меры объявлены показателю, только про то, В КАКОМ ПОРЯДКЕ и КАКИЕ ИЗ НИХ показывать).
+
+    - Ровно один показатель в `indicator_codes` → только меры, объявленные ИМЕННО ему
+      (пересечение с `indicator_measure_rows`), в порядке `measure_rows`.
+    - Ноль или больше одного показателя → ВСЕ меры из `measure_rows`, в их порядке.
+
+    Правило НЕ проверяет ИМЯ показателя ни в одной ветке (INV-1 контракта) — тест обязан подменять
+    `indicator_measure_rows`, а не варьировать `indicator_codes`, чтобы доказать это.
+    """
+    distinct_indicators = set(indicator_codes)
+    if len(distinct_indicators) != 1:
+        return list(measure_rows)
+
+    only_indicator = next(iter(distinct_indicators))
+    declared: frozenset[str] = frozenset()
+    for entry in indicator_measure_rows:
+        if entry["indicator_code"] == only_indicator:
+            declared = frozenset(entry["measure_codes"])
+            break
+    return [row for row in measure_rows if row["code"] in declared]
 
 
 # ---------------------------------------------------------------------------
@@ -134,6 +230,44 @@ async def latest_load_batches(
         stmt = stmt.where(has_indicator)
     stmt = stmt.order_by(LoadBatch.loaded_at.desc(), LoadBatch.id.desc()).limit(limit)
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def batch_indicators(
+    session: AsyncSession, batch_ids: list[int]
+) -> dict[int, list[tuple[str, str]]]:
+    """Показатель(и) версии — из уже загруженных строк, для СВОДКИ версии (F9.3, REQ-7).
+
+    Один запрос на весь список `batch_ids` (не N+1), тем же приёмом, что `count_batch_rows`/
+    `fetch_batch_rows`. В отличие от `reconciliation._batch_indicator` (F9.2), которая кидает
+    исключение при неоднозначности (сверка не может продолжаться без единственного показателя),
+    здесь неоднозначность — не отказ: представление обязано её ПОКАЗАТЬ (список из более чем
+    одного элемента), а не выбрать первое попавшееся значение (research.md R3).
+
+    Версия без единой строки (не встречается при штатной записи, но не должно ронять чтение) —
+    просто отсутствует как ключ результата; вызывающий код обязан подставить пустой список сам.
+    """
+    if not batch_ids:
+        # Пустой `IN (...)` — не ошибка ни для одной СУБД, но и не повод делать запрос вовсе
+        # (найдено `/speckit-review`, N6): `/batches` без подходящих версий — штатный случай.
+        return {}
+    rows = (
+        await session.execute(
+            select(
+                PlanOutputFact.load_batch_id,
+                PlanOutputFact.indicator_code,
+                PlanIndicator.name,
+            )
+            .join(PlanIndicator, PlanIndicator.code == PlanOutputFact.indicator_code)
+            .where(PlanOutputFact.load_batch_id.in_(batch_ids))
+            .distinct()
+        )
+    ).all()
+    result: dict[int, list[tuple[str, str]]] = {}
+    for load_batch_id, indicator_code, indicator_name in rows:
+        result.setdefault(load_batch_id, []).append((indicator_code, indicator_name))
+    for values in result.values():
+        values.sort()
+    return result
 
 
 async def validate_batch_ids(session: AsyncSession, batch_ids: list[int]) -> None:
@@ -185,6 +319,12 @@ def _batch_rows_statement(
             # F9.3: это презентация, и её ошибка видна глазами.
             PlanOutputFact.contract_type_code,
             PlanOutputFact.mass_g,
+            # F9.3: три меры рядом с массой — те же поля, что уже пишет запись (F9.1), просто до
+            # сих пор не читало представление. `None` остаётся `None` (Р6) — сериализация ниже
+            # (`batch_row_to_jsonable`) уже обобщена по `Decimal`/`None` и не требует правки.
+            PlanOutputFact.revenue,
+            PlanOutputFact.margin,
+            PlanOutputFact.turnover_months,
         )
         .join(LoadBatch, LoadBatch.id == PlanOutputFact.load_batch_id)
         .join(AnalyticGroup, AnalyticGroup.code == PlanOutputFact.analytic_group_code)
@@ -252,13 +392,25 @@ async def fetch_batch_rows(
             "analytic_group_name": r.analytic_group_name,
             "contract_type_code": r.contract_type_code,
             "mass_g": r.mass_g,
+            "revenue": r.revenue,
+            "margin": r.margin,
+            "turnover_months": r.turnover_months,
         }
         for r in rows
     ]
 
 
-def batch_summary_to_jsonable(batch: LoadBatch) -> dict[str, Any]:
-    """Сериализовать сводку версии для JSON-ответа `/batches` — даты ISO, как в остальных ответах."""
+def batch_summary_to_jsonable(
+    batch: LoadBatch, indicators: list[tuple[str, str]]
+) -> dict[str, Any]:
+    """Сериализовать сводку версии для JSON-ответа `/batches` — даты ISO, как в остальных ответах.
+
+    `indicators` — результат `batch_indicators()` для ЭТОЙ версии (уже посчитан вызывающим одним
+    запросом на все запрошенные версии, не здесь — F9.3, REQ-7). Параллельные массивы
+    `indicator_codes`/`indicator_names`, а не `indicator_code: str | null`: штатный случай (ровно
+    один показатель) даёт массив из одного элемента без специальной ветки у потребителя ответа;
+    пустой список — версия без строк (не встречается при штатной записи, представление не падает).
+    """
     return {
         "id": batch.id,
         "loaded_at": batch.loaded_at.isoformat(),
@@ -268,6 +420,8 @@ def batch_summary_to_jsonable(batch: LoadBatch) -> dict[str, Any]:
         "param_plan_kind": batch.param_plan_kind,
         "as_of": batch.as_of.isoformat() if batch.as_of else None,
         "row_count": batch.row_count,
+        "indicator_codes": [code for code, _name in indicators],
+        "indicator_names": [name for _code, name in indicators],
     }
 
 

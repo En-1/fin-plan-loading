@@ -15,7 +15,7 @@ import {
   Title,
 } from "@mantine/core";
 import { IconAlertCircle, IconDownload } from "@tabler/icons-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
   downloadBatchesExport,
@@ -25,8 +25,11 @@ import {
   type BatchFilters,
   type BatchRowsPage,
   type BatchSummary,
+  type MeasureCode,
   type PlanDictionaries,
+  type PlanRow,
 } from "../api";
+import { formatMeasureValue, measureColumnsForIndicators } from "../planColumns";
 
 const ROW_PAGE_SIZE = 100;
 
@@ -51,6 +54,11 @@ function BatchSummaryCard({ batch }: { batch: BatchSummary }) {
           <Badge variant="light">{batch.row_count} строк</Badge>
         </Group>
         <Text size="sm" c="dimmed">{batch.source_file}</Text>
+        <Text size="sm">
+          {/* F9.3/FR-019: показатель версии — видно на карточке, не только в таблице строк ниже.
+              Обычно один элемент; при рассинхроне (FR-020) — все встреченные, через запятую. */}
+          {batch.indicator_names.join(", ") || "показатель неизвестен"}
+        </Text>
         <Text size="sm">
           {batch.param_plan_kind}, {batch.param_year}
           {batch.as_of ? ` · на ${batch.as_of}` : ""}
@@ -82,6 +90,26 @@ export default function PlansPage() {
     planKind: planKindFilter || undefined,
     indicatorCode: indicatorFilter || undefined,
   };
+
+  // F9.3/Р2/Р4: состав столбцов мер — из данных отобранных ВЕРСИЙ (не текущей страницы строк,
+  // чтобы состав не «мигал» между страницами пагинации одной и той же версии), контракт —
+  // specs/012-interfeys-mery-vid-dogovora/contracts/measure-column-selection-rule.md.
+  const measureColumns = useMemo(
+    () =>
+      measureColumnsForIndicators(
+        dictionaries?.measure ?? [],
+        dictionaries?.indicator_measure ?? [],
+        (batches ?? []).flatMap((b) => b.indicator_codes),
+      ),
+    [dictionaries, batches],
+  );
+
+  // Найдено /speckit-review, N2: `code` — код из динамически выбранной колонки меры
+  // (`measureColumns`), всегда одно из четырёх полей `PlanRow` — уже мер (не произвольная строка),
+  // поэтому узкий каст к `MeasureCode` честнее `unknown`-каста ко всему объекту.
+  function measureCellValue(row: PlanRow, code: string): string | null {
+    return row[code as MeasureCode];
+  }
 
   // Списки для фильтров — тот же GET, что уже использует страница загрузки. Недоступность
   // справочников не блокирует просмотр: фильтры просто останутся с одним вариантом «Все».
@@ -266,7 +294,11 @@ export default function PlansPage() {
                       <Table.Th>Вид плана</Table.Th>
                       <Table.Th>Направление</Table.Th>
                       <Table.Th>Аналитическая группа</Table.Th>
-                      <Table.Th>Масса, г</Table.Th>
+                      {/* F9.3/R10: безусловно, независимо от показателя — код=имя, как plan_kind/direction. */}
+                      <Table.Th>Вид договора</Table.Th>
+                      {measureColumns.map((column) => (
+                        <Table.Th key={column.code}>{column.name}</Table.Th>
+                      ))}
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
@@ -279,7 +311,12 @@ export default function PlansPage() {
                         <Table.Td>{row.plan_kind_code}</Table.Td>
                         <Table.Td>{row.direction_code}</Table.Td>
                         <Table.Td>{row.analytic_group_name}</Table.Td>
-                        <Table.Td>{row.mass_g}</Table.Td>
+                        <Table.Td>{row.contract_type_code}</Table.Td>
+                        {measureColumns.map((column) => (
+                          <Table.Td key={column.code}>
+                            {formatMeasureValue(measureCellValue(row, column.code))}
+                          </Table.Td>
+                        ))}
                       </Table.Tr>
                     ))}
                   </Table.Tbody>

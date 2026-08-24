@@ -167,6 +167,62 @@ async def test_load_sales_file_with_partial_measures_succeeds(
     assert any(row.margin is not None and row.margin < 0 for row in rows)
 
 
+# --- F9.3/REQ-8: тело ответа несёт показатель, преамбулу, отрицательную маржу ------
+
+
+async def test_load_response_reports_indicator_and_negative_margin_count(
+    planning_client, auth_headers
+) -> None:
+    """`sales_fixture_cells()` несёт ровно одну строку с отрицательной маржой (строка 2)."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(sales_fixture_cells(), "prodazhi.xlsx"),
+        data={"year": "2026", "plan_kind": "Годовой", "indicator": "План продаж"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["indicator"] == "План продаж"
+    assert body["skipped_preamble"] == []  # плоская раскладка преамбулы не знает
+    assert body["negative_margin_rows"] == 1
+
+
+async def test_load_response_reports_skipped_preamble(
+    planning_client, auth_headers
+) -> None:
+    response = await planning_client.post(
+        URL,
+        files=_upload(block_fixture_with_preamble_cells("Остатки"), "ostatki.xlsx"),
+        data={"year": "2026", "plan_kind": "Годовой", "indicator": "План остатков"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["indicator"] == "План остатков"
+    assert body["skipped_preamble"] == ["Остатки"]
+    assert body["negative_margin_rows"] == 0  # мера показателя — масса, отрицательной не бывает
+
+
+async def test_load_response_default_indicator_and_no_negative_margin(
+    planning_client, auth_headers
+) -> None:
+    """Регрессия: загрузка без параметра `indicator` — дефолт «План выпуска», счётчики нулевые."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(annual_fixture_canon_cells()),
+        data={"year": "2026", "plan_kind": "Годовой"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["indicator"] == "План выпуска"
+    assert body["skipped_preamble"] == []
+    assert body["negative_margin_rows"] == 0
+
+
 async def test_load_rejects_title_indicator_mismatch(
     planning_client, planning_sessionmaker, auth_headers
 ) -> None:

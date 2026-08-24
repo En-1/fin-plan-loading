@@ -31,17 +31,22 @@ import {
 // Наиболее частый повторяющийся сценарий загрузки — по умолчанию выбран этот вид плана (F7.2).
 const DEFAULT_PLAN_KIND_CODE = "Оперативный";
 
+// F9.3/FR-001: привычный сценарий не должен меняться — показатель по умолчанию тот же, что был
+// единственным до этой задачи.
+const DEFAULT_INDICATOR_CODE = "План выпуска";
+
 type Stage = "idle" | "loading" | "reconciling" | "done" | "error";
 
 interface FormState {
   file: File | null;
   year: number;
   planKind: string;
+  indicator: string;
   asOf: string;
 }
 
 function emptyForm(): FormState {
-  return { file: null, year: new Date().getFullYear(), planKind: "", asOf: "" };
+  return { file: null, year: new Date().getFullYear(), planKind: "", indicator: "", asOf: "" };
 }
 
 function errorMessage(e: unknown): string {
@@ -139,7 +144,13 @@ function AggregateChecksSummary({ report }: { report: ReconcileReport }) {
   );
 }
 
-function ReconcileReportView({ report }: { report: ReconcileReport }) {
+function ReconcileReportView({
+  report,
+  measureLabel,
+}: {
+  report: ReconcileReport;
+  measureLabel: (code: string) => string;
+}) {
   return (
     <Paper withBorder p="md" radius="md">
       <Stack gap="md">
@@ -170,6 +181,7 @@ function ReconcileReportView({ report }: { report: ReconcileReport }) {
                   <Table.Th>Период</Table.Th>
                   <Table.Th>Направление</Table.Th>
                   <Table.Th>Группа</Table.Th>
+                  <Table.Th>Мера</Table.Th>
                   <Table.Th>Ожидалось</Table.Th>
                   <Table.Th>Факт</Table.Th>
                   <Table.Th>Отклонение</Table.Th>
@@ -184,6 +196,7 @@ function ReconcileReportView({ report }: { report: ReconcileReport }) {
                     <Table.Td>{d.period}</Table.Td>
                     <Table.Td>{d.direction_code}</Table.Td>
                     <Table.Td>{d.analytic_group_code}</Table.Td>
+                    <Table.Td>{measureLabel(d.measure_code)}</Table.Td>
                     <Table.Td>{d.expected ?? "—"}</Table.Td>
                     <Table.Td>{d.actual ?? "—"}</Table.Td>
                     <Table.Td>{d.delta ?? "—"}</Table.Td>
@@ -212,6 +225,7 @@ export default function PlanLoadPage() {
     file?: string;
     year?: string;
     planKind?: string;
+    indicator?: string;
   }>({});
 
   const [stage, setStage] = useState<Stage>("idle");
@@ -233,6 +247,14 @@ export default function PlanLoadPage() {
         const preferred =
           active.find((i) => i.code === DEFAULT_PLAN_KIND_CODE) ?? active[0];
         if (preferred) setForm((prev) => ({ ...prev, planKind: preferred.code }));
+
+        // F9.3/FR-001: показатель по умолчанию — «План выпуска» (привычный сценарий не меняется).
+        const activeIndicators = d.indicator.filter((i) => i.is_active);
+        const preferredIndicator =
+          activeIndicators.find((i) => i.code === DEFAULT_INDICATOR_CODE) ?? activeIndicators[0];
+        if (preferredIndicator) {
+          setForm((prev) => ({ ...prev, indicator: preferredIndicator.code }));
+        }
       })
       .catch((e: unknown) => setDictError(errorMessage(e)));
   }, []);
@@ -240,11 +262,11 @@ export default function PlanLoadPage() {
   const busy = stage === "loading" || stage === "reconciling";
 
   async function handleDownloadTemplate() {
-    if (!form.planKind) return;
+    if (!form.planKind || !form.indicator) return;
     setDownloadingTemplate(true);
     setTemplateError("");
     try {
-      await downloadPlanTemplate(form.planKind);
+      await downloadPlanTemplate(form.planKind, form.indicator);
     } catch (e) {
       setTemplateError(errorMessage(e));
     } finally {
@@ -253,12 +275,16 @@ export default function PlanLoadPage() {
   }
 
   function validate(): boolean {
-    const errors: { file?: string; year?: string; planKind?: string } = {};
+    const errors: { file?: string; year?: string; planKind?: string; indicator?: string } = {};
     if (!form.file) errors.file = "Выберите файл плана (.xlsx)";
     if (!Number.isInteger(form.year) || form.year < 2000 || form.year > 2100) {
       errors.year = "Год должен быть целым числом от 2000 до 2100";
     }
     if (!form.planKind) errors.planKind = "Выберите вид плана";
+    // Найдено /speckit-review, S4: без явной проверки пустой показатель (справочник пуст/весь
+    // неактивен — тот же теоретический край, что уже допускает вид плана) уходил бы на сервер как
+    // indicator="" и возвращался сырым 422 вместо понятной ошибки поля.
+    if (!form.indicator) errors.indicator = "Выберите показатель";
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
   }
@@ -279,6 +305,7 @@ export default function PlanLoadPage() {
         file,
         year: form.year,
         planKind: form.planKind,
+        indicator: form.indicator,
         asOf: form.asOf || undefined,
       });
     } catch (e) {
@@ -304,6 +331,17 @@ export default function PlanLoadPage() {
   const planKindOptions = (dictionaries?.plan_kind ?? [])
     .filter((i) => i.is_active)
     .map((i) => ({ value: i.code, label: i.name }));
+
+  // F9.3/FR-001: селектор показателя — значения из /dictionaries, тот же принцип, что вид плана.
+  const indicatorOptions = (dictionaries?.indicator ?? [])
+    .filter((i) => i.is_active)
+    .map((i) => ({ value: i.code, label: i.name }));
+
+  // F9.3/FR-016: подпись меры для колонки «Мера» отчёта сверки — из уже загруженного справочника
+  // (R9), код как надёжный фолбэк.
+  function measureLabel(code: string): string {
+    return dictionaries?.measure.find((m) => m.code === code)?.name ?? code;
+  }
 
   return (
     <Stack gap="md" maw={900}>
@@ -357,6 +395,17 @@ export default function PlanLoadPage() {
               disabled={busy || planKindOptions.length === 0}
               placeholder={dictionaries ? undefined : "Загрузка…"}
             />
+            <Select
+              label="Показатель"
+              withAsterisk
+              error={fieldErrors.indicator}
+              data={indicatorOptions}
+              value={form.indicator}
+              onChange={(v) => setForm((prev) => ({ ...prev, indicator: v ?? "" }))}
+              allowDeselect={false}
+              disabled={busy || indicatorOptions.length === 0}
+              placeholder={dictionaries ? undefined : "Загрузка…"}
+            />
             <TextInput
               type="date"
               label="Дата версии плана (as_of)"
@@ -403,9 +452,22 @@ export default function PlanLoadPage() {
           <Stack gap="xs">
             <Title order={5}>Версия загружена</Title>
             <Text size="sm">Идентификатор версии: {loadResult.load_batch_id}</Text>
+            <Text size="sm">Показатель: {loadResult.indicator}</Text>
             <Text size="sm">Загружено строк: {loadResult.row_count}</Text>
             <Text size="sm">Загружено: {loadResult.loaded_at}</Text>
             <Text size="sm">Дата версии плана: {loadResult.as_of ?? "не указана"}</Text>
+            {loadResult.skipped_preamble.length > 0 && (
+              <Text size="sm">
+                Пропущена преамбула перед первым блоком: {loadResult.skipped_preamble.join(", ")}
+              </Text>
+            )}
+            {/* FR-015: нулевой счётчик не показывается вовсе — иначе оператор привыкнет к
+                постоянно видимому «0» и перестанет обращать на индикатор внимание. */}
+            {loadResult.negative_margin_rows > 0 && (
+              <Text size="sm">
+                Строк с отрицательной маржой: {loadResult.negative_margin_rows}
+              </Text>
+            )}
           </Stack>
         </Paper>
       )}
@@ -416,7 +478,9 @@ export default function PlanLoadPage() {
         </Alert>
       )}
 
-      {reconcileReport && <ReconcileReportView report={reconcileReport} />}
+      {reconcileReport && (
+        <ReconcileReportView report={reconcileReport} measureLabel={measureLabel} />
+      )}
     </Stack>
   );
 }

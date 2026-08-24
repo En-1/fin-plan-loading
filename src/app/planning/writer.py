@@ -136,6 +136,9 @@ class LoadResult:
     param_plan_kind: str
     as_of: date | None
     row_count: int
+    #: F9.3: донести факт до ТЕЛА ответа `/load` (аудит в лог уже есть — этот же счётчик, см.
+    #: `WritePayload.negative_margin_rows`). Дефолт — существующие вызовы (если появятся) не ломаются.
+    negative_margin_rows: int = 0
 
 
 def build_analytic_group_index(
@@ -533,6 +536,7 @@ async def write_plan_version(
         param_plan_kind=payload.batch["param_plan_kind"],
         as_of=payload.batch["as_of"],
         row_count=payload.batch["row_count"],
+        negative_margin_rows=payload.negative_margin_rows,
     )
 
 

@@ -2,18 +2,29 @@
 
 specs/006-prosmotr-vygruzka-planov/contracts/*: резолв «последних N» → сводки с закреплёнными
 `id`; постраничные строки по закреплённым `id` (join к `dict_analytic_group` для наименования);
-выгрузка `.xlsx` того же набора без пагинации. Только чтение — БД тестов не меняется этими вызовами.
+выгрузка `.xlsx` того же набора без пагинации. Только чтение — БД тестов не меняется этими
+вызовами (кроме одного намеренного прямого `INSERT` — см. `test_batches_summary_reflects_
+multiple_indicators_when_ambiguous`, F9.3).
+
+F9.3 (specs/012-interfeys-mery-vid-dogovora): меры/вид договора/показатель в таблице и выгрузке —
+`contracts/api-additions.md`.
 """
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
 from io import BytesIO
 
 from openpyxl import load_workbook
+from sqlalchemy import insert
 
 from app.planning.layouts import INDICATOR_CODE
+from db.models import PlanOutputFact
 from tests.fixtures_planning import (
     annual_fixture_canon_cells,
     operational_fixture_cells,
+    sales_fixture_cells,
+    sales_fixture_same_tuple_different_contract_type_cells,
     workbook_bytes,
 )
 
@@ -45,6 +56,18 @@ async def _load_operational(client, auth_headers) -> dict:
         LOAD_URL,
         files=_upload(operational_fixture_cells()),
         data={"year": "2026", "plan_kind": "Оперативный"},
+        headers=auth_headers,
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+async def _load_sales(client, auth_headers, cells: dict[str, object] | None = None) -> dict:
+    """Загрузить годовой «План продаж» (плоская раскладка, F9.2) — три меры + вид договора."""
+    r = await client.post(
+        LOAD_URL,
+        files=_upload(cells if cells is not None else sales_fixture_cells()),
+        data={"year": "2026", "plan_kind": "Годовой", "indicator": "План продаж"},
         headers=auth_headers,
     )
     assert r.status_code == 201, r.text
@@ -258,6 +281,8 @@ async def test_export_returns_full_set_regardless_of_pagination(planning_client,
     workbook = load_workbook(BytesIO(r.content))
     sheet = workbook.active
     header = [cell.value for cell in sheet[1]]
+    # F9.3: «Вид договора» — безусловная колонка (research.md R10); мер только «Масса, г» —
+    # единственная показателю «План выпуска» (обеих загрузок), Р2/FR-006.
     assert header == [
         "Версия",
         "Дата загрузки",
@@ -267,6 +292,7 @@ async def test_export_returns_full_set_regardless_of_pagination(planning_client,
         "Направление",
         "Код группы",
         "Аналитическая группа",
+        "Вид договора",
         "Масса, г",
     ]
     data_rows = list(sheet.iter_rows(min_row=2, values_only=True))
@@ -338,3 +364,227 @@ async def test_batch_rows_expose_contract_type(planning_client, auth_headers) ->
     assert response.status_code == 200, response.text
     row = response.json()["items"][0]
     assert row["contract_type_code"] == "С покупателем"
+
+
+# --- F9.3: показатель версии в сводке /batches (REQ-7) ---------------------------
+
+
+async def test_batches_summary_includes_indicator(planning_client, auth_headers) -> None:
+    batch_id = (await _load_sales(planning_client, auth_headers))["load_batch_id"]
+
+    r = await planning_client.get(f"{BATCHES_URL}?limit=1", headers=auth_headers)
+    assert r.status_code == 200
+    batch = r.json()["batches"][0]
+    assert batch["id"] == batch_id
+    assert batch["indicator_codes"] == ["План продаж"]
+    assert batch["indicator_names"] == ["План продаж"]
+
+
+async def test_batches_summary_reflects_multiple_indicators_when_ambiguous(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """FR-020: версия с рассинхроном показателей (штатная запись такого не допускает — строка
+    сконструирована прямой вставкой) отдаёт ВСЕ встреченные показатели, а не первый попавшийся."""
+    batch_id = (await _load_canon(planning_client, auth_headers))["load_batch_id"]  # «План выпуска»
+
+    async with planning_sessionmaker() as session:
+        await session.execute(
+            insert(PlanOutputFact),
+            [
+                {
+                    "period": date(2026, 1, 1),
+                    "indicator_code": "План остатков",
+                    "plan_kind_code": "Годовой",
+                    "direction_code": "ВЭД",
+                    "analytic_group_code": "00001",
+                    "contract_type_code": "С покупателем",
+                    "mass_g": Decimal("1.00"),
+                    "load_batch_id": batch_id,
+                }
+            ],
+        )
+        await session.commit()
+
+    r = await planning_client.get(f"{BATCHES_URL}?limit=1", headers=auth_headers)
+    assert r.status_code == 200
+    batch = r.json()["batches"][0]
+    assert batch["id"] == batch_id
+    assert set(batch["indicator_codes"]) == {"План выпуска", "План остатков"}
+    assert len(batch["indicator_codes"]) == 2
+    assert len(batch["indicator_names"]) == 2
+
+
+# --- F9.3: все четыре меры в /batches/rows (REQ-3) --------------------------------
+
+
+async def test_rows_measures_null_for_single_measure_indicator(planning_client, auth_headers) -> None:
+    """Регрессия: показатель с одной мерой («План выпуска») — три новые меры всегда `null`."""
+    b1, _b2, _b3 = await _seed_three_batches(planning_client, auth_headers)
+
+    r = await planning_client.get(f"{ROWS_URL}?batch_ids={b1}&limit=100", headers=auth_headers)
+    assert r.status_code == 200
+    items = r.json()["items"]
+    assert len(items) == 9
+    assert all(i["mass_g"] is not None for i in items)
+    assert all(
+        i["revenue"] is None and i["margin"] is None and i["turnover_months"] is None
+        for i in items
+    )
+
+
+async def test_rows_expose_sales_measures_and_null_is_not_zero(
+    planning_client, auth_headers
+) -> None:
+    """Показатель с тремя мерами («План продаж») — заполненные и пустые ячейки различимы (Р6)."""
+    batch_id = (await _load_sales(planning_client, auth_headers))["load_batch_id"]
+
+    r = await planning_client.get(
+        f"{ROWS_URL}?batch_ids={batch_id}&limit=100", headers=auth_headers
+    )
+    assert r.status_code == 200
+    items = r.json()["items"]
+    assert len(items) == 30
+    # Ключ — (период, направление): заполняющие строки объёма используют шаг 7 дней от 2026-01-01
+    # и иногда совпадают КАЛЕНДАРНОЙ датой с именованными строками (напр. i=2 → тоже 2026-01-15),
+    # но всегда с другим направлением — натуральный ключ строки не нарушен, а вот словарь ТОЛЬКО
+    # по периоду был бы неоднозначен.
+    by_period_direction = {(item["period"], item["direction_code"]): item for item in items}
+
+    row1 = by_period_direction[("2026-01-15", "ВЭД")]  # С покупателем, Бриллианты, 100, 250, 25
+    assert row1["mass_g"] == "100.00"
+    assert row1["revenue"] == "250.00"
+    assert row1["margin"] == "25.00"
+    assert row1["turnover_months"] is None  # показателю не объявлена вовсе
+
+    row2 = by_period_direction[("2026-02-10", "ВЭД")]  # С давальцем, Массовка, 50, 120, -12.5
+    assert row2["contract_type_code"] == "С давальцем"
+    assert row2["margin"] == "-12.50"  # отрицательная маржа — валидное значение, не отказ
+
+    row3 = by_period_direction[("2026-03-05", "Розница")]  # пустая ячейка выручки в источнике
+    assert row3["revenue"] is None
+
+    row4 = by_period_direction[("2026-04-20", "Розница")]  # пустая ячейка маржи в источнике
+    assert row4["margin"] is None
+
+
+# --- F9.3: состав колонок и имя файла в /batches/export (REQ-5) -------------------
+
+
+async def test_export_single_indicator_gets_only_its_declared_measure_columns(
+    planning_client, auth_headers
+) -> None:
+    b1, _b2, _b3 = await _seed_three_batches(planning_client, auth_headers)  # «План выпуска»
+
+    r = await planning_client.get(f"{EXPORT_URL}?batch_ids={b1}", headers=auth_headers)
+    assert r.status_code == 200
+    header = [cell.value for cell in load_workbook(BytesIO(r.content)).active[1]]
+    assert header[-1] == "Масса, г"  # единственная объявленная показателю мера
+    assert "Выручка" not in header and "Маржа" not in header and "Оборачиваемость, мес" not in header
+    # Имя файла — по слагу показателя (research.md R6), не «vypuska».
+    assert "plan-vypusk-" in r.headers["content-disposition"]
+
+
+async def test_export_sales_indicator_gets_its_three_measure_columns(
+    planning_client, auth_headers
+) -> None:
+    batch_id = (await _load_sales(planning_client, auth_headers))["load_batch_id"]
+
+    r = await planning_client.get(f"{EXPORT_URL}?batch_ids={batch_id}", headers=auth_headers)
+    assert r.status_code == 200
+    header = [cell.value for cell in load_workbook(BytesIO(r.content)).active[1]]
+    assert header[-3:] == ["Масса, г", "Выручка", "Маржа"]
+    assert "Оборачиваемость, мес" not in header  # не объявлена «Плану продаж»
+    assert "plan-prodazhi-" in r.headers["content-disposition"]
+
+
+async def test_export_mixed_indicators_gets_all_four_measure_columns(
+    planning_client, auth_headers
+) -> None:
+    """Р4: смешанная выборка (разные показатели) — все четыре меры, имя файла нейтрально."""
+    b_vypusk = (await _load_canon(planning_client, auth_headers))["load_batch_id"]
+    b_sales = (await _load_sales(planning_client, auth_headers))["load_batch_id"]
+
+    r = await planning_client.get(
+        f"{EXPORT_URL}?batch_ids={b_vypusk},{b_sales}", headers=auth_headers
+    )
+    assert r.status_code == 200
+    header = [cell.value for cell in load_workbook(BytesIO(r.content)).active[1]]
+    assert header[-4:] == ["Масса, г", "Выручка", "Маржа", "Оборачиваемость, мес"]
+
+    data_rows = list(load_workbook(BytesIO(r.content)).active.iter_rows(min_row=2, values_only=True))
+    assert len(data_rows) == 9 + 30
+    # Строка «Плана выпуска» несёт массу, но пустые выручку/маржу/оборачиваемость (Р6, не 0).
+    vypusk_row = next(row for row in data_rows if row[3] == "План выпуска")
+    assert vypusk_row[-3] is None and vypusk_row[-2] is None and vypusk_row[-1] is None
+
+    disposition = r.headers["content-disposition"]
+    assert "plan-vypusk" not in disposition and "plan-prodazhi" not in disposition
+
+
+async def test_export_distinguishes_rows_differing_only_by_contract_type(
+    planning_client, auth_headers
+) -> None:
+    """Воспроизводит версию 12 боевого контура (task-spec F9.3): без колонки «Вид договора» два
+    факта на одном сочетании прочих измерений выглядели бы как дубль."""
+    batch_id = (
+        await _load_sales(
+            planning_client,
+            auth_headers,
+            cells=sales_fixture_same_tuple_different_contract_type_cells(),
+        )
+    )["load_batch_id"]
+
+    r = await planning_client.get(f"{EXPORT_URL}?batch_ids={batch_id}", headers=auth_headers)
+    assert r.status_code == 200
+    header = [cell.value for cell in load_workbook(BytesIO(r.content)).active[1]]
+    contract_type_col = header.index("Вид договора")
+    mass_col = header.index("Масса, г")
+
+    data_rows = list(load_workbook(BytesIO(r.content)).active.iter_rows(min_row=2, values_only=True))
+    assert len(data_rows) == 2
+    contract_types = {row[contract_type_col] for row in data_rows}
+    assert contract_types == {"С давальцем", "С покупателем"}
+    masses = {row[mass_col] for row in data_rows}
+    assert masses == {400.0, 0.0}
+
+
+async def test_export_sheet_title_reflects_indicator(planning_client, auth_headers) -> None:
+    """Найдено /speckit-verify (З-2): лист выгрузки не должен всегда называться «План выпуска»."""
+    batch_id = (await _load_sales(planning_client, auth_headers))["load_batch_id"]
+
+    r = await planning_client.get(f"{EXPORT_URL}?batch_ids={batch_id}", headers=auth_headers)
+    assert r.status_code == 200
+    assert load_workbook(BytesIO(r.content)).active.title == "План продаж"
+
+
+async def test_export_sheet_title_neutral_for_mixed_indicators(
+    planning_client, auth_headers
+) -> None:
+    b_vypusk = (await _load_canon(planning_client, auth_headers))["load_batch_id"]
+    b_sales = (await _load_sales(planning_client, auth_headers))["load_batch_id"]
+
+    r = await planning_client.get(
+        f"{EXPORT_URL}?batch_ids={b_vypusk},{b_sales}", headers=auth_headers
+    )
+    assert r.status_code == 200
+    assert load_workbook(BytesIO(r.content)).active.title == "Планы"
+
+
+async def test_export_row_count_matches_rows_total(planning_client, auth_headers) -> None:
+    """Инвариант «показанное == скачанное» (F7.1) держится и с новыми колонками (readiness п.8)."""
+    batch_id = (await _load_sales(planning_client, auth_headers))["load_batch_id"]
+
+    rows_response = await planning_client.get(
+        f"{ROWS_URL}?batch_ids={batch_id}&limit=1", headers=auth_headers
+    )
+    total = rows_response.json()["total"]
+
+    export_response = await planning_client.get(
+        f"{EXPORT_URL}?batch_ids={batch_id}", headers=auth_headers
+    )
+    data_rows = list(
+        load_workbook(BytesIO(export_response.content)).active.iter_rows(
+            min_row=2, values_only=True
+        )
+    )
+    assert len(data_rows) == total == 30

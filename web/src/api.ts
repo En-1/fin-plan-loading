@@ -1,6 +1,11 @@
 // API-клиент fin-plan. Базовый префикс — /api/v1/fin-plan
 // (Vite проксирует /api → :8080 в режиме разработки).
 
+// `import type` стирается при сборке — не тянет planColumns.ts (и его логику) в бандл api.ts,
+// только определения типов. Единственный источник формы этих двух объектов — planColumns.ts
+// (найдено /speckit-review, N4: было продублировано, разошлось бы молча при правке одной стороны).
+import type { IndicatorMeasureDictItem, MeasureDictItem } from "./planColumns";
+
 const TOKEN_KEY = "fin_plan_jwt";
 const API = "/api/v1/fin-plan";
 
@@ -213,6 +218,9 @@ export interface PlanDictionaries {
   direction: PlanDictItem[];
   indicator: PlanDictItem[];
   analytic_group: PlanDictItem[];
+  contract_type: PlanDictItem[];
+  measure: MeasureDictItem[];
+  indicator_measure: IndicatorMeasureDictItem[];
 }
 
 export interface PlanLoadResult {
@@ -224,6 +232,9 @@ export interface PlanLoadResult {
   loaded_at: string;
   loaded_by: string;
   source_file: string;
+  indicator: string;
+  skipped_preamble: string[];
+  negative_margin_rows: number;
 }
 
 export interface RowDiscrepancy {
@@ -237,6 +248,7 @@ export interface RowDiscrepancy {
   expected: string | null;
   actual: string | null;
   delta: string | null;
+  measure_code: string;
 }
 
 export interface AggregateCheck {
@@ -271,6 +283,7 @@ export interface LoadPlanOutputParams {
   file: File;
   year: number;
   planKind: string;
+  indicator: string;
   asOf?: string;
 }
 
@@ -280,6 +293,7 @@ export async function loadPlanOutput(params: LoadPlanOutputParams): Promise<Plan
   form.set("file", params.file);
   form.set("year", String(params.year));
   form.set("plan_kind", params.planKind);
+  form.set("indicator", params.indicator);
   if (params.asOf) form.set("as_of", params.asOf);
   return apiPostMultipart<PlanLoadResult>(`${API}/plan-output/load`, form);
 }
@@ -306,7 +320,15 @@ export interface BatchSummary {
   param_plan_kind: string;
   as_of: string | null;
   row_count: number;
+  // F9.3/REQ-7: выводится из строк регистра, не хранится; обычно ровно один элемент, но не
+  // сворачивается до "первого попавшегося" при рассинхроне (FR-020).
+  indicator_codes: string[];
+  indicator_names: string[];
 }
+
+// F9.3: код одной из четырёх мер строки — используется вместо `unknown`-каста там, где колонка
+// меры выбрана динамически (`PlansPage.tsx`, найдено /speckit-review, N2).
+export type MeasureCode = "mass_g" | "revenue" | "margin" | "turnover_months";
 
 export interface PlanRow {
   load_batch_id: number;
@@ -318,7 +340,13 @@ export interface PlanRow {
   direction_code: string;
   analytic_group_code: string;
   analytic_group_name: string;
-  mass_g: string;
+  contract_type_code: string;
+  // F9.3: `mass_g` и раньше мог быть `null` для показателей без массы (тип был неточным до этой
+  // задачи, не новой регрессией) — исправлено вместе с добавлением трёх новых мер.
+  mass_g: string | null;
+  revenue: string | null;
+  margin: string | null;
+  turnover_months: string | null;
 }
 
 export interface BatchRowsPage {
@@ -409,8 +437,8 @@ export async function downloadBatchesExport(
   );
 }
 
-/** Скачать пустой шаблон загрузки для вида плана (F7.2) — структура из текущих справочников. */
-export async function downloadPlanTemplate(planKind: string): Promise<void> {
-  const p = new URLSearchParams({ plan_kind: planKind });
+/** Скачать пустой шаблон загрузки для (вида плана, показателя) — структура из справочников. */
+export async function downloadPlanTemplate(planKind: string, indicator: string): Promise<void> {
+  const p = new URLSearchParams({ plan_kind: planKind, indicator });
   await fetchAndDownload(`${API}/plan-output/template?${p.toString()}`, "shablon.xlsx");
 }

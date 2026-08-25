@@ -57,7 +57,7 @@ import logging
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 
-from sqlalchemy import case, delete, func, select, update
+from sqlalchemy import Select, case, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -193,31 +193,45 @@ class PurgeOutcome:
         return self.batch.load_batch_id
 
 
-async def measure_impact(session: AsyncSession, load_batch_id: int) -> DeletionImpact:
-    """Посчитать последствие удаления версии, НЕ меняя ничего.
+def _in_plan_and_reverting_statement(load_batch_id: int) -> Select:
+    """Запрос `(COUNT(*), SUM(флаг))`, дающий `rows_in_current_plan` и `tuples_reverting`.
 
-    Правило «текущий план» берётся функцией `queries.current_plan_statement()` — той самой,
-    которую публикует контракт регистра и повторяют потребители в своём SQL. Второй реализации
-    этого правила в сервисе нет и быть не должно: посчитай мы «актуальность» своей формулой, она
-    могла бы разойтись с тем, что читает потребитель, — и разошлась бы МОЛЧА, потому что оба
-    запроса выполняются без ошибки.
+    Вынесен из `measure_impact` в модульный уровень РАДИ ТЕСТИРУЕМОСТИ ФОРМЫ SQL: тест
+    (`tests/test_plan_purge_impact.py::test_no_aggregate_sits_directly_over_a_subquery_on_mssql`)
+    компилирует именно этот объект под `mssql.dialect()` и проверяет, что ни один агрегат не
+    стоит прямо над подзапросом — иначе на бою этот же запрос падает `msg 130` (авария F10,
+    2026-08-25). Пересборка эквивалентного запроса в тесте с нуля этого бы не поймала: расхождение
+    теста и кода — ровно то, что уже один раз случилось (SQLite принимал форму, которая ломала бой).
 
-    Состав измерений — `queries.DIMENSION_COLUMNS`, тот же кортеж, по которому правило делает
-    `PARTITION BY`. Перечислять шесть колонок заново нельзя: F9.1 показала, чем кончается
-    забытое измерение — строка молча исчезает из ответа, и дефект не падает.
+    **Производная таблица, а не агрегат над `CASE WHEN EXISTS`.** `SUM(CASE WHEN EXISTS (…) THEN 1
+    ELSE 0 END)` компилируется и выполняется на SQLite, но на MS SQL даёт `Cannot perform an
+    aggregate function on an expression containing an aggregate or a subquery` — агрегат не может
+    стоять над выражением с подзапросом. Лечится опусканием `CASE WHEN EXISTS` на уровень ниже:
+    сначала производная таблица с флагом на каждую строку версии в текущем плане, затем `COUNT`/
+    `SUM` над обычной колонкой этой таблицы — форма портируется на оба диалекта.
 
-    Как считается «вернётся к предыдущей версии»: коррелированный `EXISTS` — есть ли строка с
+    Как считается флаг «вернётся к предыдущей версии»: коррелированный `EXISTS` — есть ли строка с
     ТЕМ ЖЕ кортежем измерений в какой-нибудь ДРУГОЙ версии. Если есть, после удаления одна из них
     выиграет правило и значение в плане изменится; если нет — кортеж исчезнет совсем. `EXISTS`,
     а не `JOIN`: нужен факт наличия, а `JOIN` размножил бы строку кортежа по числу перекрывающих
     версий. Сравнение на равенство корректно без `IS NULL`-ветвей: все шесть измерений `NOT NULL`.
-    """
-    rows_total = await session.scalar(
-        select(func.count())
-        .select_from(PlanOutputFact)
-        .where(PlanOutputFact.load_batch_id == load_batch_id)
-    )
 
+    Состав измерений — `queries.DIMENSION_COLUMNS`, тот же кортеж, по которому правило чтения
+    делает `PARTITION BY`. Перечислять шесть колонок заново нельзя: F9.1 показала, чем кончается
+    забытое измерение — строка молча исчезает из ответа, и дефект не падает.
+
+    `rows_in_current_plan` и `tuples_reverting` — ОДНИМ запросом, а не двумя: оба числа обязаны
+    быть из одного снимка «текущего плана» (READ COMMITTED по умолчанию не даёт этой гарантии при
+    двух отдельных запросах, а инвариант FR-006 `reverting + disappearing = in_current_plan`
+    иначе мог бы не сойтись под конкурентной записью).
+
+    `rows_total` (третье число `DeletionImpact`) при этом СВОЙ, отдельный запрос
+    (`measure_impact`, простой `COUNT` по `plan_output_fact`) — и это осознанно, не то же самое
+    упущение, от которого защищает объединение выше: `rows_total` не участвует в инварианте
+    FR-006, а его рассинхрон с этим снимком под конкурентной загрузкой — уже названный в spec.md
+    (Edge Cases, «Одновременная загрузка новой версии во время удаления») риск, который решает не
+    SQL, а порядок операций самого прогона.
+    """
     current = current_plan_statement().subquery()
     other = aliased(PlanOutputFact)
     same_tuple_elsewhere = (
@@ -231,17 +245,40 @@ async def measure_impact(session: AsyncSession, load_batch_id: int) -> DeletionI
         )
         .exists()
     )
+    flagged = (
+        select(case((same_tuple_elsewhere, 1), else_=0).label("reverts"))
+        .select_from(current)
+        .where(current.c.load_batch_id == load_batch_id)
+        .subquery()
+    )
+    return select(
+        func.count(),
+        # COALESCE: у пустой выборки SUM даёт NULL, и «версии в плане нет» превратилось бы в
+        # `None` вместо нуля.
+        func.coalesce(func.sum(flagged.c.reverts), 0),
+    ).select_from(flagged)
+
+
+async def measure_impact(session: AsyncSession, load_batch_id: int) -> DeletionImpact:
+    """Посчитать последствие удаления версии, НЕ меняя ничего.
+
+    Правило «текущий план» берётся функцией `queries.current_plan_statement()` — той самой,
+    которую публикует контракт регистра и повторяют потребители в своём SQL. Второй реализации
+    этого правила в сервисе нет и быть не должно: посчитай мы «актуальность» своей формулой, она
+    могла бы разойтись с тем, что читает потребитель, — и разошлась бы МОЛЧА, потому что оба
+    запроса выполняются без ошибки.
+
+    Форма агрегатного запроса (`rows_in_current_plan`, `tuples_reverting`) и её MS SQL-грабля —
+    в докстринге `_in_plan_and_reverting_statement`.
+    """
+    rows_total = await session.scalar(
+        select(func.count())
+        .select_from(PlanOutputFact)
+        .where(PlanOutputFact.load_batch_id == load_batch_id)
+    )
+
     in_plan, reverting = (
-        await session.execute(
-            select(
-                func.count(),
-                # COALESCE: у пустой выборки SUM даёт NULL, и «версии в плане нет» превратилось
-                # бы в `None` вместо нуля.
-                func.coalesce(func.sum(case((same_tuple_elsewhere, 1), else_=0)), 0),
-            )
-            .select_from(current)
-            .where(current.c.load_batch_id == load_batch_id)
-        )
+        await session.execute(_in_plan_and_reverting_statement(load_batch_id))
     ).one()
 
     return DeletionImpact(

@@ -23,9 +23,12 @@ FR-005/FR-006/FR-007. Проверяется ЗОЛОТОЙ НАБОР пяти 
 """
 from __future__ import annotations
 
-import pytest
-from sqlalchemy import func, select
+import re
 
+import pytest
+from sqlalchemy import Select, func, select
+
+from app.planning import purge
 from app.planning.purge import (
     DeletionImpact,
     PlanBatchAlreadyPurgedError,
@@ -365,3 +368,123 @@ async def test_measuring_impact_changes_nothing(
 
     assert before == after == 3
     assert marker is None
+
+
+# ---------------------------------------------------------------------------
+# Синтаксическая проверка под MS SQL: агрегат не должен стоять над подзапросом
+#
+# Авария F10 (2026-08-25): `SUM(CASE WHEN EXISTS (…) THEN 1 ELSE 0 END)` — на SQLite норма,
+# на MS SQL `Cannot perform an aggregate function on an expression containing an aggregate or a
+# subquery` (msg 130). Все 634 теста на SQLite были зелёными, а эндпоинт отдавал 500 на КАЖДОЙ
+# существующей боевой версии. Класс ошибок принципиально невидим на SQLite — единственный способ
+# поймать его до боя — скомпилировать реальный запрос под `mssql.dialect()` и разобрать SQL.
+#
+# Проверка ниже намеренно СИНТАКСИЧЕСКАЯ и хрупкая: она разбирает текст компилированного запроса
+# скобочным сканером, а не полноценным SQL-парсером. Это осознанная цена (см. CLAUDE.md, «Грабли»,
+# запись про `SUM(CASE WHEN EXISTS`): цена пропуска — 500 на каждом вызове удаления версии в бою.
+# ---------------------------------------------------------------------------
+
+#: Только те агрегатные функции, что реально встречаются в агрегатных запросах F10 — список НЕ
+#: обобщается на произвольный SQL сервиса, чтобы не плодить ложные срабатывания на чужих запросах.
+#: TODO(F10, узкий хотфикс): детектор ниже применяется к ОДНОМУ запросу
+#: (`_in_plan_and_reverting_statement`), а не ко всем агрегатным запросам сервиса — регресс того
+#: же класса в другом месте (`count_batch_rows`, границы `delete_rows_in_chunks`, будущие запросы)
+#: этой проверкой замечен не будет. Сегодня они вручную сверены компиляцией под `mssql.dialect()`
+#: (см. `git log` на этот коммит) и подзапросов не содержат. Расширение на все statement-builder'ы
+#: сервиса — за рамками узкого хотфикса аварии, следующая задача, если понадобится.
+_AGGREGATE_FUNCS = ("sum", "count")
+
+#: Строковые литералы в компилированном SQL могут содержать несбалансированные скобки
+#: (`'a)b'`) и подстроки-триггеры (`'select('`) — их нужно вырезать ДО сканирования скобок,
+#: иначе сканер либо потеряет баланс молча, либо даст ложное срабатывание на данных, а не на коде.
+#: `''` внутри литерала SQL — экранированный апостроф, не конец строки.
+_STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
+
+
+def _aggregate_argument_spans(sql: str) -> list[str]:
+    """Извлечь текст аргументов каждого вызова агрегатной функции из компилированного SQL.
+
+    Простой скобочный сканер, а не SQL-парсер: находит `имя(` на границе слова, затем считает
+    глубину скобок до парной закрывающей. Для узкой задачи «агрегат не должен содержать подзапрос»
+    этого достаточно и не требует зависимости от SQL-грамматики — но именно поэтому у сканера ЕСТЬ
+    предохранители против собственных слепых зон (см. `_STRING_LITERAL` и проверку баланса ниже):
+    молчаливый ложный проход опаснее падения теста, потому что он и есть повторение аварии.
+
+    Границы слова (`\\b`) в маркере отсекают `checksum(`/`count_1(` от `sum(`/`count(` — без них
+    сканер срабатывал бы на ЧУЖОЙ функции или на алиасе колонки, содержащем имя агрегата подстрокой.
+    """
+    sql = _STRING_LITERAL.sub("''", sql)
+    spans: list[str] = []
+    for name in _AGGREGATE_FUNCS:
+        for match in re.finditer(rf"\b{name}\(", sql, flags=re.IGNORECASE):
+            depth = 1
+            pos = match.end()
+            while depth > 0 and pos < len(sql):
+                if sql[pos] == "(":
+                    depth += 1
+                elif sql[pos] == ")":
+                    depth -= 1
+                pos += 1
+            # Скобки не сошлись — сканер вышел по границе строки, а не по закрывающей скобке.
+            # Молчание здесь означало бы «агрегата нет», хотя на самом деле сканер просто сдался:
+            # тест обязан упасть с понятной причиной, а не тихо потерять предмет проверки.
+            assert depth == 0, (
+                f"скобки после {name}( не сбалансированы — сканер неприменим к этому SQL"
+            )
+            spans.append(sql[match.end() : pos - 1])
+    return spans
+
+
+def _compile_for_mssql(stmt: Select) -> str:
+    from sqlalchemy.dialects import mssql
+
+    return str(stmt.compile(dialect=mssql.dialect()))
+
+
+def test_no_aggregate_sits_directly_over_a_subquery_on_mssql() -> None:
+    """Форма, реально исполняемая `measure_impact`, не содержит `SUM`/`COUNT` над `EXISTS`.
+
+    Компилируется ИМЕННО объект, который строит боевой код
+    (`purge._in_plan_and_reverting_statement`), а не пересобранный в тесте эквивалент: расхождение
+    теста и кода — ровно то, что уже один раз случилось (SQLite принимал форму, которая ломала бой,
+    и никакой прогон на SQLite не мог этого показать).
+    """
+    stmt = purge._in_plan_and_reverting_statement(1)
+
+    compiled = _compile_for_mssql(stmt)
+    spans = _aggregate_argument_spans(compiled)
+
+    assert spans, "запрос не содержит ни одного агрегата — проверка потеряла предмет"
+    offending = [s for s in spans if "exists" in s.lower() or "select" in s.lower()]
+    assert not offending, (
+        "агрегат стоит прямо над подзапросом — на MS SQL это msg 130 "
+        f"(Cannot perform an aggregate function on an expression containing a subquery): {offending}"
+    )
+    # Сам EXISTS в запросе остаться ОБЯЗАН — просто не под агрегатом, а в определении производной
+    # таблицы. Без этой ассерции проверка выше могла бы пройти и на запросе, где EXISTS пропал
+    # вовсе, то есть проверяла бы не то же самое поведение.
+    assert "exists" in compiled.lower()
+
+
+def test_the_detector_catches_the_bug_it_was_written_for() -> None:
+    """Самопроверка сканера: он ОБЯЗАН ловить агрегат над подзапросом — минимальный пример.
+
+    Без этого теста синтаксическая проверка выше могла бы молча деградировать (например, если бы
+    кто-то ослабил `_aggregate_argument_spans`) и превратиться в вечно зелёную проверку без
+    предмета. Форма ниже — МИНИМАЛЬНАЯ, а не буквальное воспроизведение аварийного запроса: сути
+    проверки («сканер видит подзапрос под агрегатом») внутренности `current_plan_statement()` и
+    состав `DIMENSION_COLUMNS` не касаются, и завязка на них сделала бы тест хрупким по причине,
+    не связанной с тем, что он проверяет (сменится состав измерений — упадёт тест про сканер).
+    Реальная аварийная форма — в докстринге `_in_plan_and_reverting_statement`, здесь её пересказ
+    не нужен.
+    """
+    from sqlalchemy import case
+
+    buggy_statement = select(
+        func.sum(case((select(PlanOutputFact.id).exists(), 1), else_=0))
+    )
+
+    compiled = _compile_for_mssql(buggy_statement)
+    offending = [s for s in _aggregate_argument_spans(compiled) if "exists" in s.lower()]
+
+    assert offending, "сканер обязан находить агрегат над EXISTS — иначе он ничего не проверяет"

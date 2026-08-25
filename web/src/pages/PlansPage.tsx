@@ -51,7 +51,15 @@ function BatchSummaryCard({ batch }: { batch: BatchSummary }) {
       <Stack gap={2}>
         <Group justify="space-between" wrap="nowrap">
           <Text fw={600}>Версия {batch.id}</Text>
-          <Badge variant="light">{batch.row_count} строк</Badge>
+          {/* F10: бейдж «строки удалены» вместо числа строк, а не рядом с ним — иначе
+              «3 строки» на очищенной версии читалось бы как «строки есть». Число объявленных
+              при загрузке строк остаётся в подписи ниже: оно не исчезает, оно перестаёт быть
+              ответом на вопрос «сколько строк можно посмотреть». */}
+          {batch.rows_purged_at ? (
+            <Badge variant="light" color="orange">строки удалены</Badge>
+          ) : (
+            <Badge variant="light">{batch.row_count} строк</Badge>
+          )}
         </Group>
         <Text size="sm" c="dimmed">{batch.source_file}</Text>
         <Text size="sm">
@@ -66,6 +74,11 @@ function BatchSummaryCard({ batch }: { batch: BatchSummary }) {
         <Text size="xs" c="dimmed">
           {batch.loaded_at} · {batch.loaded_by}
         </Text>
+        {batch.rows_purged_at && (
+          <Text size="xs" c="dimmed">
+            {batch.row_count} строк при загрузке · удалены {batch.rows_purged_at}
+          </Text>
+        )}
       </Stack>
     </Paper>
   );
@@ -266,6 +279,18 @@ export default function PlansPage() {
                 <BatchSummaryCard key={b.id} batch={b} />
               ))}
             </SimpleGrid>
+
+            {/* F10/S6 ревью: без этого выбор очищенной версии давал ПУСТУЮ таблицу без
+                объяснения — то самое «неотличимо от пустой версии», от которого фича защищает
+                API (`purged_batch_ids`). Бейджа на карточке недостаточно: смотрят на таблицу. */}
+            {rowsPage && rowsPage.purged_batch_ids.length > 0 && (
+              <Alert color="orange" icon={<IconAlertCircle size={16} />}>
+                Строки {rowsPage.purged_batch_ids.length === 1 ? "версии" : "версий"}{" "}
+                {rowsPage.purged_batch_ids.join(", ")} удалены — в таблице и в выгрузке их нет.
+                Метаданные версии сохранены; кортежи этой загрузки вернулись к предыдущей версии
+                или исчезли из плана.
+              </Alert>
+            )}
 
             <Group justify="space-between">
               <Text size="sm" c="dimmed">

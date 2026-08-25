@@ -521,7 +521,8 @@ PLANNING_DIR = Path(__file__).resolve().parents[2] / "src" / "app" / "planning"
 #: «чистое чтение»: к БД не обращается вовсе (SC-004 spec.md 002, Clarifications Q1: ссылочная
 #: валидация — за F4). Список задан ОТ ОБРАТНОГО: новый модуль парсера попадёт под проверку
 #: автоматически, а не будет молча пропущен из-за незаполненного перечня.
-DB_AWARE_MODULES = frozenset({"writer.py", "queries.py", "reconciliation.py"})
+#: `purge.py` (F10) — четвёртый: удаление строк регистра к БД обращается по определению.
+DB_AWARE_MODULES = frozenset({"writer.py", "queries.py", "reconciliation.py", "purge.py"})
 
 
 def _imported_roots(py_file: Path) -> set[str]:

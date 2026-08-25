@@ -312,3 +312,75 @@ def test_plan_tables_match_migrations(tmp_path, monkeypatch) -> None:
     finally:
         migrated.dispose()
         models.dispose()
+
+
+# ---------------------------------------------------------------------------
+# F10 — признак очистки версии и журнал удалений: типы на MS SQL.
+#
+# Компиляцией DDL под mssql-диалект, потому что SQLite подменяет типы молча и боевые
+# расхождения (`UnicodeText` → устаревший `NTEXT`, `DateTime` → грубый `DATETIME` вместо
+# `DATETIME2`) на нём не видны вовсе. Тот же приём, что в `tests/test_capture_schema.py`.
+# ---------------------------------------------------------------------------
+
+
+def _mssql_ddl(table) -> str:  # noqa: ANN001
+    from sqlalchemy.dialects import mssql
+    from sqlalchemy.schema import CreateTable
+
+    return str(CreateTable(table).compile(dialect=mssql.dialect()))
+
+
+def test_rows_purged_marker_is_datetime2_on_mssql() -> None:
+    """Отметка очистки сравнивается с `loaded_at` (тоже DATETIME2): типы обязаны совпадать.
+
+    Грубый `DATETIME` (округление ~3,3 мс) записался бы без ошибки, и расхождение всплыло бы
+    только на боевой БД — тот же класс граблей, что подмена `UnicodeText` на `NTEXT`.
+    """
+    ddl = _mssql_ddl(LoadBatch.__table__)
+    assert "rows_purged_at DATETIME2" in ddl
+    # И признак ОБЯЗАН быть необязательным: NULL — это «строки на месте», а не заглушка.
+    assert "rows_purged_at DATETIME2 NULL" in ddl or "rows_purged_at DATETIME2," in ddl
+
+
+def test_plan_purge_journal_identifier_is_bigint_identity_on_mssql() -> None:
+    """`purge_id` — BIGINT IDENTITY: журнал append-only, счётчик не должен переполниться."""
+    from db.models import PlanBatchPurge
+
+    ddl = _mssql_ddl(PlanBatchPurge.__table__)
+    assert "purge_id BIGINT NOT NULL IDENTITY" in ddl
+    assert "load_batch_id BIGINT NOT NULL" in ddl
+
+
+def test_plan_purge_text_columns_are_nvarchar_not_ntext_on_mssql() -> None:
+    """`NVARCHAR(n)`, а не `NTEXT`: последний устарел и не индексируется (грабля F8.1)."""
+    from db.models import PlanBatchPurge
+
+    ddl = _mssql_ddl(PlanBatchPurge.__table__)
+    assert "mode NVARCHAR(10) NOT NULL" in ddl
+    assert "requested_by NVARCHAR(255) NOT NULL" in ddl
+    assert "NTEXT" not in ddl
+
+
+def test_plan_purge_run_timestamps_are_datetime2_on_mssql() -> None:
+    """Оба момента прогона — DATETIME2: иначе `finished_at - started_at` уходит в минус."""
+    from db.models import PlanBatchPurge
+
+    ddl = _mssql_ddl(PlanBatchPurge.__table__)
+    assert "started_at DATETIME2 " in ddl
+    assert "finished_at DATETIME2" in ddl
+
+
+def test_plan_purge_journal_references_load_batch() -> None:
+    """FK на `load_batch` — в МОДЕЛИ, не только в миграции.
+
+    Зеркало негативной ассерции `test_capture_schema.py` про отсутствие FK у аудита захвата:
+    там версия удаляется целиком и ключ невозможен, здесь запись версии не удаляется никогда,
+    и ключ закрепляет это требование технически.
+    """
+    from db.models import PlanBatchPurge
+
+    referred = {
+        (fk.column.table.name, fk.parent.name)
+        for fk in PlanBatchPurge.__table__.foreign_keys
+    }
+    assert referred == {("load_batch", "load_batch_id")}

@@ -288,6 +288,44 @@ async def validate_batch_ids(session: AsyncSession, batch_ids: list[int]) -> Non
         raise BatchNotFoundError(f"Версия загрузки с id={missing[0]} не найдена")
 
 
+async def purged_batches(session: AsyncSession, batch_ids: list[int]) -> list[dict[str, Any]]:
+    """Какие из запрошенных версий очищены — ЯВНО, а не молчанием (F10, FR-016/FR-018).
+
+    Один запрос на весь список, не N+1 — тем же приёмом, что `batch_indicators`/`count_batch_rows`.
+    Одна функция на оба пути чтения: `/batches/rows` берёт из результата только идентификаторы,
+    `/batches/export` — ещё файл, объявленное число строк и момент очистки для листа-приложения.
+    Два запроса за теми же данными разошлись бы при первой правке одного из них.
+
+    Ответ, в котором очищенной версии просто нет среди строк, неотличим от «версия была пустой».
+    Отсюда явное перечисление: потребитель обязан узнать, что данные не отдали, а не решить, что
+    их не было. Отказом это не оформляется — эндпоинт принимает СПИСОК версий, и отказ ударил бы
+    по версиям, к удалению не относящимся.
+    """
+    if not batch_ids:
+        return []
+    rows = (
+        await session.execute(
+            select(
+                LoadBatch.id,
+                LoadBatch.source_file,
+                LoadBatch.row_count,
+                LoadBatch.rows_purged_at,
+            )
+            .where(LoadBatch.id.in_(batch_ids), LoadBatch.rows_purged_at.is_not(None))
+            .order_by(LoadBatch.id)
+        )
+    ).all()
+    return [
+        {
+            "id": r.id,
+            "source_file": r.source_file,
+            "row_count": r.row_count,
+            "rows_purged_at": r.rows_purged_at,
+        }
+        for r in rows
+    ]
+
+
 def _batch_rows_statement(
     batch_ids: list[int],
     *,
@@ -330,6 +368,11 @@ def _batch_rows_statement(
         .join(AnalyticGroup, AnalyticGroup.code == PlanOutputFact.analytic_group_code)
         .join(PlanIndicator, PlanIndicator.code == PlanOutputFact.indicator_code)
         .where(PlanOutputFact.load_batch_id.in_(batch_ids))
+        # F10: строки очищенной версии не отдаются НИКОГДА, включая версию, которая сейчас
+        # очищается. Условие по признаку, а не «строк и так нет»: отметка ставится ДО первой
+        # порции, и между порциями строки физически есть — отдать их значило бы показать
+        # неполное как полное (урок F8.2). Ошибаемся в сторону «недоступно».
+        .where(LoadBatch.rows_purged_at.is_(None))
     )
     if plan_kind is not None:
         stmt = stmt.where(PlanOutputFact.plan_kind_code == plan_kind)
@@ -350,11 +393,18 @@ async def count_batch_rows(
     plan_kind: str | None = None,
     indicator_code: str | None = None,
 ) -> int:
-    """Суммарное число строк закреплённых версий, подходящих под фильтр (не только страницы)."""
+    """Суммарное число строк закреплённых версий, подходящих под фильтр (не только страницы).
+
+    `JOIN` к `load_batch` нужен здесь ровно для одного — исключить очищенные версии ТЕМ ЖЕ
+    условием, что `_batch_rows_statement` (F10). Считать их по-разному нельзя: «всего 15 строк,
+    показано 0» — форма лжи, которую FR-016 запрещает прямо.
+    """
     stmt = (
         select(func.count())
         .select_from(PlanOutputFact)
+        .join(LoadBatch, LoadBatch.id == PlanOutputFact.load_batch_id)
         .where(PlanOutputFact.load_batch_id.in_(batch_ids))
+        .where(LoadBatch.rows_purged_at.is_(None))
     )
     if plan_kind is not None:
         stmt = stmt.where(PlanOutputFact.plan_kind_code == plan_kind)
@@ -420,6 +470,10 @@ def batch_summary_to_jsonable(
         "param_plan_kind": batch.param_plan_kind,
         "as_of": batch.as_of.isoformat() if batch.as_of else None,
         "row_count": batch.row_count,
+        # F10: `null` = строки на месте; заполнено = строки удалены ИЛИ удаляются. Очищенные
+        # версии из сводки НЕ скрываются — иначе версия исчезала бы из журнала загрузок, что
+        # прямо противоречит требованию «метаданные сохраняются».
+        "rows_purged_at": batch.rows_purged_at.isoformat() if batch.rows_purged_at else None,
         "indicator_codes": [code for code, _name in indicators],
         "indicator_names": [name for _code, name in indicators],
     }

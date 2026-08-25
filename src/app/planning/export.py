@@ -61,10 +61,19 @@ def _cell_value(row: dict[str, Any], key: str) -> Any:
     return value
 
 
+#: Имя листа-приложения со списком очищенных версий (F10). Отдельный ЛИСТ, а не примечание в
+#: основном: примечание сдвинуло бы индексы строк и сломало оффлайн-разбор файла, ради которого
+#: плоская таблица F7.1 и существует. Лист виден при открытии и не может быть принят за данные.
+PURGED_SHEET_TITLE = "Очищенные версии"
+
+_PURGED_HEADERS = ("Версия", "Файл", "Строк при загрузке", "Строки удалены")
+
+
 def build_batches_workbook(
     rows: list[dict[str, Any]],
     measure_columns: list[dict[str, Any]],
     sheet_title: str,
+    purged_batches: list[dict[str, Any]] | None = None,
 ) -> bytes:
     """Собрать `.xlsx`: один лист, строки — как в `GET /batches/rows` (без пагинации).
 
@@ -86,6 +95,13 @@ def build_batches_workbook(
     его ввели, если будущий вызывающий его забудет) — единственный вызывающий
     (`routers/plan_output.py`) вычисляет значение тем же guard'ом, что и слаг имени файла (один
     показатель, ЕСТЬ в `_INDICATOR_FILENAME_SLUGS` → его название; иначе — нейтральное «Планы»).
+
+    `purged_batches` — F10: версии из выборки, строки которых удалены (или удаляются). Если список
+    непуст, книга получает ДОПОЛНИТЕЛЬНЫЙ лист «Очищенные версии». Без него файл выглядел бы
+    полной выгрузкой запрошенных версий, хотя часть данных в него не попала — то самое «неполное
+    как полное», которое FR-018 запрещает. Пустой список (или `None`) листа не создаёт: лишний
+    пустой лист в каждом файле был бы шумом, а его отсутствие здесь ЗНАЧИМО — очищенных версий в
+    выборке нет.
     """
     workbook = Workbook()
     sheet = workbook.active
@@ -113,6 +129,31 @@ def build_batches_workbook(
             sheet.cell(
                 row=sheet.max_row, column=measure_column_start + offset
             ).number_format = _MEASURE_NUMBER_FORMAT
+    if purged_batches:
+        _append_purged_sheet(workbook, purged_batches)
     buffer = BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()
+
+
+def _append_purged_sheet(workbook: Workbook, purged_batches: list[dict[str, Any]]) -> None:
+    """Лист-приложение: какие версии из выборки очищены и когда.
+
+    `row_count` здесь — объявленное при ЗАГРУЗКЕ число строк, а не «сколько удалили»: у
+    очищенной версии первое сохранилось, второе в этом файле не при чём. Колонка названа «Строк
+    при загрузке» именно поэтому — «Строк» читалось бы как «столько в файле».
+    """
+    sheet = workbook.create_sheet(PURGED_SHEET_TITLE)
+    sheet.append(_PURGED_HEADERS)
+    for batch in purged_batches:
+        sheet.append(
+            [
+                batch["id"],
+                batch["source_file"],
+                batch["row_count"],
+                _cell_value(batch, "rows_purged_at"),
+            ]
+        )
+        sheet.cell(row=sheet.max_row, column=len(_PURGED_HEADERS)).number_format = (
+            "yyyy-mm-dd hh:mm:ss"
+        )

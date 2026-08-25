@@ -19,10 +19,19 @@ from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import CurrentUser, RequiredUser
+from app.config import get_settings
 from app.planning.export import build_batches_workbook
 from app.planning.layouts import INDICATOR_CODE
 from app.planning.models import ParsingError
 from app.planning.parser import parse_plan_output
+from app.planning.purge import (
+    PlanBatchAlreadyPurgedError,
+    PlanBatchNotFoundError,
+    PlanPurgeAlreadyRunningError,
+    PurgeOutcome,
+    execute_purge,
+    plan_version_purge,
+)
 from app.planning.queries import (
     BatchNotFoundError,
     batch_indicators,
@@ -32,11 +41,13 @@ from app.planning.queries import (
     fetch_batch_rows,
     latest_load_batches,
     plan_output_dictionaries,
+    purged_batches,
     select_measure_columns,
     validate_batch_ids,
 )
 from app.planning.reconciliation import (
     ReconciliationNotFoundError,
+    ReconciliationPurgedError,
     ReconciliationRejectedError,
     report_to_jsonable,
     run_reconciliation,
@@ -250,6 +261,12 @@ async def reconcile_plan_output(
         )
     except ReconciliationNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except ReconciliationPurgedError as exc:
+        # F10: `409`, а не `400` — запрос правильной формы, конфликт с СОСТОЯНИЕМ версии; тот же
+        # код, что у повторного удаления. Ветка стоит ВЫШЕ общей: этот тип — подкласс
+        # `ReconciliationRejectedError`, и порядок except здесь значим.
+        log.warning("Сверка версии %s отклонена: %s", load_batch_id, exc)
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except (ParsingError, ReconciliationRejectedError) as exc:
         log.warning(
             "Сверка плана отклонена: файл=%r, load_batch_id=%s, причина=%s",
@@ -342,10 +359,16 @@ async def get_batch_rows(
     rows = await fetch_batch_rows(
         session, ids, limit=limit, offset=offset, plan_kind=plan_kind, indicator_code=indicator_code
     )
+    # F10: строки очищенных версий не попадают ни в `items`, ни в `total` (условие — в запросе,
+    # `queries`), поэтому их отсутствие обязано быть НАЗВАНО. Иначе «версия очищена» неотличимо
+    # от «версия была пустой». Отказа нет: в смешанной выборке одна очищенная версия не должна
+    # ломать просмотр остальных.
+    purged = await purged_batches(session, ids)
     return {
         "total": total,
         "limit": limit,
         "offset": offset,
+        "purged_batch_ids": [batch["id"] for batch in purged],
         "items": [batch_row_to_jsonable(r) for r in rows],
     }
 
@@ -393,7 +416,14 @@ async def export_batches(
     # показателя назывался «План выпуска» — та же ложь, что FR-012 уже устранил для имени файла,
     # только внутри самого файла.
     sheet_title = single_known_indicator or "Планы"
-    content = build_batches_workbook(rows, measure_columns=measure_columns, sheet_title=sheet_title)
+    # F10: если в выборке есть очищенная версия, книга получает лист «Очищенные версии». Без него
+    # файл выглядел бы полной выгрузкой запрошенных версий, хотя часть данных в него не попала.
+    content = build_batches_workbook(
+        rows,
+        measure_columns=measure_columns,
+        sheet_title=sheet_title,
+        purged_batches=await purged_batches(session, ids),
+    )
 
     # Имя файла — по содержимому (Р7, research.md R6): один показатель среди отобранных строк →
     # его слаг (тот же список, что уже использует `/template`); иначе — нейтральное имя. Замена
@@ -408,3 +438,149 @@ async def export_batches(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+def _purge_outcome_to_jsonable(outcome: PurgeOutcome) -> dict:
+    """Отчёт прогона удаления. Пять чисел последствия — обязательны в ОБОИХ режимах.
+
+    `batch` отдаётся целиком (а не только идентификатором): у оператора, который смотрит на
+    ответ, должно быть под рукой то, по чему он опознаёт версию — файл, год, вид плана. Копии в
+    журнале удалений при этом НЕТ: версия жива, и `JOIN` даёт эти поля всегда (data-model §2).
+    """
+    impact = outcome.impact
+    batch = outcome.batch
+    return {
+        "purge_id": outcome.purge_id,
+        "load_batch_id": outcome.load_batch_id,
+        "mode": outcome.mode,
+        "requested_by": outcome.requested_by,
+        "started_at": outcome.started_at.isoformat(),
+        "finished_at": outcome.finished_at.isoformat() if outcome.finished_at else None,
+        "chunk_rows": outcome.chunk_rows,
+        "resumed": outcome.resumed,
+        "impact": {
+            "rows_total": impact.rows_total,
+            "rows_in_current_plan": impact.rows_in_current_plan,
+            "tuples_reverting": impact.tuples_reverting,
+            "tuples_disappearing": impact.tuples_disappearing,
+            # Отдаётся ЯВНО, а не оставляется на вычитание получателю: именно по этому числу
+            # оператор отличает «убираю мусор» от «меняю действующий план».
+            "rows_shadowed": impact.rows_shadowed,
+        },
+        "rows_deleted": outcome.rows_deleted,
+        "batch": {
+            "source_file": batch.source_file,
+            "param_year": batch.param_year,
+            "param_plan_kind": batch.param_plan_kind,
+            "as_of": batch.as_of.isoformat() if batch.as_of else None,
+            # Объявленное при загрузке число строк, НЕ счётчик текущих: у очищенной версии здесь
+            # по-прежнему 420, и это не рассинхрон, а два разных факта.
+            "row_count": batch.row_count,
+            "loaded_at": batch.loaded_at.isoformat(),
+            "loaded_by": batch.loaded_by,
+            "rows_purged_at": (
+                batch.rows_purged_at.isoformat() if batch.rows_purged_at else None
+            ),
+        },
+    }
+
+
+@router.delete("/batches/{load_batch_id}", status_code=status.HTTP_200_OK)
+async def delete_plan_version(
+    load_batch_id: int,
+    confirm: bool = Query(
+        False, description="true — удалять строки; иначе сухой прогон, ничего не удаляется"
+    ),
+    chunk_rows: int | None = Query(None, ge=1, description="Размер порции удаления строк"),
+    resume: bool = Query(
+        False,
+        description="true — дочистить версию, прогон по которой был прерван (отметка стоит, "
+        "строки остались). Без флага такая версия даёт 409",
+    ),
+    user: CurrentUser = RequiredUser,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Удалить строки ОДНОЙ версии регистра. **Без `confirm=true` — сухой прогон** (F10).
+
+    Сухой прогон отвечает не «сколько строк в версии», а «что изменится у потребителя»: сколько
+    строк версии выигрывают правило «текущий план», сколько кортежей вернётся к более старой
+    версии, сколько исчезнет совсем и сколько строк удаляется незаметно (их уже перекрыла более
+    новая загрузка). Без этих чисел «удалить версию» и «изменить действующий план» неотличимы в
+    момент решения — а это разные по последствиям действия.
+
+    `confirm` по умолчанию **ложь**, и это не косметика: клиент, не знающий про параметр, обязан
+    получить предпросмотр. Утвердительная форма для опасного действия означает, что урезанный
+    или искажённый запрос может стать только безопаснее.
+
+    **Удаление по фильтру не поддерживается вовсе**: ни маски имени файла, ни диапазона дат, ни
+    списка версий. У необратимой операции не может быть широкого действия по умолчанию —
+    идентификатор обязателен, и `confirm=true` служит вторым независимым сигналом: опечатка в
+    идентификаторе даёт валидный запрос на НЕ ТУ версию.
+
+    Метаданные версии сохраняются всегда (принцип III): запись журнала загрузок остаётся со всеми
+    полями и получает отметку момента очистки. Кортежи удалённой версии автоматически
+    возвращаются к предыдущей версии или исчезают из плана — запрос потребителя при этом НЕ
+    меняется, поэтому и выбрано удаление строк, а не флаг деактивации версии.
+
+    `404` — версии нет (в журнал удалений ничего не пишется: прогона не было).
+
+    `409` — два разных состояния, и различать их важно: строки версии уже удалены (отметка стоит,
+    строк ноль) — отказ окончательный; либо отметка стоит, а строки остались — прогон идёт либо
+    был прерван. Второе лечится `resume=true`: тогда версия дочищается и помечается в отчёте
+    признаком `resumed`. Флаг обязателен именно потому, что «идёт» и «прервано» сервис различить не
+    может, и трактовать вызов как дочистку по умолчанию значило бы позволить второму прогону делить
+    строки с первым.
+
+    `422` — `chunk_rows` меньше 1 или больше настройки сервиса. Граница проверяется в ОБОИХ
+    режимах, хотя на сухой прогон размер порции не влияет: ранний отказ единой формы лучше, чем
+    запрос, который в одном режиме принимается, а в другом нет.
+    """
+    settings = get_settings()
+    if chunk_rows is not None and chunk_rows > settings.plan_purge_chunk_rows:
+        # Верхняя граница порции — не формальность (S3 ревью). Без неё клиент передаёт
+        # `chunk_rows=1000000` и получает удаление ОДНОЙ транзакцией, то есть ровно то, ради
+        # предотвращения чего порционность существует: порог эскалации блокировок MS SQL (~5000 на
+        # объект) и раздувание журнала ОБЩЕЙ платформенной БД. Настройка задаёт максимум, а не
+        # «значение по умолчанию, которое можно перебить»: ниже брать можно (диагностика, тесты),
+        # выше — нельзя.
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"chunk_rows не может превышать {settings.plan_purge_chunk_rows}: "
+            "большая порция снимает защиту от эскалации блокировок",
+        )
+    try:
+        target = await plan_version_purge(
+            session,
+            load_batch_id,
+            chunk_rows=chunk_rows if chunk_rows is not None else settings.plan_purge_chunk_rows,
+            resume=resume,
+        )
+    except PlanBatchNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except (PlanBatchAlreadyPurgedError, PlanPurgeAlreadyRunningError) as exc:
+        # Оба — конфликт с состоянием версии, а не вопрос прав и не «запрос не той формы».
+        log.warning("Удаление версии плана %s отклонено: %s", load_batch_id, exc)
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+    try:
+        outcome = await execute_purge(
+            session, target, confirm=confirm, requested_by=_loaded_by(user)
+        )
+    except PlanPurgeAlreadyRunningError as exc:
+        # Тот же `409`, что у повторного удаления: конфликт с состоянием версии, а не вопрос прав.
+        log.warning("Удаление версии плана %s отклонено: %s", load_batch_id, exc)
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    log.info(
+        "Прогон удаления версии плана %s: режим=%s, строк=%s, в текущем плане=%s, вернётся=%s, "
+        "исчезнет=%s, незаметно=%s, удалено=%s, дочистка=%s",
+        outcome.load_batch_id,
+        outcome.mode,
+        outcome.impact.rows_total,
+        outcome.impact.rows_in_current_plan,
+        outcome.impact.tuples_reverting,
+        outcome.impact.tuples_disappearing,
+        outcome.impact.rows_shadowed,
+        outcome.rows_deleted,
+        outcome.resumed,
+    )
+    return _purge_outcome_to_jsonable(outcome)

@@ -292,7 +292,14 @@ def test_new_load_batch_columns_match_the_models(migrated_db, tmp_path) -> None:
             assert from_migration["columns"][column] == from_models["columns"][column]
         assert from_migration["foreign_keys"] == from_models["foreign_keys"]
         assert from_migration["pk"] == from_models["pk"]
-        assert set(from_migration["columns"]) == set(from_models["columns"])
+        # Состав колонок сверяется НА МОМЕНТ `0004`, поэтому колонки, добавленные ПОЗЖЕ, из
+        # сравнения исключаются: модель всегда описывает состояние после ВСЕХ миграций, а этот
+        # тест — состояние после четвёртой. Без исключения он краснел бы при каждом следующем
+        # расширении `load_batch`, проверяя не своё поведение, а календарь. Та же дисциплина, что
+        # у канонов `*_AFTER_0003` в `tests/fixtures_planning.py` и у явной целевой ревизии в
+        # тестах миграций.
+        added_after_0004 = {"rows_purged_at"}  # F10, миграция 0007
+        assert set(from_migration["columns"]) == set(from_models["columns"]) - added_after_0004
 
         # Явно фиксируем известное расхождение, чтобы оно не «рассосалось» незамеченным.
         assert from_migration["columns"]["id"] == ("BIGINT", False)

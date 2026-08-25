@@ -65,6 +65,16 @@ class ReconciliationRejectedError(Exception):
         return self.message
 
 
+class ReconciliationPurgedError(ReconciliationRejectedError):
+    """Строки версии удалены (или удаляются) — сверять файл не с чем (F10).
+
+    Подкласс `ReconciliationRejectedError` НАМЕРЕННО: роутер перехватывает этот тип РАНЬШЕ общей
+    ветки и отдаёт `409` (конфликт с состоянием версии, а не «запрос не той формы»). Но если новый
+    обработчик когда-нибудь забудет его перехватить, сработает существующая ветка `400` — понятный
+    отказ, а не `500`. Тот же приём безопасного исхода по умолчанию, что `confirm=False` у удаления.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class RegistryRow:
     """Срез строки текущей версии регистра, нужный сверке — не ORM-объект.
@@ -500,6 +510,19 @@ async def run_reconciliation(
     `status`. НЕ пишет в БД (FR-011).
     """
     batch = await fetch_load_batch_or_404(session, load_batch_id)
+    if batch.rows_purged_at is not None:
+        # F10, найдено гейтом `/speckit-review` (M1). Сверка очищенной версии обязана отказывать
+        # ЯВНО, а не выдавать правдоподобный отчёт. Без этой проверки было два неверных исхода, и
+        # оба хуже отказа: у полностью очищенной версии `_batch_indicator` не находил ни одной
+        # строки и говорил «версия ссылается на несогласованный набор показателей (0 различных
+        # значений)» — оператор искал бы рассинхрон данных там, где его нет; у версии, которая
+        # ОЧИЩАЕТСЯ (отметка стоит, часть строк ещё есть), сверка сравнивала бы файл с частично
+        # разрушенным регистром и выдавала отчёт о расхождениях без указания причины. Ровно то
+        # «неполное как полное», против которого написана F10, только на другом пути чтения.
+        raise ReconciliationPurgedError(
+            f"Строки версии {load_batch_id} удалены ({batch.rows_purged_at.isoformat()}): "
+            "сверка невозможна — сравнивать файл не с чем"
+        )
     # `param_plan_kind` пришёл из БД как `str` (колонка `Unicode`), но значение гарантированно
     # одно из двух литералов — их же писал `/load` через ту же валидацию формы (FastAPI `Literal`).
     plan_kind = cast(PlanKind, batch.param_plan_kind)
@@ -632,6 +655,7 @@ def report_to_jsonable(report: ReconciliationReport) -> dict[str, Any]:
 __all__ = [
     "AggregateCheck",
     "ReconciliationNotFoundError",
+    "ReconciliationPurgedError",
     "ReconciliationRejectedError",
     "ReconciliationReport",
     "RegistryRow",

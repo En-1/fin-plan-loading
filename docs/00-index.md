@@ -14,6 +14,23 @@
 | [runbooks/deploy.md](runbooks/deploy.md) | Выкладка, откат, типовые сбои |
 | [runbooks/database.md](runbooks/database.md) | Учётные записи СУБД, миграции, ротация паролей |
 
+## Процесс
+
+| Документ | О чём |
+|---|---|
+| [roadmap.md](roadmap.md) | Эпик → фичи: риск `[=]`/`[Δ]`, маршрут, окна, модель, статусы |
+| [backlog.md](backlog.md) | Отложенные находки: с измеренным эффектом / косметика. Планирующий чат читает при декомпозиции |
+| [process/planning-handoff.md](process/planning-handoff.md) | Передача **роли** планирующего чата: цикл работы, чего агент не может, как писать промпты, грабли |
+| [process/testing-baseline.md](process/testing-baseline.md) | Команды, golden-master, «одна команда — одно число» |
+| [task-specs/](task-specs/) | Постановки и заключения (`*.review.md`) на чужие ТЗ |
+| [skeleton-map.md](skeleton-map.md) | Что где лежит в скелете сервиса |
+| [consumer-guide.md](consumer-guide.md) | Как потребители читают регистры |
+| `gates/` | Вердикты гейтов (`<NNN>-verify.md`, `<NNN>-review.md`); появляются по ходу работы |
+| `handoff/` | Заморозка и передача состояния **окна** (не роли); появляются по ходу работы |
+
+Шаблоны вердикта и заморозки — [../templates/gate-verdict-template.md](../templates/gate-verdict-template.md)
+и [../templates/handoff-template.md](../templates/handoff-template.md).
+
 ## С чего начать
 
 1. Прочитать [project-profile.md](project-profile.md) — рамки задачи.

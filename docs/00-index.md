@@ -20,7 +20,9 @@
 |---|---|
 | [roadmap.md](roadmap.md) | Эпик → фичи: риск `[=]`/`[Δ]`, маршрут, окна, модель, статусы |
 | [backlog.md](backlog.md) | Отложенные находки: с измеренным эффектом / косметика. Планирующий чат читает при декомпозиции |
-| [process/planning-handoff.md](process/planning-handoff.md) | Передача **роли** планирующего чата: цикл работы, чего агент не может, как писать промпты, грабли |
+| [process/planning-handoff.md](process/planning-handoff.md) | Передача **роли** планирующего чата: цикл работы, чего агент не может, как писать промпты, грабли. **Ведётся непрерывно**; в шапке — пороги ротации |
+| [../templates/planning-chat-prompt.md](../templates/planning-chat-prompt.md) | Стартовый промпт планирующего чата |
+| [../templates/planning-handoff-template.md](../templates/planning-handoff-template.md) | Канон структуры записки (составлен по этой записке) |
 | [process/testing-baseline.md](process/testing-baseline.md) | Команды, golden-master, «одна команда — одно число» |
 | [task-specs/](task-specs/) | Постановки и заключения (`*.review.md`) на чужие ТЗ |
 | [skeleton-map.md](skeleton-map.md) | Что где лежит в скелете сервиса |

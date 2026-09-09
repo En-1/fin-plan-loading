@@ -93,9 +93,9 @@ _Технические, временные, бизнес-правила. Есл
 
 ## Риск
 
-_Маркер `[=]` или `[Δ]`. Канон — [CLAUDE.md](../CLAUDE.md), раздел «Планирование и роадмап»;
-легенда — [docs/roadmap.md](../docs/roadmap.md). Своей `risk-classification.md` в проекте нет
-(запись в [docs/backlog.md](../docs/backlog.md))._
+_Маркер `[=]` или `[Δ]`. Правило выбора и пограничные случаи проекта —
+[docs/process/risk-classification.md](../docs/process/risk-classification.md); от маркера зависит
+состав гейтов._
 
 -
 

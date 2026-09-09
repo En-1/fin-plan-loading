@@ -18,14 +18,17 @@
 
 | Документ | О чём |
 |---|---|
-| [roadmap.md](roadmap.md) | Эпик → фичи: риск `[=]`/`[Δ]`, маршрут, окна, модель, статусы |
+| [roadmap.md](roadmap.md) | Эпик → шаги: открытые целиком, закрытые строкой; риск, маршрут, состав пачки, модель |
+| [acceptance-log.md](acceptance-log.md) | Журнал приёмок закрытых шагов: контрольные цифры, решения оператора, снятые блокеры. Читается точечно |
+| [process/risk-classification.md](process/risk-classification.md) | Маркеры `[=]`/`[Δ]`: правило выбора и пограничные случаи. От маркера зависит состав гейтов |
 | [backlog.md](backlog.md) | Отложенные находки: с измеренным эффектом / косметика. Планирующий чат читает при декомпозиции |
-| [process/planning-handoff.md](process/planning-handoff.md) | Передача **роли** планирующего чата: цикл работы, чего агент не может, как писать промпты, грабли. **Ведётся непрерывно**; в шапке — пороги ротации |
+| [process/planning-handoff.md](process/planning-handoff.md) | Передача **роли** планирующего чата: цикл работы, чего агент не может, как писать промпты, грабли, §8 — правила ведения плана. **Ведётся непрерывно**; сигналы ротации — в шапке |
 | [../templates/planning-chat-prompt.md](../templates/planning-chat-prompt.md) | Стартовый промпт планирующего чата |
 | [../templates/planning-handoff-template.md](../templates/planning-handoff-template.md) | Канон структуры записки (составлен по этой записке) |
 | [process/testing-baseline.md](process/testing-baseline.md) | Команды, golden-master, «одна команда — одно число» |
 | [task-specs/](task-specs/) | Постановки и заключения (`*.review.md`) на чужие ТЗ |
 | [skeleton-map.md](skeleton-map.md) | Что где лежит в скелете сервиса |
+| [pitfalls.md](pitfalls.md) | Грабли, на которые уже наступали. Указатель — в `CLAUDE.md`, детали здесь |
 | [consumer-guide.md](consumer-guide.md) | Как потребители читают регистры |
 | `gates/` | Вердикты гейтов (`<NNN>-verify.md`, `<NNN>-review.md`); появляются по ходу работы |
 | `handoff/` | Заморозка и передача состояния **окна** (не роли); появляются по ходу работы |

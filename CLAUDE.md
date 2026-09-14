@@ -91,8 +91,11 @@ scaffolding spec-kit — в `.specify/` (шаблоны, скрипты, `memory
 
 **Цикл гейтов конечен.** Заморозка → прогон → при `FAIL` одна волна правок, в которую входят и
 `must_fix`, и косметика → один перезапуск. При `PASS` не правится ничего: правка после `PASS` обнуляет
-`PASS` и стоит целый цикл. **Предел — два прогона**; третий не назначается, это сигнал перенарезать
-фичу (решает планирующий чат).
+`PASS` и стоит целый цикл. **Предел — два прогона**; третий не назначается. Третий круг — сигнал, что
+**мандат был размытым**: гейт находит то, чего в предмете не было. Лечится уточнением мандата;
+перенарезка фичи — лишь один из вариантов и не первый. Остаток выносится **одной пачкой** в следующее
+окно, а не по строке на находку: `should_fix` идёт в [docs/backlog.md](docs/backlog.md) и становится
+работой при следующей декомпозиции.
 
 **Вердикт гейта — закоммиченный файл** `docs/gates/<NNN>-<gate>.md`
 ([шаблон](templates/gate-verdict-template.md)). Отчёт в чате вердиктом не является: чаты не делят
@@ -101,6 +104,28 @@ scaffolding spec-kit — в `.specify/` (шаблоны, скрипты, `memory
 
 Мутационное зондирование и adversarial-тесты — **задача реализации** в `tasks.md` со своим критерием
 приёмки, а не работа гейта.
+
+## Входной набор фиче-чата
+
+Холодный старт оплачивается на каждом ходу окна, поэтому список делится по времени, когда документ
+реально нужен.
+
+**На входе:** `CLAUDE.md` (загружается сам) · `ai/constraints.md` · `ai/allowed-tools.md` ·
+`ai/anti-patterns.md` · `ai/escalation-rules.md` · `ai/output-format.md` · **бриф окна** ·
+**строка роадмапа и документы, названные в брифе** · свежая заморозка, если окно продолжает предыдущее.
+
+**По надобности:** остальные предметные документы · [docs/00-index.md](docs/00-index.md), если нужна
+навигация · `ai/gitlab-work-items.md`, когда заводим issue.
+Предметные документы проекта: [docs/project-profile.md](docs/project-profile.md) ·
+[docs/architecture-brief.md](docs/architecture-brief.md) · [docs/skeleton-map.md](docs/skeleton-map.md) ·
+[docs/deployment-profile.md](docs/deployment-profile.md) ·
+[docs/process/testing-baseline.md](docs/process/testing-baseline.md) ·
+[docs/consumer-guide.md](docs/consumer-guide.md) · [docs/pitfalls.md](docs/pitfalls.md) ·
+[docs/adr/](docs/adr) · `docs/runbooks/` · [docs/service-catalog-entry.yml](docs/service-catalog-entry.yml).
+
+**Перед сдачей:** `ai/self-checks.md` · чек-лист ревью.
+
+**Фиче-чат не читает:** чужие вердикты и чужие брифы — они про другие окна.
 
 ## Окна, контекст и мандат
 

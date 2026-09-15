@@ -12,13 +12,14 @@ cp -r skills/* <new-project>/.claude/skills/
 
 После копирования скиллы становятся доступны как `/speckit-*`, `/gitlab-issue`, и автоматически используются в рамках spec-driven потока.
 
-## Состав (14 скиллов)
+## Состав (15 скиллов)
 
-### Ядро spec-driven (8)
+### Ядро spec-driven (9)
 
 | Скилл | Когда вызывать |
 |---|---|
 | [speckit-constitution](speckit-constitution/SKILL.md) | Один раз при старте проекта — зафиксировать принципы. |
+| [speckit-init-env](speckit-init-env/SKILL.md) | Один раз при старте проекта (или при добавлении нового инструмента в стек) — создать/проверить ignore-файлы. Не часть `/speckit.implement`. |
 | [speckit-specify](speckit-specify/SKILL.md) | Старт каждой новой фичи — превратить описание в `spec.md`. |
 | [speckit-clarify](speckit-clarify/SKILL.md) | После `specify` — до 5 уточняющих вопросов в `spec.md`. |
 | [speckit-plan](speckit-plan/SKILL.md) | После `clarify` — `research.md` с выбором стека, `data-model.md`, контракты. |
@@ -32,7 +33,7 @@ cp -r skills/* <new-project>/.claude/skills/
 | Скилл | Когда вызывать |
 |---|---|
 | [speckit-git-initialize](speckit-git-initialize/SKILL.md) | Один раз при старте — инициализировать git-репозиторий. |
-| [speckit-git-feature](speckit-git-feature/SKILL.md) | Старт новой фичи — создать feature-ветку от `develop`. |
+| [speckit-git-feature](speckit-git-feature/SKILL.md) | Старт новой фичи — рабочая ветка (опционально; в модели двух контуров можно работать прямо в `main` форка). |
 | [speckit-git-commit](speckit-git-commit/SKILL.md) | Хук `after_*` — авто-коммит после spec-kit команд (настраивается в `git-config.yml`). |
 | [speckit-git-validate](speckit-git-validate/SKILL.md) | Перед MR — проверить имя текущей ветки. |
 | [speckit-git-remote](speckit-git-remote/SKILL.md) | Служебный — определить URL origin для интеграций. |
@@ -58,3 +59,5 @@ cp -r skills/* <new-project>/.claude/skills/
 
 - Ядро `speckit-*` и git-обвязка — `github/spec-kit` (см. `metadata.author` в каждом SKILL.md).
 - `gitlab-issue` — внутренняя сборка, адаптирована под GitLab API и наш формат задач.
+- `speckit-init-env` — не из апстрима: выделен из `speckit-implement` (Ш7, эпик «расход
+  лимитов»). Расхождения с пиновым upstream spec-kit и что делать при ре-init — [DIVERGENCE.md](DIVERGENCE.md).

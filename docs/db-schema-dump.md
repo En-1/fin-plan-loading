@@ -13,9 +13,9 @@
 
 | MCP-сервер | База | Сервер СУБД | Логин | Роль для проекта |
 |---|---|---|---|---|
-| `mssql` | `app_fin_plan_db` | `SRV-DEV` (MS SQL Server 2019, 15.0.2000.5) | `fin_plan_ro` | **своя БД сервиса** — единственная, которую читает/пишет код `fin-plan` (`docs/architecture-brief.md`) |
-| `mssql_src` | `bigsoft5_bi_storage` | `POWERBIDB\POWERBIDB` (MS SQL Server 2019, 15.0.2000.5) | `readerai3` | внешний источник (1С): зеркало-справочник `dict_analytic_group` заполнено разовым seed'ом из `Справочники.АналитическиеГруппы` в миграции `0002` — не runtime-запросом |
-| `mssql_src` | `eagle_bi_storage` | `POWERBIDB\POWERBIDB` (MS SQL Server 2019, 15.0.2000.5) | `readerai3` | назначение для проекта не установлено — видна тем же логином, ни в одной миграции и ни в `docs/architecture-brief.md` не упомянута |
+| `mssql` | `app_fin_plan_db` | `SRV-DEV` (MS SQL Server 2019, 15.0.2000.5) | read-only, см. `.mcp.json` | **своя БД сервиса** — единственная, которую читает/пишет код `fin-plan` (`docs/architecture-brief.md`) |
+| `mssql_src` | `bigsoft5_bi_storage` | `POWERBIDB\POWERBIDB` (MS SQL Server 2019, 15.0.2000.5) | read-only, см. `.mcp.json` | внешний источник (1С): зеркало-справочник `dict_analytic_group` заполнено разовым seed'ом из `Справочники.АналитическиеГруппы` в миграции `0002` — не runtime-запросом |
+| `mssql_src` | `eagle_bi_storage` | `POWERBIDB\POWERBIDB` (MS SQL Server 2019, 15.0.2000.5) | read-only, см. `.mcp.json` | назначение для проекта не установлено — видна тем же логином, ни в одной миграции и ни в `docs/architecture-brief.md` не упомянута |
 
 Баз всего: **3** (не считая системных).
 

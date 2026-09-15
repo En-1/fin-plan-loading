@@ -8,6 +8,7 @@
 | [deployment-profile.md](deployment-profile.md) | Как и куда разворачивается, переменные, наблюдаемость |
 | [architecture-brief.md](architecture-brief.md) | Архитектура: слои, потоки, интеграции |
 | [service-catalog-entry.yml](service-catalog-entry.yml) | Карточка сервиса для каталога (business + tech) |
+| [db-schema-dump.md](db-schema-dump.md) | Механический снимок схемы БД (таблицы/колонки, без данных) для пакета `scripts/export-external-context.sh` |
 | [adr/0001-identity-retail-users.md](adr/0001-identity-retail-users.md) | Почему авторизация вынесена в retail_users |
 | [adr/0002-mssql-app-db.md](adr/0002-mssql-app-db.md) | Почему БД приложения — MS SQL Server |
 | [adr/0003-spa-inside-service.md](adr/0003-spa-inside-service.md) | Почему SPA собирается и отдаётся тем же сервисом |

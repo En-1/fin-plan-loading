@@ -33,6 +33,7 @@ Thumbs.db
 .claude/*
 !.claude/skills/
 !.claude/hooks/
+!.claude/agents/
 
 # --- MCP (содержит секрет БД) — не коммитим ---
 .mcp.json

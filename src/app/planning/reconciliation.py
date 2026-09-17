@@ -85,7 +85,7 @@ class RegistryRow:
 
     F9.2: все четыре меры — `Decimal | None`, как в самом регистре (не только масса): показатель
     строки определяет, какие из них заполнены (`measures.BLOCK_LAYOUT_MEASURE` для блочных
-    раскладок, все три для «Плана продаж»).
+    раскладок, все три для «Плана продаж»). F11.1: пятая мера `mass_fine_g` — та же схема.
     """
 
     period: date
@@ -96,6 +96,7 @@ class RegistryRow:
     revenue: Decimal | None
     margin: Decimal | None
     turnover_months: Decimal | None
+    mass_fine_g: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +212,7 @@ async def fetch_current_registry_rows(
         current.c.revenue,
         current.c.margin,
         current.c.turnover_months,
+        current.c.mass_fine_g,
     ).where(
         current.c.plan_kind_code == plan_kind_code,
         current.c.indicator_code == indicator_code,
@@ -244,6 +246,7 @@ async def fetch_current_registry_rows(
             revenue=row.revenue,
             margin=row.margin,
             turnover_months=row.turnover_months,
+            mass_fine_g=row.mass_fine_g,
         )
         for row in rows
     ]

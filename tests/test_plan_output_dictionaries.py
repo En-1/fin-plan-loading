@@ -89,7 +89,7 @@ async def test_dictionaries_indicator_measure_matches_declaration(planning_clien
     by_indicator = {entry["indicator_code"]: entry["measure_codes"] for entry in body["indicator_measure"]}
     assert by_indicator == expected
     # Снимок §2.1 consumer-guide.md — держим тест привязанным к документу, не только к фикстуре.
-    assert by_indicator["План выпуска"] == ["mass_g"]
+    assert by_indicator["План выпуска"] == ["mass_g", "mass_fine_g"]
     assert by_indicator["План остатков"] == ["mass_g"]
     assert by_indicator["План оборачиваемости"] == ["turnover_months"]
     assert by_indicator["План продаж"] == ["mass_g", "revenue", "margin"]

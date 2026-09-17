@@ -20,7 +20,12 @@ DIRECTION_NAMES = {name for code, name in DICT_DIRECTIONS if code != "Итого
 
 
 async def test_template_annual_structure_matches_active_dictionaries(planning_client, auth_headers):
-    r = await planning_client.get(f"{TEMPLATE_URL}?plan_kind=Годовой", headers=auth_headers)
+    """F11.1: годовой шаблон «Плана выпуска» — плоский, предзаполняет декартово произведение
+    направление × группа × месяц (действующее заключение F11, раздел 10.4); заменяет прежнюю
+    проверку блочной структуры (research.md R9 — принятая односторонняя дверь)."""
+    r = await planning_client.get(
+        f"{TEMPLATE_URL}?plan_kind=Годовой&year=2026", headers=auth_headers
+    )
     assert r.status_code == 200
     assert r.headers["content-type"].startswith(
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -29,42 +34,49 @@ async def test_template_annual_structure_matches_active_dictionaries(planning_cl
 
     workbook = load_workbook(BytesIO(r.content))
     sheet = workbook.active
-    first_col = [row[0].value for row in sheet.iter_rows()]
-    direction_headers = [v for v in first_col if v in DIRECTION_NAMES]
-    assert set(direction_headers) == DIRECTION_NAMES
-    # Сентинел «Итого» — не блок годового шаблона (только для оперативного).
-    assert "Итого" not in first_col
-    # Каждая группа встречается ровно один раз в каждом блоке направления.
-    group_occurrences = [v for v in first_col if v in GROUP_NAMES]
-    assert len(group_occurrences) == len(DIRECTION_NAMES) * len(GROUP_NAMES)
+    headers = [c.value for c in sheet[1]]
+    assert headers == [
+        "Период", "Направление", "Вид договора", "Аналитическая группа", "Масса",
+        "Масса в чистоте",
+    ]
+    directions_col = {row[1].value for row in sheet.iter_rows(min_row=2)}
+    groups_col = {row[3].value for row in sheet.iter_rows(min_row=2)}
+    assert directions_col == DIRECTION_NAMES
+    assert groups_col == GROUP_NAMES
+    assert sheet.max_row - 1 == len(DIRECTION_NAMES) * len(GROUP_NAMES) * 12
 
 
 async def test_template_operational_structure_matches_active_dictionaries(
     planning_client, auth_headers
 ):
-    r = await planning_client.get(f"{TEMPLATE_URL}?plan_kind=Оперативный", headers=auth_headers)
+    """F11.1: оперативный шаблон «Плана выпуска» — плоский, БЕЗ колонки «Направление» (сентинел
+    «Итого» программный, research.md R3)."""
+    r = await planning_client.get(
+        f"{TEMPLATE_URL}?plan_kind=Оперативный&year=2026", headers=auth_headers
+    )
     assert r.status_code == 200
 
     workbook = load_workbook(BytesIO(r.content))
     sheet = workbook.active
-    header_row = [c.value for c in sheet[1]]
-    assert header_row[0] is None  # столбец A шапки пуст — без направления
-    assert "Январь" in header_row and "Декабрь" in header_row
+    headers = [c.value for c in sheet[1]]
+    assert headers == ["Период", "Аналитическая группа", "Масса", "Масса в чистоте"]
 
-    group_rows = [row[0].value for row in sheet.iter_rows(min_row=2) if row[0].value is not None]
-    assert set(group_rows) == GROUP_NAMES
-    assert len(group_rows) == len(GROUP_NAMES)
+    groups_col = {row[1].value for row in sheet.iter_rows(min_row=2)}
+    assert groups_col == GROUP_NAMES
+    assert sheet.max_row - 1 == len(GROUP_NAMES) * 12
 
 
 async def test_template_annual_round_trips_through_parser(planning_client, auth_headers):
-    r = await planning_client.get(f"{TEMPLATE_URL}?plan_kind=Годовой", headers=auth_headers)
+    r = await planning_client.get(
+        f"{TEMPLATE_URL}?plan_kind=Годовой&year=2026", headers=auth_headers
+    )
     workbook = load_workbook(BytesIO(r.content))
     sheet = workbook.active
 
     filled = 0
-    for row in sheet.iter_rows():
-        if row[0].value in GROUP_NAMES:
-            row[1].value = 10.5  # Январь
+    for row in sheet.iter_rows(min_row=2):
+        if row[1].value in DIRECTION_NAMES and row[0].value.month == 1:  # январь
+            row[4].value = 10.5  # Масса
             filled += 1
 
     buffer = BytesIO()
@@ -80,14 +92,16 @@ async def test_template_annual_round_trips_through_parser(planning_client, auth_
 
 
 async def test_template_operational_round_trips_through_parser(planning_client, auth_headers):
-    r = await planning_client.get(f"{TEMPLATE_URL}?plan_kind=Оперативный", headers=auth_headers)
+    r = await planning_client.get(
+        f"{TEMPLATE_URL}?plan_kind=Оперативный&year=2026", headers=auth_headers
+    )
     workbook = load_workbook(BytesIO(r.content))
     sheet = workbook.active
 
     filled = 0
     for row in sheet.iter_rows(min_row=2):
-        if row[0].value in GROUP_NAMES:
-            row[1].value = 5  # Январь
+        if row[0].value.month == 1:  # январь — одна строка на группу
+            row[2].value = 5  # Масса
             filled += 1
 
     buffer = BytesIO()
@@ -98,7 +112,8 @@ async def test_template_operational_round_trips_through_parser(planning_client, 
     )
     assert len(rows) == filled == len(GROUP_NAMES)
     assert {row.analytic_group_code for row in rows} == GROUP_NAMES
-    # Без файла-баннера/строки «На ДД.ММ» — сентинел «Итого» и as_of=None (research.md R2).
+    # Сентинел «Итого» программный, не из файла (research.md R3); строка «На ДД.ММ» в шаблоне
+    # не предзаполняется, поэтому as_of=None.
     assert {row.direction_code for row in rows} == {"Итого"}
     assert meta.as_of is None
 
@@ -157,4 +172,4 @@ async def test_template_empty_dictionaries_returns_200_without_data_rows(client,
     assert r.status_code == 200
     workbook = load_workbook(BytesIO(r.content))
     sheet = workbook.active
-    assert sheet.max_row == 1  # только строка шапки месяцев
+    assert sheet.max_row == 1  # только строка шапки (F11.1: плоская, без строк-групп)

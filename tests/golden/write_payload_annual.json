@@ -19,7 +19,8 @@
       "mass_g": "100.01",
       "revenue": null,
       "margin": null,
-      "turnover_months": null
+      "turnover_months": null,
+      "mass_fine_g": "95.00"
     },
     {
       "period": "2026-02-01",
@@ -31,7 +32,8 @@
       "mass_g": "200.00",
       "revenue": null,
       "margin": null,
-      "turnover_months": null
+      "turnover_months": null,
+      "mass_fine_g": null
     },
     {
       "period": "2026-01-01",
@@ -43,7 +45,8 @@
       "mass_g": "50.10",
       "revenue": null,
       "margin": null,
-      "turnover_months": null
+      "turnover_months": null,
+      "mass_fine_g": null
     },
     {
       "period": "2026-02-01",
@@ -55,7 +58,8 @@
       "mass_g": "60.24",
       "revenue": null,
       "margin": null,
-      "turnover_months": null
+      "turnover_months": null,
+      "mass_fine_g": null
     },
     {
       "period": "2026-01-01",
@@ -67,7 +71,8 @@
       "mass_g": "10.00",
       "revenue": null,
       "margin": null,
-      "turnover_months": null
+      "turnover_months": null,
+      "mass_fine_g": "8.00"
     },
     {
       "period": "2026-02-01",
@@ -79,7 +84,8 @@
       "mass_g": "20.00",
       "revenue": null,
       "margin": null,
-      "turnover_months": null
+      "turnover_months": null,
+      "mass_fine_g": null
     },
     {
       "period": "2026-01-01",
@@ -91,7 +97,8 @@
       "mass_g": "5.00",
       "revenue": null,
       "margin": null,
-      "turnover_months": null
+      "turnover_months": null,
+      "mass_fine_g": null
     },
     {
       "period": "2026-01-01",
@@ -103,7 +110,8 @@
       "mass_g": "1.23",
       "revenue": null,
       "margin": null,
-      "turnover_months": null
+      "turnover_months": null,
+      "mass_fine_g": null
     },
     {
       "period": "2026-02-01",
@@ -115,7 +123,8 @@
       "mass_g": "2.00",
       "revenue": null,
       "margin": null,
-      "turnover_months": null
+      "turnover_months": null,
+      "mass_fine_g": null
     }
   ]
 }

@@ -28,6 +28,7 @@ def _load_migration(filename: str) -> ModuleType:
 
 
 MIGRATION_0006 = _load_migration("0006_contract_type_and_measures.py")
+MIGRATION_0008 = _load_migration("0008_mass_fine_measure.py")
 
 REGISTER_TABLES = {
     "dict_plan_indicator",
@@ -145,7 +146,7 @@ def test_measure_columns_have_declared_precision() -> None:
     граблей, что `UnicodeText → NTEXT`.
     """
     cols = PlanOutputFact.__table__.c
-    for name in ("mass_g", "revenue", "margin"):
+    for name in ("mass_g", "revenue", "margin", "mass_fine_g"):
         assert (cols[name].type.precision, cols[name].type.scale) == (18, 2), name
     assert (cols.turnover_months.type.precision, cols.turnover_months.type.scale) == (9, 2)
 
@@ -153,7 +154,7 @@ def test_measure_columns_have_declared_precision() -> None:
 def test_measures_are_optional_and_contract_type_is_not() -> None:
     """Мера может отсутствовать (отсутствие != ноль); вид договора заполнен всегда."""
     cols = PlanOutputFact.__table__.c
-    for name in ("mass_g", "revenue", "margin", "turnover_months"):
+    for name in ("mass_g", "revenue", "margin", "turnover_months", "mass_fine_g"):
         assert cols[name].nullable is True, name
     assert cols.contract_type_code.nullable is False
 
@@ -166,9 +167,12 @@ def test_measure_codes_match_register_columns() -> None:
     """
     columns = set(PlanOutputFact.__table__.c.keys())
     assert set(measures.MEASURE_CODES) <= columns
-    declared = {measure for _, measure in MIGRATION_0006.INDICATOR_MEASURES}
+    declared = {measure for _, measure in MIGRATION_0006.INDICATOR_MEASURES} | {
+        MIGRATION_0008.MEASURE_CODE
+    }
     assert declared <= set(measures.MEASURE_CODES)
-    assert {code for code, *_ in MIGRATION_0006.MEASURES} == set(measures.MEASURE_CODES)
+    seeded_codes = {code for code, *_ in MIGRATION_0006.MEASURES} | {MIGRATION_0008.MEASURE_CODE}
+    assert seeded_codes == set(measures.MEASURE_CODES)
 
 
 def test_default_contract_type_matches_schema_default() -> None:
@@ -207,11 +211,13 @@ def test_measure_metadata_lives_in_data_only() -> None:
     assert not hasattr(measures, "MEASURE_UNIT")
     assert not hasattr(measures, "MEASURE_IS_ADDITIVE")
     seeded_units = {code: unit for code, _, unit, _ in MIGRATION_0006.MEASURES}
+    seeded_units[MIGRATION_0008.MEASURE_CODE] = MIGRATION_0008.MEASURE_UNIT
     assert seeded_units == {
         "mass_g": "грамм",
         "revenue": "рубль",
         "margin": "рубль",
         "turnover_months": "месяц",
+        "mass_fine_g": "грамм",
     }
 
 

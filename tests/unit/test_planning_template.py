@@ -51,21 +51,37 @@ def test_block_template_excludes_osp_for_new_indicators(indicator: str) -> None:
     assert "ВЭД" in direction_labels  # фильтр не выкинул остальные направления
 
 
-def test_block_template_for_plan_vypuska_still_includes_osp() -> None:
-    """«План выпуска» — уже развёрнутый показатель (F7.2): эта фича не меняет состав направлений
-    его шаблона (regression guard рядом с `tests/test_plan_output_template.py::
-    test_template_annual_structure_matches_active_dictionaries`)."""
+def test_flat_output_annual_template_prefills_cartesian_product() -> None:
+    """F11.1: «План выпуска» больше не блочный (research.md R9 — принятая односторонняя дверь,
+    заменяет `test_block_template_for_plan_vypuska_still_includes_osp`) — годовой шаблон
+    предзаполняет период/направление/группу декартовым произведением, оставляя обе меры пустыми
+    (действующее заключение F11, раздел 10.4)."""
     content = build_plan_template(
-        "Годовой", indicator="План выпуска", directions=_DIRECTIONS, analytic_groups=_GROUPS
+        "Годовой",
+        indicator="План выпуска",
+        directions=_DIRECTIONS,
+        analytic_groups=_GROUPS,
+        year=YEAR,
     )
     sheet = _open(content).active
-    direction_labels = {
-        cell.value
-        for row in sheet.iter_rows(min_col=1, max_col=1)
-        for cell in row
-        if isinstance(cell.value, str)
-    }
-    assert "ОСП" in direction_labels
+    headers = [cell.value for cell in next(sheet.iter_rows(min_row=1, max_row=1))]
+    assert headers == [
+        "Период",
+        "Направление",
+        "Вид договора",
+        "Аналитическая группа",
+        "Масса",
+        "Масса в чистоте",
+    ]
+    assert sheet.max_row - 1 == len(_DIRECTIONS) * len(_GROUPS) * 12
+    first_data_row = next(sheet.iter_rows(min_row=2, max_row=2))
+    period, direction, contract_type, group, mass, fineness = (c.value for c in first_data_row)
+    period_date = period.date() if hasattr(period, "date") else period
+    assert period_date == date(YEAR, 1, 1)
+    assert direction in _DIRECTIONS
+    assert contract_type is None
+    assert group in _GROUPS
+    assert mass is None and fineness is None
 
 
 def test_sales_template_has_expected_flat_headers() -> None:
@@ -92,7 +108,11 @@ def test_sales_template_has_expected_flat_headers() -> None:
 )
 def test_filled_template_round_trips_through_parser(indicator: str) -> None:
     content = build_plan_template(
-        "Годовой", indicator=indicator, directions=_DIRECTIONS, analytic_groups=_GROUPS
+        "Годовой",
+        indicator=indicator,
+        directions=_DIRECTIONS,
+        analytic_groups=_GROUPS,
+        year=YEAR,
     )
     workbook = _open(content)
     sheet = workbook.active
@@ -100,6 +120,11 @@ def test_filled_template_round_trips_through_parser(indicator: str) -> None:
     if indicator == "План продаж":
         sheet.append([date(YEAR, 1, 15), "ВЭД", "С покупателем", "Бриллианты", 100, 250, 25])
         sheet.append([date(YEAR, 2, 10), "Розница", "С давальцем", "Массовка", 50, 120, -5])
+    elif indicator == "План выпуска":
+        # F11.1: ключевые колонки УЖЕ предзаполнены декартовым произведением (строка 2 — первая
+        # комбинация направление/группа/январь); оператор вносит только значения мер.
+        sheet["E2"] = 111.11
+        sheet["F2"] = 95.00
     else:
         # Строка 1 — первый блок-направление + месяцы; строка 2 — первая группа блока.
         sheet["B2"] = 111.11
@@ -116,3 +141,27 @@ def test_filled_template_round_trips_through_parser(indicator: str) -> None:
     assert rows
     assert meta.skipped_preamble == ()
     assert all(row.indicator_code == indicator for row in rows)
+
+
+def test_operational_output_template_round_trips_without_direction_column() -> None:
+    """F11.1: оперативный «План выпуска» — плоский, без колонки «Направление»; строки получают
+    сентинел «Итого» программно (research.md R3)."""
+    content = build_plan_template(
+        "Оперативный", indicator="План выпуска", directions=[], analytic_groups=_GROUPS, year=YEAR
+    )
+    workbook = _open(content)
+    sheet = workbook.active
+    headers = [cell.value for cell in next(sheet.iter_rows(min_row=1, max_row=1))]
+    assert headers == ["Период", "Аналитическая группа", "Масса", "Масса в чистоте"]
+    assert sheet.max_row - 1 == len(_GROUPS) * 12
+
+    sheet["C2"] = 111.11
+    rows, meta = parse_plan_output(
+        _save(workbook),
+        plan_kind="Оперативный",
+        year=YEAR,
+        source_file="template-operational-filled.xlsx",
+    )
+    assert len(rows) == 1
+    assert rows[0].direction_code == "Итого"
+    assert meta.as_of is None

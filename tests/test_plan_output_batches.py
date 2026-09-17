@@ -21,7 +21,7 @@ from sqlalchemy import insert
 from app.planning.layouts import INDICATOR_CODE
 from db.models import PlanOutputFact
 from tests.fixtures_planning import (
-    annual_fixture_canon_cells,
+    flat_output_annual_fixture_cells,
     operational_fixture_cells,
     sales_fixture_cells,
     sales_fixture_same_tuple_different_contract_type_cells,
@@ -41,9 +41,11 @@ def _upload(cells: dict[str, object], filename: str = "test.xlsx") -> dict:
 
 
 async def _load_canon(client, auth_headers) -> dict:
+    """Годовой плоский «План выпуска» (F11.1) — 9 листовых фактов, тот же состав направлений/
+    групп, что и бывший блочный канон (specs/014-mass-fine-measure)."""
     r = await client.post(
         LOAD_URL,
-        files=_upload(annual_fixture_canon_cells()),
+        files=_upload(flat_output_annual_fixture_cells()),
         data={"year": "2026", "plan_kind": "Годовой"},
         headers=auth_headers,
     )
@@ -281,8 +283,8 @@ async def test_export_returns_full_set_regardless_of_pagination(planning_client,
     workbook = load_workbook(BytesIO(r.content))
     sheet = workbook.active
     header = [cell.value for cell in sheet[1]]
-    # F9.3: «Вид договора» — безусловная колонка (research.md R10); мер только «Масса, г» —
-    # единственная показателю «План выпуска» (обеих загрузок), Р2/FR-006.
+    # F9.3: «Вид договора» — безусловная колонка (research.md R10); меры — обе объявленные
+    # показателю «План выпуска» (F11.1: масса и масса в чистоте), Р2/FR-006.
     assert header == [
         "Версия",
         "Дата загрузки",
@@ -294,6 +296,7 @@ async def test_export_returns_full_set_regardless_of_pagination(planning_client,
         "Аналитическая группа",
         "Вид договора",
         "Масса, г",
+        "Масса в чистоте, г",
     ]
     data_rows = list(sheet.iter_rows(min_row=2, values_only=True))
     assert len(data_rows) == 12  # 9 (b1) + 3 (b2) — ВСЕ строки, не одна страница
@@ -418,7 +421,8 @@ async def test_batches_summary_reflects_multiple_indicators_when_ambiguous(
 
 
 async def test_rows_measures_null_for_single_measure_indicator(planning_client, auth_headers) -> None:
-    """Регрессия: показатель с одной мерой («План выпуска») — три новые меры всегда `null`."""
+    """Регрессия: показатель без выручки/маржи/оборачиваемости («План выпуска») — эти три меры
+    всегда `null`; F11.1 добавил пятую (`mass_fine_g`), не одну из этих трёх."""
     b1, _b2, _b3 = await _seed_three_batches(planning_client, auth_headers)
 
     r = await planning_client.get(f"{ROWS_URL}?batch_ids={b1}&limit=100", headers=auth_headers)
@@ -430,6 +434,29 @@ async def test_rows_measures_null_for_single_measure_indicator(planning_client, 
         i["revenue"] is None and i["margin"] is None and i["turnover_months"] is None
         for i in items
     )
+
+
+async def test_rows_expose_mass_fine_g_value(planning_client, auth_headers) -> None:
+    """F11.1 (найдено /speckit-verify, Н1): мера должна не только объявляться показателю, но и
+    ДОЕЗЖАТЬ до представления — иначе оператор видит колонку, но не значение, которое сам загрузил.
+    """
+    b1, _b2, _b3 = await _seed_three_batches(planning_client, auth_headers)
+
+    r = await planning_client.get(f"{ROWS_URL}?batch_ids={b1}&limit=100", headers=auth_headers)
+    assert r.status_code == 200
+    items = r.json()["items"]
+    filled = next(
+        i for i in items
+        if i["direction_code"] == "ВЭД" and i["analytic_group_name"] == "Бриллианты"
+        and i["period"] == "2026-01-01"
+    )
+    assert filled["mass_fine_g"] == "95.00"
+    empty = next(
+        i for i in items
+        if i["direction_code"] == "ВЭД" and i["analytic_group_name"] == "Бриллианты"
+        and i["period"] == "2026-02-01"
+    )
+    assert empty["mass_fine_g"] is None
 
 
 async def test_rows_expose_sales_measures_and_null_is_not_zero(
@@ -477,11 +504,19 @@ async def test_export_single_indicator_gets_only_its_declared_measure_columns(
 
     r = await planning_client.get(f"{EXPORT_URL}?batch_ids={b1}", headers=auth_headers)
     assert r.status_code == 200
-    header = [cell.value for cell in load_workbook(BytesIO(r.content)).active[1]]
-    assert header[-1] == "Масса, г"  # единственная объявленная показателю мера
+    workbook = load_workbook(BytesIO(r.content))
+    header = [cell.value for cell in workbook.active[1]]
+    # F11.1: «Плану выпуска» объявлены ДВЕ меры (масса, масса в чистоте) — не одна.
+    assert header[-2:] == ["Масса, г", "Масса в чистоте, г"]
     assert "Выручка" not in header and "Маржа" not in header and "Оборачиваемость, мес" not in header
     # Имя файла — по слагу показателя (research.md R6), не «vypuska».
     assert "plan-vypusk-" in r.headers["content-disposition"]
+
+    # Найдено /speckit-verify, Н1: колонка не должна быть вечно пустой — значение обязано
+    # доехать до выгрузки, не только шапка.
+    data_rows = list(workbook.active.iter_rows(min_row=2, values_only=True))
+    fine_values = {row[-1] for row in data_rows}
+    assert 95.0 in fine_values
 
 
 async def test_export_sales_indicator_gets_its_three_measure_columns(
@@ -497,10 +532,11 @@ async def test_export_sales_indicator_gets_its_three_measure_columns(
     assert "plan-prodazhi-" in r.headers["content-disposition"]
 
 
-async def test_export_mixed_indicators_gets_all_four_measure_columns(
+async def test_export_mixed_indicators_gets_all_five_measure_columns(
     planning_client, auth_headers
 ) -> None:
-    """Р4: смешанная выборка (разные показатели) — все четыре меры, имя файла нейтрально."""
+    """Р4: смешанная выборка (разные показатели) — все пять мер (F11.1: +«Масса в чистоте, г»),
+    имя файла нейтрально."""
     b_vypusk = (await _load_canon(planning_client, auth_headers))["load_batch_id"]
     b_sales = (await _load_sales(planning_client, auth_headers))["load_batch_id"]
 
@@ -509,13 +545,19 @@ async def test_export_mixed_indicators_gets_all_four_measure_columns(
     )
     assert r.status_code == 200
     header = [cell.value for cell in load_workbook(BytesIO(r.content)).active[1]]
-    assert header[-4:] == ["Масса, г", "Выручка", "Маржа", "Оборачиваемость, мес"]
+    assert header[-5:] == [
+        "Масса, г", "Выручка", "Маржа", "Оборачиваемость, мес", "Масса в чистоте, г",
+    ]
 
     data_rows = list(load_workbook(BytesIO(r.content)).active.iter_rows(min_row=2, values_only=True))
     assert len(data_rows) == 9 + 30
-    # Строка «Плана выпуска» несёт массу, но пустые выручку/маржу/оборачиваемость (Р6, не 0).
+    # Строка «Плана выпуска» несёт массу (и, где заполнено, чистоту), но пустые выручку/маржу/
+    # оборачиваемость (Р6, не 0). Первая по сортировке (период/направление/группа) — ВЭД/
+    # Бриллианты/январь, та же строка, что несёт mass_fine_g=95.00 (flat_output_annual_fixture_
+    # cells) — найдено /speckit-verify Н1: значение обязано доехать, не только пустая ячейка.
     vypusk_row = next(row for row in data_rows if row[3] == "План выпуска")
-    assert vypusk_row[-3] is None and vypusk_row[-2] is None and vypusk_row[-1] is None
+    assert vypusk_row[-4] is None and vypusk_row[-3] is None and vypusk_row[-2] is None
+    assert vypusk_row[-1] == 95.0
 
     disposition = r.headers["content-disposition"]
     assert "plan-vypusk" not in disposition and "plan-prodazhi" not in disposition

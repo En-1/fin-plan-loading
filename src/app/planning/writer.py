@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.planning import measures
+from app.planning.layouts import INDICATOR_CODE
 from app.planning.models import BatchMeta, PlanOutputRow
 from db.models import (
     AnalyticGroup,
@@ -232,6 +233,28 @@ def _measure_problems(
     return extra, missing, out_of_range, too_precise
 
 
+def _fineness_problems(row: PlanOutputRow) -> tuple[set[str], set[str]]:
+    """Претензии к паре (масса, масса в чистоте) одной строки «Плана выпуска» (F11.1,
+    specs/014-mass-fine-measure/research.md R5) — межмерная проверка (два поля ОДНОЙ строки), которую
+    `measures.MEASURE_RANGE` (одномерная, без сведения о соседнем поле) выразить не может.
+
+    Возвращает (без_массы, вне_диапазона). Нижняя граница (`mass_fine_g < 0`) уже отклоняется
+    родовой проверкой диапазона (`_measure_problems`, `measures.MEASURE_RANGE[MASS_FINE]`) — здесь
+    не дублируется, чтобы один дефект не порождал два сообщения. Мера, не связанная с «Планом
+    выпуска», и пустая мера — не претензия: `mass_fine_g` заполняется ТОЛЬКО вместе с массой
+    (действующее заключение F11, раздел 10.1), поэтому активна только при её присутствии.
+    """
+    if row.indicator_code != INDICATOR_CODE or row.mass_fine_g is None:
+        return set(), set()
+    if row.mass_g is None:
+        return {f"{_row_key(row)} = {row.mass_fine_g}"}, set()
+    if row.mass_fine_g > row.mass_g:
+        return set(), {
+            f"{_row_key(row)}: масса в чистоте {row.mass_fine_g} больше массы {row.mass_g}"
+        }
+    return set(), set()
+
+
 def build_write_payload(
     rows: Sequence[PlanOutputRow],
     meta: BatchMeta,
@@ -274,6 +297,8 @@ def build_write_payload(
     indicators_without_measures: set[str] = set()
     defaults_applied = 0
     negative_margin_rows = 0
+    fine_without_mass: set[str] = set()
+    fine_exceeds_mass: set[str] = set()
 
     for row in rows:
         # Парсер кладёт в это поле МЕТКУ из Excel (см. его docstring): ссылочная валидация —
@@ -318,6 +343,9 @@ def build_write_payload(
             out_of_range.setdefault(code, set()).update(coords)
         for code, coords in bad_scale.items():
             too_precise.setdefault(code, set()).update(coords)
+        without_mass, exceeds_mass = _fineness_problems(row)
+        fine_without_mass.update(without_mass)
+        fine_exceeds_mass.update(exceeds_mass)
 
         if group_code is None:
             continue
@@ -376,6 +404,10 @@ def build_write_payload(
                 f"{measures.MEASURE_LABEL[code]}: более 2 знаков после запятой "
                 f"(DECIMAL(…,2) округлил бы значение молча): {_listed(coords)}"
             )
+    if fine_without_mass:
+        problems.append(f"Масса в чистоте без массы в той же строке: {_listed(fine_without_mass)}")
+    if fine_exceeds_mass:
+        problems.append(f"Масса в чистоте больше массы в той же строке: {_listed(fine_exceeds_mass)}")
     if problems:
         raise LoadRejectedError("; ".join(problems) + ". Загрузка отклонена целиком")
 

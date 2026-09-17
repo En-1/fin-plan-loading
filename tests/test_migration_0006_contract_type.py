@@ -35,9 +35,9 @@ from tests.fixtures_planning import (
     DICT_CONTRACT_TYPES,
     DICT_DIRECTIONS,
     DICT_DIRECTIONS_AFTER_0003,
-    DICT_INDICATOR_MEASURES,
+    DICT_INDICATOR_MEASURES_AFTER_0006,
     DICT_INDICATORS,
-    DICT_MEASURES,
+    DICT_MEASURES_AFTER_0006,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -465,9 +465,9 @@ def test_dictionaries_after_upgrade_have_the_expected_content(migrated_db) -> No
 
     assert [tuple(row) for row in contract_types] == sorted(DICT_CONTRACT_TYPES)
     assert [(code, name, unit, bool(additive)) for code, name, unit, additive in measures] == sorted(
-        DICT_MEASURES
+        DICT_MEASURES_AFTER_0006
     )
-    assert [tuple(row) for row in link] == sorted(DICT_INDICATOR_MEASURES)
+    assert [tuple(row) for row in link] == sorted(DICT_INDICATOR_MEASURES_AFTER_0006)
     assert indicators == {code for code, _ in DICT_INDICATORS}
     assert directions == {code for code, _ in DICT_DIRECTIONS}
     assert len(directions) == 9
@@ -505,8 +505,8 @@ def test_seed_matches_test_canon() -> None:
     Расхождение означало бы, что тестовая БД не воспроизводит реальную, и happy-path доказывал
     бы не то (та же связка, что `test_dictionary_after_migrations_matches_test_canon` для 0003).
     """
-    assert MIGRATION_0006.MEASURES == DICT_MEASURES
-    assert MIGRATION_0006.INDICATOR_MEASURES == DICT_INDICATOR_MEASURES
+    assert MIGRATION_0006.MEASURES == DICT_MEASURES_AFTER_0006
+    assert MIGRATION_0006.INDICATOR_MEASURES == DICT_INDICATOR_MEASURES_AFTER_0006
     assert tuple((code, code) for code in MIGRATION_0006.CONTRACT_TYPES) == tuple(
         sorted(DICT_CONTRACT_TYPES)
     )

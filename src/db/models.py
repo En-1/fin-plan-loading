@@ -422,6 +422,9 @@ class PlanOutputFact(Base):
     # Единицы: mass_g — грамм, revenue/margin — РУБЛЬ (валюта одна на контракт, в строках не
     # хранится), turnover_months — месяц. Все с 2 знаками.
     mass_g: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    # F11.1 (контракт v1.5.0, MINOR): пятая мера — заполняется только вместе с mass_g,
+    # отдельно не грузится (действующее заключение F11, раздел 10.1); бэкфилла нет.
+    mass_fine_g: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
     revenue: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
     margin: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
     # 9 знаков хватает с запасом: оборачиваемость — месяцы (единицы, редко десятки),

@@ -23,10 +23,13 @@ class PlanOutputRow:
 
     F9.1: `contract_type_code` — ШЕСТОЕ измерение; `None` означает «раскладка не несёт разреза
     по виду договора», и запись подставит значение по умолчанию, залогировав это
-    (`writer.build_write_payload`). Меры (`mass_g`, `revenue`, `margin`, `turnover_months`) все
-    необязательны: какие осмысленны, определяет ПОКАЗАТЕЛЬ строки, и это правило объявлено
-    данными (`plan_indicator_measure`), а не структурой этого класса. Отсутствие меры (`None`)
-    и ноль — разные вещи: ноль это значение.
+    (`writer.build_write_payload`). Меры (`mass_g`, `revenue`, `margin`, `turnover_months`,
+    `mass_fine_g`) все необязательны: какие осмысленны, определяет ПОКАЗАТЕЛЬ строки, и это
+    правило объявлено данными (`plan_indicator_measure`), а не структурой этого класса.
+    Отсутствие меры (`None`) и ноль — разные вещи: ноль это значение.
+
+    F11.1: `mass_fine_g` — пятая мера («Масса в чистоте»), заполняется только вместе с `mass_g`
+    (проверяется записью, не парсером — `writer._fineness_problems`).
     """
 
     period: date
@@ -39,6 +42,7 @@ class PlanOutputRow:
     revenue: Decimal | None = None
     margin: Decimal | None = None
     turnover_months: Decimal | None = None
+    mass_fine_g: Decimal | None = None
     sheet: str | None = None
     row: int | None = None
     column: str | None = None

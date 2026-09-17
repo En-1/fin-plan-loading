@@ -95,3 +95,7 @@
   `bigsoft5_bi_storage`, но не упомянута ни в одной миграции и ни в `docs/architecture-brief.md` —
   назначение для fin-plan не установлено. Снято при снятии `docs/db-schema-dump.md` (только ярус 1,
   список таблиц) · эффекта не измеряли · снятие снимка схемы БД · 2026-09-15
+- `src/app/planning/measures.py:102`, `src/app/planning/queries.py:126`,
+  `src/app/planning/reconciliation.py:171`, `src/app/routers/plan_output.py:412` · устаревшие
+  комментарии «четыре меры» после F11.1 (мер теперь пять — добавлена `mass_fine_g`); поведения не
+  меняет, чисто текст · эффекта нет · `/speckit-verify` окна 014, круг 2 · 2026-09-16

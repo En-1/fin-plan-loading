@@ -29,11 +29,19 @@ def _upload(cells: dict[str, object], filename: str = "ФинПланГод26.xl
     return {"file": (filename, workbook_bytes(cells), XLSX_MIME)}
 
 
+#: F11.1 (specs/014-mass-fine-measure): «План выпуска» стал плоским и агрегатов не несёт —
+#: этот файл целиком проверяет БЛОЧНУЮ механику сверки (подытоги/«ИТОГ»/допуск), поэтому канон
+#: грузится под «План остатков» (сохраняет блочную форму); показатель версии сверка определяет
+#: из строк регистра, не из параметра запроса (research.md R7) — сам `/reconcile` изменений не
+#: требует.
+_OSTATKI = "План остатков"
+
+
 async def _load_canon(client, auth_headers) -> dict:
     response = await client.post(
         LOAD_URL,
         files=_upload(annual_fixture_canon_cells()),
-        data={"year": "2026", "plan_kind": "Годовой"},
+        data={"year": "2026", "plan_kind": "Годовой", "indicator": _OSTATKI},
         headers=auth_headers,
     )
     assert response.status_code == 201, response.text
@@ -430,11 +438,13 @@ async def test_reconcile_rejects_batch_with_inconsistent_indicators(
         session.add(
             PlanOutputFact(
                 period=date(2026, 1, 1),
-                indicator_code="План остатков",
+                # Отличается от _OSTATKI, под которым загружен `loaded` — иначе строка не была бы
+                # «чужим» показателем и тест ничего не проверял бы.
+                indicator_code="План оборачиваемости",
                 plan_kind_code="Годовой",
                 direction_code="ВЭД",
                 analytic_group_code="00001",
-                mass_g=Decimal("1.00"),
+                turnover_months=Decimal("1.00"),
                 load_batch_id=load_batch_id,
             )
         )

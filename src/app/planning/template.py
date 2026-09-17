@@ -10,12 +10,13 @@ FastAPI, ни про SQLAlchemy — как и `export.py`. Структура л
 """
 from __future__ import annotations
 
+from datetime import date
 from io import BytesIO
 from typing import Literal
 
 from openpyxl import Workbook
 
-from app.planning import indicators
+from app.planning import indicators, measures
 from app.planning.layouts import INDICATOR_CODE, MONTHS
 from app.planning.models import ParsingError
 
@@ -24,15 +25,13 @@ PlanKind = Literal["Годовой", "Оперативный"]
 #: Названия месяцев по номеру — тот же справочник, что использует парсер (`layouts.MONTHS`).
 MONTH_NAMES: tuple[str, ...] = tuple(sorted(MONTHS, key=MONTHS.get))
 
-#: Шапка плоского шаблона «Плана продаж» — те же подписи, что читает `parser._parse_sales_header`.
-_SALES_HEADERS: tuple[str, ...] = (
+#: Немерные подписи годовой плоской раскладки — те же, что читает
+#: `parser._FLAT_ANNUAL_DIMENSION_LABELS` (F11.1, specs/014-mass-fine-measure/research.md R1/R7).
+_FLAT_ANNUAL_DIMENSION_HEADERS: tuple[str, ...] = (
     "Период",
     "Направление",
     "Вид договора",
     "Аналитическая группа",
-    "Масса",
-    "Выручка",
-    "Маржа",
 )
 
 
@@ -60,30 +59,55 @@ def _build_annual(indicator: str, directions: list[str], analytic_groups: list[s
     return workbook
 
 
-def _build_operational(analytic_groups: list[str]) -> Workbook:
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = INDICATOR_CODE
-
-    # Столбец A шапки пуст — направление в оперативной раскладке не указывается (сентинел
-    # «Итого» подставляется парсером, не файлом).
-    _write_month_header(sheet, 1)
-    row_idx = 2
-    for group in analytic_groups:
-        sheet.cell(row=row_idx, column=1, value=group)
-        row_idx += 1
-    return workbook
+def _flat_annual_headers(indicator: str) -> tuple[str, ...]:
+    measure_codes = indicators.FLAT_LAYOUT_MEASURES[indicator]
+    return _FLAT_ANNUAL_DIMENSION_HEADERS + tuple(
+        measures.MEASURE_LABEL[code] for code in measure_codes
+    )
 
 
-def _build_sales(indicator: str) -> Workbook:
-    """Плоский шаблон «Плана продаж» (F9.2): только шапка — направление/группа/вид договора и
-    период задаются оператором для каждой строки, перечислять их заранее блоками не нужно (у
-    раскладки нет структуры «один блок = одно значение измерения», в отличие от годовой).
+def _build_flat_annual(
+    indicator: str, directions: list[str], analytic_groups: list[str], *, year: int | None
+) -> Workbook:
+    """Годовая плоская раскладка (F9.2 «План продаж»; F11.1 обобщена на «План выпуска»).
+
+    «План продаж»: только шапка — направление/группа/вид договора и период задаются оператором
+    для каждой строки, перечислять их заранее блоками не нужно (у раскладки нет структуры «один
+    блок = одно значение измерения»). Поведение БЕЗ ИЗМЕНЕНИЙ (regression, research.md R7).
+
+    «План выпуска»: ключевые колонки (период/направление/группа) ПРЕДЗАПОЛНЯЮТСЯ декартовым
+    произведением направление × группа × месяц — оператор вносит только значения мер
+    (действующее заключение F11, раздел 10.4: «~960 строк по два значения»). Асимметрия с
+    «Планом продаж» — решение владельца, названное в мандате явно, не скрытая ветка «на будущее».
     """
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = indicator
-    sheet.append(_SALES_HEADERS)
+    sheet.append(_flat_annual_headers(indicator))
+    if indicator == INDICATOR_CODE:
+        target_year = year if year is not None else date.today().year
+        for direction in directions:
+            for group in analytic_groups:
+                for month_num in range(1, 13):
+                    sheet.append([date(target_year, month_num, 1), direction, None, group])
+    return workbook
+
+
+def _build_flat_operational(analytic_groups: list[str], *, year: int | None) -> Workbook:
+    """Оперативная плоская раскладка «Плана выпуска» (F11.1, research.md R3/R7) — БЕЗ колонки
+    «Направление»: сентинел «Итого» («без разбивки», действующий контракт) программный, не из
+    файла, гранулярность регистра не меняется. Ключевые колонки предзаполняются (группа × месяц),
+    как и у годовой формы того же показателя.
+    """
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = INDICATOR_CODE
+    measure_codes = indicators.FLAT_LAYOUT_MEASURES[INDICATOR_CODE]
+    sheet.append(("Период", "Аналитическая группа", *(measures.MEASURE_LABEL[c] for c in measure_codes)))
+    target_year = year if year is not None else date.today().year
+    for group in analytic_groups:
+        for month_num in range(1, 13):
+            sheet.append([date(target_year, month_num, 1), group])
     return workbook
 
 
@@ -93,16 +117,22 @@ def build_plan_template(
     directions: list[str],
     analytic_groups: list[str],
     indicator: str = INDICATOR_CODE,
+    year: int | None = None,
 ) -> bytes:
     """Собрать пустой `.xlsx`-шаблон под раскладку, которую несёт (`plan_kind`, `indicator`).
 
     `directions` игнорируется для `Оперативный` и для плоской раскладки (раскладки без структуры
     «блок = направление»). Для блочных показателей `directions` предварительно фильтруется от
     `indicators.TEMPLATE_DIRECTIONS_EXCLUDED.get(indicator, frozenset())` (F9.2: например, «ОСП» не
-    входит в блочные шаблоны ДВУХ новых показателей, где его не было ни в одном образце; «План
-    выпуска» — уже развёрнутый показатель, эта фича его шаблон не трогает, research.md R8). Пустые
+    входит в блочные шаблоны ДВУХ новых показателей, где его не было ни в одном образце). Пустые
     списки — штатный случай (справочник пока не заполнен): шаблон формируется без строк данных, не
     отказом.
+
+    `year` (F11.1) — год, на который предзаполняются периоды плоского шаблона «Плана выпуска»
+    (годовой И оперативный); при `None` берётся текущий календарный год
+    (`specs/014-mass-fine-measure/research.md` R7) — источник истины по факту загрузки всё равно
+    параметр `/plan-output/load`, здесь год лишь населяет ячейки периода. Для «Плана продаж» и
+    блочных показателей `year` не используется — их шаблон периодов не предзаполняет.
 
     Raises:
         ParsingError: комбинация (`plan_kind`, `indicator`) без объявленной раскладки —
@@ -116,11 +146,11 @@ def build_plan_template(
     if plan_kind == "Оперативный":
         if indicator != INDICATOR_CODE:
             raise ParsingError(f"Раскладка шаблона не объявлена для (Оперативный, {indicator!r})")
-        workbook = _build_operational(analytic_groups)
+        workbook = _build_flat_operational(analytic_groups, year=year)
     elif plan_kind == "Годовой":
         layout = indicators.LAYOUT_BY_INDICATOR.get(indicator)
         if layout == "flat":
-            workbook = _build_sales(indicator)
+            workbook = _build_flat_annual(indicator, directions, analytic_groups, year=year)
         elif layout == "block":
             excluded = indicators.TEMPLATE_DIRECTIONS_EXCLUDED.get(indicator, frozenset())
             filtered_directions = [d for d in directions if d not in excluded]

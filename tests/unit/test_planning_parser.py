@@ -23,9 +23,13 @@ from tests.fixtures_planning import (
     block_fixture_broken_first_header_cells,
     block_fixture_no_preamble_cells,
     block_fixture_with_preamble_cells,
+    flat_output_annual_fixture_cells,
+    flat_output_annual_fixture_no_data_rows_cells,
+    flat_output_annual_fixture_row_without_measures_cells,
+    flat_output_operational_fixture_cells,
+    flat_output_operational_fixture_row_without_measures_cells,
     operational_fixture_cells,
     operational_fixture_invalid_as_of_cells,
-    operational_fixture_unrecognized_header_cells,
     operational_fixture_without_asof_cells,
     sales_fixture_cells,
     sales_fixture_duplicate_header_label_cells,
@@ -42,12 +46,18 @@ YEAR = 2026
 
 # --------------------------------------------------------------------------- US1: годовой
 class TestAnnualHappyPath:
+    """Блочная раскладка (research.md R2, specs/014/research.md): проверяется через «План
+    остатков» — единственный блочный показатель этой формы, СВОБОДНЫЙ от предмета F11.1.
+    «План выпуска» с F11.1 стал плоским — его годовая раскладка проверяется в
+    `TestFlatOutputAnnual` ниже, тем же приёмом, каким F9.2 развела показатели по классам."""
+
     def _rows(self):
         rows, meta = parse_plan_output(
             workbook_bytes(annual_fixture_cells()),
             plan_kind="Годовой",
             year=YEAR,
             source_file="annual.xlsx",
+            indicator="План остатков",
         )
         return rows, meta
 
@@ -67,7 +77,7 @@ class TestAnnualHappyPath:
             and r.period == date(YEAR, 1, 1)
         )
         assert target.mass_g == Decimal("100.00")
-        assert target.indicator_code == "План выпуска"
+        assert target.indicator_code == "План остатков"
         assert target.plan_kind_code == "Годовой"
 
     def test_no_year_column_or_subtotal_leaked(self):
@@ -76,8 +86,13 @@ class TestAnnualHappyPath:
         assert all(row.analytic_group_code in {"Бриллианты", "Массовка"} for row in rows)
 
 
-# ----------------------------------------------------------------------- US2: оперативный
+# ----------------------------------------------------------------------- US2: оперативный (F11.1)
 class TestOperationalHappyPath:
+    """F11.1: «План выпуска» — единственный показатель с объявленной оперативной раскладкой
+    (indicators.py докстринг), и она стала плоской (research.md R3) — блочная форма
+    (`_parse_operational`) удалена как недостижимый код (не осталось ни одного индикатора,
+    который мог бы в неё попасть)."""
+
     def _result(self):
         return parse_plan_output(
             workbook_bytes(operational_fixture_cells()),
@@ -90,15 +105,15 @@ class TestOperationalHappyPath:
         rows, _ = self._result()
         assert all(row.direction_code == "Итого" for row in rows)
 
-    def test_banner_not_leaked_asof_in_meta(self):
+    def test_asof_label_parsed_into_meta(self):
         rows, meta = self._result()
         labels = {row.analytic_group_code for row in rows}
-        assert "По заявкам" not in labels
+        assert "Бриллианты" in labels and "Массовка" in labels
         assert meta.as_of == date(YEAR, 7, 21)
 
-    def test_empty_cell_is_absence_not_zero(self):
+    def test_missing_row_is_absence_not_zero(self):
         rows, meta = self._result()
-        # Бриллианты: июль+август (2 строки); Массовка: только июль (август пуст).
+        # Бриллианты: июль+август (2 строки); Массовка: только июль (август отсутствует строкой).
         assert meta.row_count == 3
         massovka_months = {r.period.month for r in rows if r.analytic_group_code == "Массовка"}
         assert massovka_months == {7}
@@ -106,6 +121,9 @@ class TestOperationalHappyPath:
 
 # --------------------------------------------------------------- US3: детерминированный отказ
 class TestDeterministicRejection:
+    """Блочные сценарии проверяются через «План остатков» (см. `TestAnnualHappyPath`) —
+    «Плана выпуска» с F11.1 в блочной форме больше не существует."""
+
     def test_rejects_non_numeric_mass(self):
         with pytest.raises(ParsingError) as exc_info:
             parse_plan_output(
@@ -113,6 +131,7 @@ class TestDeterministicRejection:
                 plan_kind="Годовой",
                 year=YEAR,
                 source_file="broken.xlsx",
+                indicator="План остатков",
             )
         error = exc_info.value
         assert error.sheet is not None
@@ -128,15 +147,7 @@ class TestDeterministicRejection:
                 plan_kind="Годовой",
                 year=YEAR,
                 source_file="broken.xlsx",
-            )
-
-    def test_rejects_unrecognized_month_header_operational(self):
-        with pytest.raises(ParsingError):
-            parse_plan_output(
-                workbook_bytes(operational_fixture_unrecognized_header_cells()),
-                plan_kind="Оперативный",
-                year=YEAR,
-                source_file="broken.xlsx",
+                indicator="План остатков",
             )
 
     def test_rejects_duplicate_dimension_tuple(self):
@@ -146,6 +157,7 @@ class TestDeterministicRejection:
                 plan_kind="Годовой",
                 year=YEAR,
                 source_file="broken.xlsx",
+                indicator="План остатков",
             )
 
     def test_rejects_invalid_as_of_date(self):
@@ -163,7 +175,10 @@ class TestDeterministicRejection:
             )
 
     def test_rejects_empty_workbook_annual(self):
-        with pytest.raises(ParsingError, match="ни одного блока-заголовка"):
+        """F11.1: показатель по умолчанию («План выпуска») теперь плоский — сообщение об
+        отказе другое, чем у блочной раскладки (см. `test_rejects_empty_workbook_annual_block`
+        для блочного показателя)."""
+        with pytest.raises(ParsingError, match="не найдена шапка"):
             parse_plan_output(
                 workbook_bytes({}),
                 plan_kind="Годовой",
@@ -171,8 +186,18 @@ class TestDeterministicRejection:
                 source_file="empty.xlsx",
             )
 
+    def test_rejects_empty_workbook_annual_block(self):
+        with pytest.raises(ParsingError, match="ни одного блока-заголовка"):
+            parse_plan_output(
+                workbook_bytes({}),
+                plan_kind="Годовой",
+                year=YEAR,
+                source_file="empty.xlsx",
+                indicator="План остатков",
+            )
+
     def test_rejects_empty_workbook_operational(self):
-        with pytest.raises(ParsingError, match="не найдена шапка месяцев"):
+        with pytest.raises(ParsingError, match="не найдена шапка"):
             parse_plan_output(
                 workbook_bytes({}),
                 plan_kind="Оперативный",
@@ -197,6 +222,7 @@ class TestDeterministicRejection:
             plan_kind="Годовой",
             year=YEAR,
             source_file="annual.xlsx",
+            indicator="План остатков",
         )
         assert meta.row_count == 2  # Январь, Февраль — Март пуст, не 0
         assert all(row.mass_g != Decimal("0.00") for row in rows)
@@ -221,11 +247,17 @@ class TestDeterministicRejection:
 class TestExtractSourceAggregates:
     """`extract_source_aggregates` (F5) — то, что `_parse_annual` отбрасывает (PR-DROP),
     собранное с координатами и scope. specs/004-sverka-s-istochnikom/data-model.md §1–2.
+
+    Проверяется через «План остатков» (блочный) — «План выпуска» с F11.1 стал плоским и
+    агрегатов не несёт вовсе (`test_flat_output_has_no_source_aggregates` ниже).
     """
 
     def _aggregates(self):
         return extract_source_aggregates(
-            workbook_bytes(annual_fixture_cells()), plan_kind="Годовой", year=YEAR
+            workbook_bytes(annual_fixture_cells()),
+            plan_kind="Годовой",
+            year=YEAR,
+            indicator="План остатков",
         )
 
     def test_operational_plan_kind_has_no_aggregates(self):
@@ -309,7 +341,7 @@ class TestExtractSourceAggregates:
         cells = annual_fixture_cells()
         cells["D6"] = 150.005  # подытог с третьим знаком — Excel так считает, не мы
         aggregates = extract_source_aggregates(
-            workbook_bytes(cells), plan_kind="Годовой", year=YEAR
+            workbook_bytes(cells), plan_kind="Годовой", year=YEAR, indicator="План остатков"
         )
         subtotal = next(
             a for a in aggregates
@@ -397,17 +429,31 @@ class TestBlockLayoutByIndicator:
             )
 
     def test_default_indicator_is_backward_compatible(self):
-        """SC-005: вызов без `indicator` ведёт себя как «План выпуска» — не регрессия F3/F4."""
+        """Вызов без `indicator` по-прежнему ведёт себя как «План выпуска» — но с F11.1 это
+        плоская раскладка (`TestFlatOutputAnnual`), не блочная: старое поведение (SC-005 F9.2)
+        относилось к блочной форме, которой у «Плана выпуска» больше нет (принятая
+        односторонняя дверь, specs/014-mass-fine-measure/spec.md Edge Cases)."""
         rows, meta = parse_plan_output(
-            workbook_bytes(annual_fixture_cells()),
+            workbook_bytes(flat_output_annual_fixture_cells()),
             plan_kind="Годовой",
             year=YEAR,
             source_file="annual.xlsx",
         )
-        assert len(rows) == 12
+        assert len(rows) == 9
         assert all(row.indicator_code == "План выпуска" for row in rows)
         assert all(row.mass_g is not None for row in rows)
         assert meta.skipped_preamble == ()
+
+    def test_old_block_annual_file_rejected_after_layout_switch(self):
+        """Старый блочный годовой файл «Плана выпуска» отклоняется существующим классом ошибки
+        (research.md R9) — принятая односторонняя дверь, не новый код ошибки."""
+        with pytest.raises(ParsingError, match="без обязательных столбцов"):
+            parse_plan_output(
+                workbook_bytes(annual_fixture_cells()),
+                plan_kind="Годовой",
+                year=YEAR,
+                source_file="old_block.xlsx",
+            )
 
     def test_unmapped_plan_kind_indicator_combination_rejected(self):
         """FR-020: «Оперативный» + новый показатель — раскладка не объявлена."""
@@ -419,6 +465,98 @@ class TestBlockLayoutByIndicator:
                 source_file="x.xlsx",
                 indicator="План остатков",
             )
+
+
+# --------------------------------------------- F11.1: плоская раскладка «Плана выпуска» (годовая)
+class TestFlatOutputAnnual:
+    """REQ-1/REQ-3/REQ-4: обе меры в одной строке, пропуск пустых строк, формальный критерий
+    (не путать со строкой, где не разобрано обязательное измерение)."""
+
+    def _rows(self, cells=None):
+        rows, meta = parse_plan_output(
+            workbook_bytes(cells if cells is not None else flat_output_annual_fixture_cells()),
+            plan_kind="Годовой",
+            year=YEAR,
+            source_file="output.xlsx",
+        )
+        return rows, meta
+
+    def test_both_measures_in_one_row(self):
+        rows, meta = self._rows()
+        assert len(rows) == meta.row_count == 9
+        with_fineness = next(r for r in rows if r.mass_fine_g is not None)
+        assert with_fineness.mass_g == Decimal("100.01")
+        assert with_fineness.mass_fine_g == Decimal("95.00")
+        without_fineness = next(
+            r for r in rows if r.direction_code == "ВЭД" and r.period == date(2026, 2, 1)
+        )
+        assert without_fineness.mass_g == Decimal("200.00")
+        assert without_fineness.mass_fine_g is None
+
+    def test_row_without_any_measure_is_skipped_not_rejected(self):
+        """REQ-4: строка с разобранными измерениями и без единой меры — пропуск, не отказ."""
+        rows, meta = self._rows(flat_output_annual_fixture_row_without_measures_cells())
+        assert len(rows) == meta.row_count == 9  # 10-я строка (Март) пропущена, не добавлена
+        assert not any(r.period == date(2026, 3, 1) for r in rows)
+
+    def test_file_with_no_data_rows_is_rejected(self):
+        """REQ-4: если ПОСЛЕ пропуска не осталось ни одной строки — отказ «файл без данных»,
+        не пустая версия (data-model.md §8 INV-NEW-2)."""
+        with pytest.raises(ParsingError, match="не содержит ни одной строки с данными"):
+            self._rows(flat_output_annual_fixture_no_data_rows_cells())
+
+    def test_sentinel_direction_still_rejected_in_flat_annual(self):
+        """Обобщение (R2) не снимает PR-DROP: «Итого» — сентинел оперативного плана, не
+        значение направления, и в годовой плоской раскладке по-прежнему недопустим."""
+        cells = flat_output_annual_fixture_cells()
+        cells["B2"] = "Итого"
+        with pytest.raises(ParsingError, match="Строка-итог"):
+            self._rows(cells)
+
+    def test_extract_source_aggregates_always_empty(self):
+        """Плоская раскладка не содержит строк-агрегатов (research.md R9/F1 из /speckit-analyze):
+        `extract_source_aggregates` уже устроен так, что любой показатель с `LAYOUT_BY_INDICATOR
+        == "flat"` отдаёт `[]` — здесь это закрепляется тестом для «Плана выпуска» отдельно от
+        «Плана продаж» (`test_extract_source_aggregates_always_empty_for_sales`)."""
+        aggregates = extract_source_aggregates(
+            workbook_bytes(flat_output_annual_fixture_cells()), plan_kind="Годовой", year=YEAR
+        )
+        assert aggregates == []
+
+
+# ----------------------------------------- F11.1: плоская раскладка «Плана выпуска» (оперативная)
+class TestFlatOutputOperational:
+    """REQ-3: без колонки «Направление» — сентинел «Итого» программный (research.md R3),
+    гранулярность регистра не меняется."""
+
+    def _rows(self, cells=None):
+        return parse_plan_output(
+            workbook_bytes(
+                cells if cells is not None else flat_output_operational_fixture_cells()
+            ),
+            plan_kind="Оперативный",
+            year=YEAR,
+            source_file="output_op.xlsx",
+        )
+
+    def test_both_measures_and_sentinel_direction(self):
+        rows, meta = self._rows()
+        assert len(rows) == meta.row_count == 3
+        assert all(r.direction_code == "Итого" for r in rows)
+        with_fineness = next(r for r in rows if r.mass_fine_g is not None)
+        assert with_fineness.mass_g == Decimal("100.00")
+        assert with_fineness.mass_fine_g == Decimal("90.00")
+
+    def test_as_of_label_parsed(self):
+        _, meta = self._rows()
+        assert meta.as_of == date(YEAR, 7, 21)
+
+    def test_row_without_any_measure_is_skipped_not_rejected(self):
+        rows, meta = self._rows(flat_output_operational_fixture_row_without_measures_cells())
+        assert len(rows) == meta.row_count == 3
+        assert not any(
+            r.period == date(2026, 8, 1) and r.analytic_group_code == "Массовка" for r in rows
+        )
 
 
 # --------------------------------------------------------------- F9.2: плоская раскладка «Продажи»
@@ -497,11 +635,17 @@ class TestSalesLayout:
         with pytest.raises(ParsingError, match="ни одного столбца меры"):
             self._rows(sales_fixture_no_measure_columns_cells())
 
-    def test_row_without_any_measure_rejected(self):
-        """Та же находка M1, на уровне строки: шапка в порядке, но одна строка пуста по всем
-        трём мерам."""
-        with pytest.raises(ParsingError, match="без единого значения меры"):
-            self._rows(sales_fixture_row_without_measures_cells())
+    def test_row_without_any_measure_is_skipped_not_rejected(self):
+        """F11.1 (spec.md Clarifications): строка с заполненными измерениями, но без единой
+        меры, — ПРОПУСК, не отказ (обобщение правила REQ-4 на всю плоскую раскладку, не только
+        «План выпуска» — обе используют одну и ту же функцию `_parse_flat_annual`).
+
+        Было (F9.2, /speckit-review M1): такая строка отклоняла всю загрузку. Регресс не в
+        отклонении валидных файлов «Плана продаж» (их строки несут меру), а в этом единственном
+        крайнем случае — предусмотренное, задокументированное изменение, не находка сверх
+        мандата (task-spec 014, предмет 4)."""
+        rows, meta = self._rows(sales_fixture_row_without_measures_cells())
+        assert meta.row_count == len(rows) == 29  # 30 строк фикстуры минус пропущенная
 
     def test_duplicate_header_label_rejected(self):
         with pytest.raises(ParsingError, match="повторяющуюся подпись"):

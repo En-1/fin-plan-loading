@@ -111,8 +111,8 @@ async def test_rows_disappear_and_metadata_survives(
     planning_client, planning_sessionmaker, auth_headers
 ) -> None:
     """Строк нет, запись версии цела во всём, кроме появившейся отметки очистки (FR-008…FR-011)."""
-    other = await _load(planning_client, auth_headers, operational_fixture_cells(), year=2026)
-    victim = await _load(planning_client, auth_headers, operational_fixture_cells(), year=2027)
+    other = await _load(planning_client, auth_headers, operational_fixture_cells(2026), year=2026)
+    victim = await _load(planning_client, auth_headers, operational_fixture_cells(2027), year=2027)
     before = await _batch_snapshot(planning_sessionmaker, victim)
     rows_before = await _rows_by_batch(planning_sessionmaker)
 

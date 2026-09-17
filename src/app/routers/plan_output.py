@@ -105,11 +105,19 @@ async def get_plan_output_template(
     indicator: IndicatorParam = Query(
         default=INDICATOR_CODE, description="Показатель шаблона (F9.2)"
     ),
+    year: int | None = Query(
+        default=None,
+        description=(
+            "Год предзаполнения периодов плоского шаблона «Плана выпуска» (F11.1); "
+            "по умолчанию — текущий календарный год. Не используется для «Плана продаж» и "
+            "блочных показателей."
+        ),
+    ),
     _user: CurrentUser = RequiredUser,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
     """Пустой `.xlsx`-шаблон для (вида плана, показателя), построенный из ТЕКУЩИХ активных
-    справочников (F7.2; параметр показателя — F9.2).
+    справочников (F7.2; параметр показателя — F9.2; параметр года — F11.1).
 
     Переиспользует `plan_output_dictionaries()` (тот же набор, что `/dictionaries`) — не заводит
     отдельный SQL-запрос (`research.md` R5). Гарантия: файл, заполненный по своей раскладке,
@@ -125,7 +133,11 @@ async def get_plan_output_template(
     ]
     try:
         content = build_plan_template(
-            plan_kind, indicator=indicator, directions=directions, analytic_groups=analytic_groups
+            plan_kind,
+            indicator=indicator,
+            directions=directions,
+            analytic_groups=analytic_groups,
+            year=year,
         )
     except ParsingError as exc:
         # FR-020 применяется и к шаблону, не только к разбору: «Оперативный» объявлен только для

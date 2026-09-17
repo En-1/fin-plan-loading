@@ -90,11 +90,12 @@ async def test_lone_version_all_tuples_disappear(
 ) -> None:
     """Аналог версии 9: кортежей этой версии нет больше нигде — исчезнут ВСЕ.
 
-    Отдельный год делает кортежи уникальными по `period`, как это и произошло на бою: файл 2026
-    года загрузили с `year=2027`, и за 2027-й остатков ни в одной другой версии не оказалось.
+    Отдельный год делает кортежи уникальными по `period`, как это и произошло на бою: версия за
+    2027-й (F11.1: период — явная дата в ячейке, поэтому фикстура и параметр `year` согласованы)
+    не пересекается ни с одной другой версией.
     """
-    await _load(planning_client, auth_headers, operational_fixture_cells(), year=2026)
-    lone = await _load(planning_client, auth_headers, operational_fixture_cells(), year=2027)
+    await _load(planning_client, auth_headers, operational_fixture_cells(2026), year=2026)
+    lone = await _load(planning_client, auth_headers, operational_fixture_cells(2027), year=2027)
 
     impact = await _sessionless_impact(planning_sessionmaker, lone)
 
@@ -175,7 +176,7 @@ async def test_invariant_reverting_plus_disappearing_equals_in_current_plan(
     другому составу измерений, чем правило чтения.
     """
     await _load(planning_client, auth_headers, operational_fixture_subset_cells())
-    batch = await _load(planning_client, auth_headers, operational_fixture_cells(), year=year)
+    batch = await _load(planning_client, auth_headers, operational_fixture_cells(year), year=year)
 
     impact = await _sessionless_impact(planning_sessionmaker, batch)
 

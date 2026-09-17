@@ -39,10 +39,13 @@ MASS = "mass_g"
 REVENUE = "revenue"
 MARGIN = "margin"
 TURNOVER = "turnover_months"
+#: F11.1: пятая мера — заполняется только вместе с MASS, отдельно не грузится (проверяется
+#: записью — `writer._fineness_problems`, не этим модулем).
+MASS_FINE = "mass_fine_g"
 
 #: Все меры регистра в порядке объявления контракта. Порядок значим только для сообщений об
 #: отказе (перечисление детерминировано), не для семантики.
-MEASURE_CODES: tuple[str, ...] = (MASS, REVENUE, MARGIN, TURNOVER)
+MEASURE_CODES: tuple[str, ...] = (MASS, REVENUE, MARGIN, TURNOVER, MASS_FINE)
 
 #: Границы значения по мере: (минимум, максимум) для DECIMAL(18,2) и DECIMAL(9,2).
 #: Ноль допустим — явно указанный ноль это значение (INV-2 контракта). Отрицательные значения
@@ -63,6 +66,10 @@ MEASURE_RANGE: dict[str, tuple[Decimal, Decimal]] = {
     # для аудита, не претензия к диапазону.
     MARGIN: (-_MONEY_MAX, _MONEY_MAX),
     TURNOVER: (Decimal("0"), _TURNOVER_MAX),
+    # Базовая (не межстрочная) граница — та же ширина, что у массы. Инвариант «не больше massы
+    # ТОЙ ЖЕ строки» — межмерная проверка, живёт в writer._fineness_problems (research.md R5,
+    # specs/014-mass-fine-measure), не здесь: этот диапазон её не заменяет.
+    MASS_FINE: (Decimal("0"), _MONEY_MAX),
 }
 
 #: Показатель → единственная мера блочной раскладки (F9.2, specs/011/research.md R2). Статическое
@@ -71,7 +78,8 @@ MEASURE_RANGE: dict[str, tuple[Decimal, Decimal]] = {
 #: факта. Согласованность с seed `plan_indicator_measure` закрыта тестом на каноне
 #: `tests/fixtures_planning.py::DICT_INDICATOR_MEASURES`.
 BLOCK_LAYOUT_MEASURE: dict[str, str] = {
-    "План выпуска": MASS,
+    # "План выпуска" здесь больше нет (F11.1): показатель перешёл на плоскую раскладку для
+    # ОБОИХ видов плана — см. `indicators.FLAT_LAYOUT_MEASURES`.
     "План остатков": MASS,
     "План оборачиваемости": TURNOVER,
 }
@@ -84,6 +92,10 @@ MEASURE_LABEL: dict[str, str] = {
     REVENUE: "Выручка",
     MARGIN: "Маржа",
     TURNOVER: "Оборачиваемость",
+    # F11.1: та же строка используется и как подпись столбца шапки плоской раскладки «Плана
+    # выпуска» (indicators.FLAT_LAYOUT_MEASURES, parser._parse_flat_annual/_parse_flat_operational,
+    # template._build_flat_annual/_build_flat_operational) — один источник подписи, не два.
+    MASS_FINE: "Масса в чистоте",
 }
 
 #: Параметры допуска контрольной суммы по мере: (минимум, цена знака на слагаемое).

@@ -330,9 +330,10 @@ export interface BatchSummary {
   indicator_names: string[];
 }
 
-// F9.3: код одной из четырёх мер строки — используется вместо `unknown`-каста там, где колонка
-// меры выбрана динамически (`PlansPage.tsx`, найдено /speckit-review, N2).
-export type MeasureCode = "mass_g" | "revenue" | "margin" | "turnover_months";
+// F9.3: код одной из мер строки — используется вместо `unknown`-каста там, где колонка меры
+// выбрана динамически (`PlansPage.tsx`, найдено /speckit-review, N2). F11.1: +`mass_fine_g`
+// (найдено /speckit-verify, Н1 — тип не должен лгать о доступных полях после правки бэкенда).
+export type MeasureCode = "mass_g" | "revenue" | "margin" | "turnover_months" | "mass_fine_g";
 
 export interface PlanRow {
   load_batch_id: number;
@@ -351,6 +352,8 @@ export interface PlanRow {
   revenue: string | null;
   margin: string | null;
   turnover_months: string | null;
+  // F11.1: пятая мера («Масса в чистоте, г») — заполнена только у «Плана выпуска».
+  mass_fine_g: string | null;
 }
 
 export interface BatchRowsPage {

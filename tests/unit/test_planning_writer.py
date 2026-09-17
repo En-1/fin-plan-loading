@@ -38,9 +38,20 @@ from tests.fixtures_planning import (
     annual_fixture_case_mismatch_group_cells,
     annual_fixture_unknown_direction_cells,
     annual_fixture_unknown_group_cells,
+    flat_output_annual_fixture_cells,
+    flat_output_annual_fixture_fineness_exceeds_mass_cells,
+    flat_output_annual_fixture_fineness_without_mass_cells,
+    flat_output_operational_fixture_cells,
     operational_fixture_cells,
     workbook_bytes,
 )
+
+#: Тесты этого файла, которые проверяют ОБЩУЮ механику записи (трансляция измерений, диапазоны,
+#: аудит), а не форму «Плана выпуска» конкретно, идут через «План остатков» — блочный показатель
+#: с одной мерой, не задетый F11.1 (specs/014-mass-fine-measure). Канон-фикстуры
+#: (`annual_fixture_canon_cells` и её варианты) остаются БЛОЧНЫМИ без изменений — координаты их
+#: мутаций (например, `cells["D4"]`) рассчитаны на блочную форму.
+_OSTATKI = "План остатков"
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "golden"
 
@@ -66,9 +77,20 @@ DIMENSIONS = DimensionIndex(
 LOADED_BY = "analyst@karatov.co"
 
 
-def _payload(cells: dict[str, object], *, plan_kind: str, source_file: str, **kwargs):
+def _payload(
+    cells: dict[str, object],
+    *,
+    plan_kind: str,
+    source_file: str,
+    indicator: str = "План выпуска",
+    **kwargs,
+):
     rows, meta = parse_plan_output(
-        workbook_bytes(cells), plan_kind=plan_kind, year=2026, source_file=source_file
+        workbook_bytes(cells),
+        plan_kind=plan_kind,
+        year=2026,
+        source_file=source_file,
+        indicator=indicator,
     )
     return build_write_payload(
         rows, meta, loaded_by=LOADED_BY, dimensions=DIMENSIONS, **kwargs
@@ -82,17 +104,21 @@ def _golden(name: str) -> dict:
 
 
 def test_write_payload_annual_matches_golden() -> None:
-    """Годовая раскладка: эталон нагрузки на запись меняться молча не должен."""
+    """Годовая плоская раскладка «Плана выпуска» (F11.1): эталон нагрузки на запись меняться
+    молча не должен — включая новую меру `mass_fine_g`."""
     payload = _payload(
-        annual_fixture_canon_cells(), plan_kind="Годовой", source_file="ФинПланГод26.xlsx"
+        flat_output_annual_fixture_cells(),
+        plan_kind="Годовой",
+        source_file="ФинПланГод26.xlsx",
     )
     assert payload_to_jsonable(payload) == _golden("write_payload_annual.json")
 
 
 def test_write_payload_operational_matches_golden() -> None:
-    """Оперативная раскладка: направление-сентинел «Итого», `as_of` из метки «На ДД.ММ»."""
+    """Оперативная плоская раскладка «Плана выпуска» (F11.1): направление-сентинел «Итого»,
+    `as_of` из метки «На ДД.ММ», новая мера `mass_fine_g` на части строк."""
     payload = _payload(
-        operational_fixture_cells(),
+        flat_output_operational_fixture_cells(),
         plan_kind="Оперативный",
         source_file="ФинПланОпер_21.07.xlsx",
     )
@@ -105,7 +131,10 @@ def test_write_payload_operational_matches_golden() -> None:
 def test_analytic_group_translated_to_mirror_code() -> None:
     """В регистр идёт КОД зеркала (NVARCHAR(5)), а не метка из Excel (блокер F4 №1)."""
     payload = _payload(
-        annual_fixture_canon_cells(), plan_kind="Годовой", source_file="f.xlsx"
+        annual_fixture_canon_cells(),
+        plan_kind="Годовой",
+        source_file="f.xlsx",
+        indicator=_OSTATKI,
     )
     codes = {fact["analytic_group_code"] for fact in payload.facts}
     assert codes == {"00001", "00003", "00005"}
@@ -116,7 +145,10 @@ def test_unknown_analytic_group_rejects_whole_load() -> None:
     """Несопоставленная метка → отказ всей загрузки, без тихого пропуска строки."""
     with pytest.raises(LoadRejectedError) as exc:
         _payload(
-            annual_fixture_unknown_group_cells(), plan_kind="Годовой", source_file="f.xlsx"
+            annual_fixture_unknown_group_cells(),
+            plan_kind="Годовой",
+            source_file="f.xlsx",
+            indicator=_OSTATKI,
         )
     assert "Обручальные кольца" in str(exc.value)
 
@@ -126,7 +158,7 @@ def test_all_unmapped_labels_listed_at_once() -> None:
     cells = annual_fixture_unknown_group_cells()
     cells["A13"] = "Полный неизвестняк"
     with pytest.raises(LoadRejectedError) as exc:
-        _payload(cells, plan_kind="Годовой", source_file="f.xlsx")
+        _payload(cells, plan_kind="Годовой", source_file="f.xlsx", indicator=_OSTATKI)
     message = str(exc.value)
     assert "Обручальные кольца" in message
     assert "Полный неизвестняк" in message
@@ -143,6 +175,7 @@ def test_case_mismatch_is_not_a_match() -> None:
             annual_fixture_case_mismatch_group_cells(),
             plan_kind="Годовой",
             source_file="f.xlsx",
+            indicator=_OSTATKI,
         )
     assert "Серебро акция" in str(exc.value)
 
@@ -171,6 +204,7 @@ def test_unknown_direction_rejected_by_application() -> None:
             annual_fixture_unknown_direction_cells(),
             plan_kind="Годовой",
             source_file="f.xlsx",
+            indicator=_OSTATKI,
         )
     message = str(exc.value)
     assert "Направления не найдены в справочнике" in message
@@ -182,7 +216,7 @@ def test_overlong_direction_label_rejected_not_truncated() -> None:
     cells = annual_fixture_canon_cells()
     cells["A3"] = "ВЭД " + "очень длинное уточнение направления " * 3  # > 50 символов
     with pytest.raises(LoadRejectedError, match="Направления не найдены в справочнике"):
-        _payload(cells, plan_kind="Годовой", source_file="f.xlsx")
+        _payload(cells, plan_kind="Годовой", source_file="f.xlsx", indicator=_OSTATKI)
 
 
 def test_negative_mass_rejected() -> None:
@@ -190,7 +224,7 @@ def test_negative_mass_rejected() -> None:
     cells = annual_fixture_canon_cells()
     cells["D4"] = -100
     with pytest.raises(LoadRejectedError) as exc:
-        _payload(cells, plan_kind="Годовой", source_file="f.xlsx")
+        _payload(cells, plan_kind="Годовой", source_file="f.xlsx", indicator=_OSTATKI)
     message = str(exc.value)
     assert "Масса вне допустимого диапазона" in message
     assert "ВЭД / Бриллианты / 2026-01" in message  # координата в терминах измерений
@@ -224,7 +258,7 @@ def test_zero_mass_is_allowed() -> None:
     """Явно указанный ноль — значение, а не отсутствие строки (граница INV-2)."""
     cells = annual_fixture_canon_cells()
     cells["D4"] = 0
-    payload = _payload(cells, plan_kind="Годовой", source_file="f.xlsx")
+    payload = _payload(cells, plan_kind="Годовой", source_file="f.xlsx", indicator=_OSTATKI)
     assert Decimal("0.00") in [fact["mass_g"] for fact in payload.facts]
 
 
@@ -233,7 +267,7 @@ def test_all_problem_classes_reported_together() -> None:
     cells = annual_fixture_unknown_direction_cells()
     cells["A5"] = "Обручальные кольца"
     with pytest.raises(LoadRejectedError) as exc:
-        _payload(cells, plan_kind="Годовой", source_file="f.xlsx")
+        _payload(cells, plan_kind="Годовой", source_file="f.xlsx", indicator=_OSTATKI)
     message = str(exc.value)
     assert "Аналитические группы не найдены" in message
     assert "Направления не найдены" in message
@@ -245,7 +279,10 @@ def test_all_problem_classes_reported_together() -> None:
 def test_row_count_equals_number_of_facts() -> None:
     """INV-A на уровне payload: row_count журнала == числу строк регистра."""
     payload = _payload(
-        annual_fixture_canon_cells(), plan_kind="Годовой", source_file="f.xlsx"
+        annual_fixture_canon_cells(),
+        plan_kind="Годовой",
+        source_file="f.xlsx",
+        indicator=_OSTATKI,
     )
     assert payload.batch["row_count"] == len(payload.facts)
     assert payload.batch["status"] == STATUS_SUCCEEDED
@@ -272,7 +309,10 @@ def test_as_of_taken_from_file_when_parameter_absent() -> None:
 
 def test_annual_as_of_is_null_without_parameter() -> None:
     payload = _payload(
-        annual_fixture_canon_cells(), plan_kind="Годовой", source_file="f.xlsx"
+        annual_fixture_canon_cells(),
+        plan_kind="Годовой",
+        source_file="f.xlsx",
+        indicator=_OSTATKI,
     )
     assert payload.batch["as_of"] is None
 
@@ -281,7 +321,10 @@ def test_file_without_plan_values_is_rejected() -> None:
     """Только агрегаты → 0 листовых фактов → отказ, а не пустая версия (FR-019)."""
     with pytest.raises(LoadRejectedError) as exc:
         _payload(
-            annual_fixture_aggregates_only_cells(), plan_kind="Годовой", source_file="f.xlsx"
+            annual_fixture_aggregates_only_cells(),
+            plan_kind="Годовой",
+            source_file="f.xlsx",
+            indicator=_OSTATKI,
         )
     assert "ни одного планового значения" in str(exc.value)
 
@@ -290,12 +333,15 @@ def test_source_file_normalized_to_column_length() -> None:
     """Имя файла обрезается под NVARCHAR(400), пустое — заменяется, а не роняет загрузку."""
     long_name = "и" * 500 + ".xlsx"
     payload = _payload(
-        annual_fixture_canon_cells(), plan_kind="Годовой", source_file=long_name
+        annual_fixture_canon_cells(),
+        plan_kind="Годовой",
+        source_file=long_name,
+        indicator=_OSTATKI,
     )
     assert len(payload.batch["source_file"]) == 400
 
     payload_empty = _payload(
-        annual_fixture_canon_cells(), plan_kind="Годовой", source_file=""
+        annual_fixture_canon_cells(), plan_kind="Годовой", source_file="", indicator=_OSTATKI
     )
     assert payload_empty.batch["source_file"] == "unknown.xlsx"
 
@@ -303,7 +349,10 @@ def test_source_file_normalized_to_column_length() -> None:
 def test_mass_is_decimal_with_two_decimals() -> None:
     """Ресурс — Decimal с 2 знаками (контракт), а не float: округление уже сделал парсер."""
     payload = _payload(
-        annual_fixture_canon_cells(), plan_kind="Годовой", source_file="f.xlsx"
+        annual_fixture_canon_cells(),
+        plan_kind="Годовой",
+        source_file="f.xlsx",
+        indicator=_OSTATKI,
     )
     masses = [fact["mass_g"] for fact in payload.facts]
     assert all(isinstance(mass, Decimal) for mass in masses)
@@ -589,3 +638,81 @@ def test_all_measure_complaints_are_reported_in_one_message() -> None:
     message = str(excinfo.value)
     assert "«Выручка»" in message and "«Маржа»" in message
     assert "План остатков" in message and "План продаж" in message
+
+
+# ---------------------------------------------------------------------------
+# F11.1 — мера «Масса в чистоте»: 0 ≤ mass_fine_g ≤ mass_g (REQ-5, research.md R5/R10)
+# ---------------------------------------------------------------------------
+
+
+def test_fineness_exceeding_mass_rejected_without_partial_write() -> None:
+    """`mass_fine_g > mass_g` в одной строке из нескольких — отказ ВСЕГО батча, ноль фактов."""
+    with pytest.raises(LoadRejectedError, match="больше массы"):
+        _payload(
+            flat_output_annual_fixture_fineness_exceeds_mass_cells(),
+            plan_kind="Годовой",
+            source_file="f.xlsx",
+        )
+
+
+def test_fineness_without_mass_rejected() -> None:
+    """`mass_fine_g` заполнена, `mass_g` в той же строке — нет: чистота без массы не определена
+    (действующее заключение F11, раздел 10.1)."""
+    with pytest.raises(LoadRejectedError, match="без массы"):
+        _payload(
+            flat_output_annual_fixture_fineness_without_mass_cells(),
+            plan_kind="Годовой",
+            source_file="f.xlsx",
+        )
+
+
+def test_fineness_equal_to_mass_is_allowed() -> None:
+    """Граница `mass_fine_g == mass_g` (проба 999,9) — валидна, не отклоняется."""
+    row = PlanOutputRow(
+        **{**_BASE_ROW, "indicator_code": "План выпуска"},
+        mass_g=Decimal("10.00"),
+        mass_fine_g=Decimal("10.00"),
+    )
+    payload = _build([row])
+    assert payload.facts[0]["mass_fine_g"] == Decimal("10.00")
+
+
+def test_fineness_zero_with_mass_is_allowed() -> None:
+    """Граница `mass_fine_g == 0` при заполненной массе — валидное значение (чистого металла в
+    сплаве, по данным, нет), отличное от `mass_fine_g == NULL` (структура по пробам не задана,
+    раздел 10.5 заключения)."""
+    row = PlanOutputRow(
+        **{**_BASE_ROW, "indicator_code": "План выпуска"},
+        mass_g=Decimal("10.00"),
+        mass_fine_g=Decimal("0.00"),
+    )
+    payload = _build([row])
+    assert payload.facts[0]["mass_fine_g"] == Decimal("0.00")
+
+
+def test_fineness_negative_rejected_by_generic_range_check() -> None:
+    """Нижняя граница `mass_fine_g < 0` — отклоняется РОДОВОЙ проверкой диапазона
+    (`measures.MEASURE_RANGE[MASS_FINE]`), не `_fineness_problems` (research.md R5: не дублировать
+    один дефект двумя сообщениями)."""
+    row = PlanOutputRow(
+        **{**_BASE_ROW, "indicator_code": "План выпуска"},
+        mass_g=Decimal("10.00"),
+        mass_fine_g=Decimal("-1.00"),
+    )
+    with pytest.raises(LoadRejectedError, match="Масса в чистоте вне допустимого диапазона"):
+        _build([row])
+
+
+def test_fineness_not_checked_for_other_indicators() -> None:
+    """Показатель, не несущий `mass_fine_g` (не «План выпуска»), не подвергается этой проверке —
+    строка отклоняется как «лишняя мера», а не «чистота без массы»/«чистота больше массы»."""
+    row = PlanOutputRow(
+        **{**_BASE_ROW, "indicator_code": "План остатков"},
+        mass_g=Decimal("10.00"),
+        mass_fine_g=Decimal("999.00"),
+    )
+    with pytest.raises(LoadRejectedError) as excinfo:
+        _build([row])
+    message = str(excinfo.value)
+    assert "не несёт меры" in message
+    assert "без массы" not in message and "больше массы" not in message

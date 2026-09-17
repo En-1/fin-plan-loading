@@ -19,7 +19,8 @@
       "mass_g": "100.00",
       "revenue": null,
       "margin": null,
-      "turnover_months": null
+      "turnover_months": null,
+      "mass_fine_g": "90.00"
     },
     {
       "period": "2026-08-01",
@@ -31,7 +32,8 @@
       "mass_g": "200.00",
       "revenue": null,
       "margin": null,
-      "turnover_months": null
+      "turnover_months": null,
+      "mass_fine_g": null
     },
     {
       "period": "2026-07-01",
@@ -43,7 +45,8 @@
       "mass_g": "50.00",
       "revenue": null,
       "margin": null,
-      "turnover_months": null
+      "turnover_months": null,
+      "mass_fine_g": null
     }
   ]
 }

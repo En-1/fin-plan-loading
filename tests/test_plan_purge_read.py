@@ -38,7 +38,9 @@ XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 async def _load(client, auth_headers, *, year: int = 2026) -> int:
     r = await client.post(
         LOAD_URL,
-        files={"file": ("purge.xlsx", workbook_bytes(operational_fixture_cells()), XLSX_MIME)},
+        files={
+            "file": ("purge.xlsx", workbook_bytes(operational_fixture_cells(year)), XLSX_MIME)
+        },
         data={"year": str(year), "plan_kind": "Оперативный"},
         headers=auth_headers,
     )

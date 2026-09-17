@@ -42,7 +42,7 @@ async def _load(client, auth_headers, cells=None, *, year: int = 2026) -> int:
         files={
             "file": (
                 "purge.xlsx",
-                workbook_bytes(cells if cells is not None else operational_fixture_cells()),
+                workbook_bytes(cells if cells is not None else operational_fixture_cells(year)),
                 XLSX_MIME,
             )
         },

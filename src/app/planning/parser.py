@@ -77,7 +77,9 @@ def parse_plan_output(
                 f"Раскладка не объявлена для (Оперативный, {indicator!r}) — оперативные планы "
                 "новых показателей вне объёма"
             )
-        rows, as_of = _parse_operational(worksheet, year=year, plan_kind=plan_kind)
+        rows, as_of = _parse_flat_operational(
+            worksheet, year=year, plan_kind=plan_kind, indicator=indicator
+        )
     elif plan_kind == "Годовой":
         layout = indicators.LAYOUT_BY_INDICATOR.get(indicator)
         if layout == "block":
@@ -86,7 +88,9 @@ def parse_plan_output(
             )
             as_of = None
         elif layout == "flat":
-            rows = _parse_sales(worksheet, year=year, plan_kind=plan_kind, indicator=indicator)
+            rows = _parse_flat_annual(
+                worksheet, year=year, plan_kind=plan_kind, indicator=indicator
+            )
             as_of = None
         else:
             raise ParsingError(f"Раскладка не объявлена для (Годовой, {indicator!r})")
@@ -361,162 +365,50 @@ def _register_unique(
 
 
 # ---------------------------------------------------------------------------
-# Оперативная раскладка: плоско, без направления (см. research.md)
+# Оперативная плоская раскладка «Плана выпуска» (F11.1, research.md R3) — НЕ вариация
+# `_parse_flat_annual`: «Итого» — сентинел «без разбивки по направлению» (действующий контракт,
+# docs/consumer-guide.md), а плоская годовая раскладка сознательно ОТКЛОНЯЕТ строку с этим
+# значением в колонке направления (PR-DROP). Колонки «Направление» в шапке оперативного файла
+# нет вовсе — не «есть, но необязательна»: гранулярность регистра (сентинел «Итого») не меняется
+# этим окном, поэтому она остаётся программной, не из файла.
 # ---------------------------------------------------------------------------
 
-
-def _parse_operational(
-    worksheet: Worksheet, *, year: int, plan_kind: str
-) -> tuple[list[PlanOutputRow], date | None]:
-    rows_iter = enumerate(worksheet.iter_rows(), start=1)
-
-    header_cells = _first_non_blank_row(rows_iter)
-    if header_cells is None:
-        raise ParsingError("Оперативный файл пуст — не найдена шапка месяцев", sheet=worksheet.title)
-    header_row_idx, header_values = header_cells
-    # Столбец A шапки оперативного плана не несёт направления (в отличие от годового) —
-    # `_parse_header_row` его просто вернёт и мы игнорируем (direction здесь не нужен).
-    _direction, month_cols = _parse_header_row(header_values, worksheet.title, header_row_idx)
-    if not month_cols:
-        raise ParsingError(
-            "Шапка оперативного плана без распознанных столбцов месяцев",
-            sheet=worksheet.title,
-            row=header_row_idx,
-        )
-
-    # Строка «На ДД.ММ» — опциональна: если сразу после шапки идёт строка данных (не
-    # похожая на дату версии), она не «съедается», а обрабатывается как первая строка
-    # группы — иначе отказ по ней вводил бы в заблуждение (см. Assumptions research.md).
-    as_of: date | None = None
-    pending_row: tuple[int, dict[int, object]] | None = None
-    next_row = _first_non_blank_row(rows_iter)
-    if next_row is not None:
-        next_row_idx, next_values = next_row
-        label = next_values.get(1)
-        parsed = parse_as_of_label(label, year) if isinstance(label, str) else None
-        if parsed is not None:
-            day, month = parsed
-            # Регулярка проверяет только форму «На ДД.ММ», но не календарь: «На 32.13»
-            # ей соответствует. Без обёртки date() бросил бы ValueError — необработанное
-            # исключение вместо детерминированного отказа (контракт PR-REJECT, принцип IV).
-            try:
-                as_of = date(year, month, day)
-            except ValueError as exc:
-                raise ParsingError(
-                    f"Некорректная дата версии «{str(label).strip()}»",
-                    sheet=worksheet.title,
-                    row=next_row_idx,
-                    column="A",
-                ) from exc
-        else:
-            pending_row = (next_row_idx, next_values)
-
-    rows_out: list[PlanOutputRow] = []
-    seen_keys: set[tuple] = set()
-
-    def _process_data_row(row_idx: int, cells: dict[int, object]) -> None:
-        _validate_month_cells_numeric(cells, month_cols, worksheet.title, row_idx)
-        label = cells.get(1)
-        has_data = any(cells.get(col_idx) is not None for col_idx in month_cols)
-        if label is None:
-            if has_data:
-                raise ParsingError(
-                    "Строка данных оперативного плана без метки аналитической группы",
-                    sheet=worksheet.title,
-                    row=row_idx,
-                    column="A",
-                )
-            return
-
-        analytic_group_code = str(label).strip()
-        for col_idx, month_num in month_cols.items():
-            value = cells.get(col_idx)
-            if value is None:
-                continue  # пустая ячейка = отсутствие строки (PR-EMPTY)
-            row_out = PlanOutputRow(
-                period=date(year, month_num, 1),
-                indicator_code=INDICATOR_CODE,
-                plan_kind_code=plan_kind,
-                direction_code=_OPERATIONAL_SENTINEL_DIRECTION,
-                analytic_group_code=analytic_group_code,
-                mass_g=round_mass(value),
-                sheet=worksheet.title,
-                row=row_idx,
-                column=_col_letter(col_idx),
-            )
-            _register_unique(row_out, seen_keys, worksheet.title, row_idx)
-            rows_out.append(row_out)
-
-    if pending_row is not None:
-        _process_data_row(*pending_row)
-
-    for row_idx, row in rows_iter:
-        cells = _row_cells(row)
-        if not cells:
-            continue
-        _process_data_row(row_idx, cells)
-
-    return rows_out, as_of
+#: Немерные обязательные подписи оперативной плоской раскладки — без «Направление» (research.md
+#: R3): единственный оперативный показатель сегодня — «План выпуска» (indicators.py докстринг).
+_FLAT_OPERATIONAL_REQUIRED_LABELS: tuple[str, ...] = ("Период", "Аналитическая группа")
 
 
-def _first_non_blank_row(rows_iter) -> tuple[int, dict[int, object]] | None:
-    for row_idx, row in rows_iter:
-        cells = _row_cells(row)
-        if cells:
-            return row_idx, cells
-    return None
-
-
-# ---------------------------------------------------------------------------
-# Плоская раскладка «План продаж» (F9.2, specs/011/research.md R3) — не вариация
-# `_parse_operational`: направление и вид договора идут из данных (не сентинел), период — дата
-# в ячейке (не заголовок столбца), три меры на строку из трёх отдельных столбцов.
-# ---------------------------------------------------------------------------
-
-#: Подпись столбца шапки → внутренний ключ. Порядок столбцов НЕ фиксирован — шапка читается по
-#: подписям, тем же принципом, что и месяцы блочной раскладки (устойчивость к перестановке).
-_SALES_HEADER_LABELS: dict[str, str] = {
-    "Период": "period",
-    "Направление": "direction",
-    "Вид договора": "contract_type",
-    "Аналитическая группа": "analytic_group",
-    "Масса": measures.MASS,
-    "Выручка": measures.REVENUE,
-    "Маржа": measures.MARGIN,
-}
-
-#: Обязательные подписи — без них шапка не даёт однозначно собрать строку (PR-SALES, §5).
-_SALES_REQUIRED_LABELS: tuple[str, ...] = ("Период", "Направление", "Аналитическая группа")
-
-#: Меры, которые эта раскладка может нести — три из четырёх (без оборачиваемости).
-_SALES_MEASURE_CODES: tuple[str, ...] = (measures.MASS, measures.REVENUE, measures.MARGIN)
-
-
-def _parse_sales_header(
-    cells: dict[int, object], sheet_name: str, row_idx: int
+def _parse_flat_header_by_labels(
+    cells: dict[int, object],
+    sheet_name: str,
+    row_idx: int,
+    *,
+    dimension_labels: dict[str, str],
+    required_labels: tuple[str, ...],
+    measure_codes: tuple[str, ...],
 ) -> dict[str, int]:
-    """Разобрать шапку плоской раскладки по подписям столбцов → {внутренний ключ: номер столбца}.
+    """Шапка плоской раскладки по подписям столбцов → {внутренний ключ/код меры: № столбца}.
 
-    Raises ParsingError:
-        - отсутствует хотя бы одна обязательная подпись (`_SALES_REQUIRED_LABELS`);
-        - НИ ОДНОЙ подписи меры (Масса/Выручка/Маржа) — без этого каждая строка данных была бы
-          факт-строкой без единого числа, а сверка такую строку не сравнивает вообще (пустой
-          `measures.measure_values(row)` — цикл по нему не выполняется ни разу), из-за чего
-          `/reconcile` молча вернул бы `match`, не сравнив ни одного значения (найдено
-          `/speckit-review`);
-        - повторяющаяся распознанная подпись (два столбца с одним смыслом — правка источника,
-          не оставившая понятно, какой из них актуален).
+    Общая для годовой (`_parse_flat_annual`) и оперативной (`_parse_flat_operational`) плоских
+    раскладок «Плана выпуска»/«Плана продаж» (research.md R1/R2/R3): `dimension_labels` несёт
+    немерные подписи, мерные — берутся из `measures.MEASURE_LABEL[code]` для каждого кода из
+    `measure_codes` (FLAT_LAYOUT_MEASURES[indicator]) — один источник подписи для шапки и для
+    сообщений об отказе, вместо двух хардкод-таблиц.
 
-    Нераспознанные подписи (посторонний столбец) просто игнорируются — в отличие от блочной шапки,
-    здесь нет закрытого перечня «месяц или „Год“», поэтому лишний столбец не структурный дефект.
+    Raises ParsingError: отсутствует обязательная немерная подпись; ни одной подписи меры из
+    `measure_codes`; повторяющаяся распознанная подпись.
     """
+    label_to_key: dict[str, str] = dict(dimension_labels)
+    for code in measure_codes:
+        label_to_key[measures.MEASURE_LABEL[code]] = code
+
     columns: dict[str, int] = {}
     duplicates: dict[str, list[int]] = {}
     for col_idx, value in cells.items():
         if not isinstance(value, str):
             continue
         label = value.strip()
-        key = _SALES_HEADER_LABELS.get(label)
+        key = label_to_key.get(label)
         if key is None:
             continue
         if key in columns:
@@ -534,25 +426,199 @@ def _parse_sales_header(
             row=row_idx,
         )
 
-    missing = [
-        label
-        for label in _SALES_REQUIRED_LABELS
-        if _SALES_HEADER_LABELS[label] not in columns
-    ]
+    missing = [label for label in required_labels if label_to_key[label] not in columns]
     if missing:
         raise ParsingError(
             f"Шапка плоской раскладки без обязательных столбцов: {', '.join(missing)}",
             sheet=sheet_name,
             row=row_idx,
         )
-    if not any(code in columns for code in _SALES_MEASURE_CODES):
+    if not any(code in columns for code in measure_codes):
+        measure_labels = ", ".join(measures.MEASURE_LABEL[code] for code in measure_codes)
         raise ParsingError(
-            "Шапка плоской раскладки не содержит ни одного столбца меры "
-            "(Масса/Выручка/Маржа)",
+            f"Шапка плоской раскладки не содержит ни одного столбца меры ({measure_labels})",
             sheet=sheet_name,
             row=row_idx,
         )
     return columns
+
+
+def _read_flat_row_measures(
+    cells: dict[int, object],
+    columns: dict[str, int],
+    measure_codes: tuple[str, ...],
+    sheet_name: str,
+    row_idx: int,
+) -> dict[str, Decimal]:
+    """Меры строки плоской раскладки: {код: значение}, без `None` (research.md R4).
+
+    Общая для `_parse_flat_annual`/`_parse_flat_operational` — пустая ячейка меры пропускается
+    (PR-EMPTY, «мера отсутствует», не 0), нечисловое значение — детерминированный отказ.
+    """
+    measure_values: dict[str, Decimal] = {}
+    for measure_code in measure_codes:
+        col_idx = columns.get(measure_code)
+        if col_idx is None:
+            continue
+        value = cells.get(col_idx)
+        if value is None:
+            continue  # пустая ячейка = мера отсутствует (PR-EMPTY), не значение 0
+        if not is_number(value):
+            raise ParsingError(
+                f"Ячейка меры содержит нечисловое значение: {value!r}",
+                sheet=sheet_name,
+                row=row_idx,
+                column=_col_letter(col_idx),
+            )
+        if not is_mass_representable(value):
+            raise ParsingError(
+                f"Значение меры вне допустимого диапазона (не более {MASS_MAX}): {value!r}",
+                sheet=sheet_name,
+                row=row_idx,
+                column=_col_letter(col_idx),
+            )
+        measure_values[measure_code] = round_mass(value)
+    return measure_values
+
+
+def _detect_optional_as_of(
+    rows_iter, *, year: int, sheet_name: str
+) -> tuple[date | None, tuple[int, dict[int, object]] | None]:
+    """Опциональная строка «На ДД.ММ» перед данными оперативного плана (не съедает первую
+    строку данных, если она не похожа на дату версии) — без изменений поведения, только вынесено
+    из бывшей `_parse_operational` для переиспользования `_parse_flat_operational` (research.md R3).
+    """
+    as_of: date | None = None
+    pending_row: tuple[int, dict[int, object]] | None = None
+    next_row = _first_non_blank_row(rows_iter)
+    if next_row is not None:
+        next_row_idx, next_values = next_row
+        label = next_values.get(1)
+        parsed = parse_as_of_label(label, year) if isinstance(label, str) else None
+        if parsed is not None:
+            day, month = parsed
+            # Регулярка проверяет только форму «На ДД.ММ», но не календарь: «На 32.13»
+            # ей соответствует. Без обёртки date() бросил бы ValueError — необработанное
+            # исключение вместо детерминированного отказа (контракт PR-REJECT, принцип IV).
+            try:
+                as_of = date(year, month, day)
+            except ValueError as exc:
+                raise ParsingError(
+                    f"Некорректная дата версии «{str(label).strip()}»",
+                    sheet=sheet_name,
+                    row=next_row_idx,
+                    column="A",
+                ) from exc
+        else:
+            pending_row = (next_row_idx, next_values)
+    return as_of, pending_row
+
+
+def _parse_flat_operational(
+    worksheet: Worksheet, *, year: int, plan_kind: str, indicator: str
+) -> tuple[list[PlanOutputRow], date | None]:
+    rows_iter = enumerate(worksheet.iter_rows(), start=1)
+
+    as_of, pending_row = _detect_optional_as_of(rows_iter, year=year, sheet_name=worksheet.title)
+
+    header = pending_row if pending_row is not None else _first_non_blank_row(rows_iter)
+    if header is None:
+        raise ParsingError("Оперативный файл пуст — не найдена шапка", sheet=worksheet.title)
+    header_row_idx, header_cells = header
+    measure_codes = indicators.FLAT_LAYOUT_MEASURES[indicator]
+    columns = _parse_flat_header_by_labels(
+        header_cells,
+        worksheet.title,
+        header_row_idx,
+        dimension_labels={"Период": "period", "Аналитическая группа": "analytic_group"},
+        required_labels=_FLAT_OPERATIONAL_REQUIRED_LABELS,
+        measure_codes=measure_codes,
+    )
+
+    rows_out: list[PlanOutputRow] = []
+    seen_keys: set[tuple] = set()
+
+    for row_idx, row in rows_iter:
+        cells = _row_cells(row)
+        if not cells:
+            continue
+
+        period_col = columns["period"]
+        period = _cell_period(
+            cells.get(period_col), worksheet.title, row_idx, _col_letter(period_col)
+        )
+        if period.year != year:
+            raise ParsingError(
+                f"Год данных ({period.year}) не совпадает с параметром загрузки year={year}",
+                sheet=worksheet.title,
+                row=row_idx,
+                column=_col_letter(period_col),
+            )
+
+        group_col = columns["analytic_group"]
+        group_value = cells.get(group_col)
+        if group_value is None:
+            raise ParsingError(
+                "Строка плоской раскладки без аналитической группы",
+                sheet=worksheet.title,
+                row=row_idx,
+                column=_col_letter(group_col),
+            )
+
+        measure_values = _read_flat_row_measures(
+            cells, columns, measure_codes, worksheet.title, row_idx
+        )
+        if not measure_values:
+            # Обязательные измерения строки уже разобраны — пропуск, не отказ (research.md R4).
+            continue
+
+        row_out = PlanOutputRow(
+            period=period,
+            indicator_code=indicator,
+            plan_kind_code=plan_kind,
+            direction_code=_OPERATIONAL_SENTINEL_DIRECTION,
+            analytic_group_code=str(group_value).strip(),
+            sheet=worksheet.title,
+            row=row_idx,
+            column=_col_letter(group_col),
+            **measure_values,
+        )
+        _register_unique(row_out, seen_keys, worksheet.title, row_idx)
+        rows_out.append(row_out)
+
+    if not rows_out:
+        raise ParsingError(
+            "Файл плоской раскладки не содержит ни одной строки с данными",
+            sheet=worksheet.title,
+        )
+
+    return rows_out, as_of
+
+
+def _first_non_blank_row(rows_iter) -> tuple[int, dict[int, object]] | None:
+    for row_idx, row in rows_iter:
+        cells = _row_cells(row)
+        if cells:
+            return row_idx, cells
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Годовая плоская раскладка (F9.2 «План продаж»; F11.1 обобщена на «План выпуска») — период в
+# ячейке (не заголовок столбца), направление и вид договора из данных (не сентинел), набор мер —
+# по показателю (`indicators.FLAT_LAYOUT_MEASURES`, research.md R1/R2), не хардкод раскладки.
+# ---------------------------------------------------------------------------
+
+#: Немерные подписи годовой плоской раскладки — не показатель-зависимы (research.md R2).
+_FLAT_ANNUAL_DIMENSION_LABELS: dict[str, str] = {
+    "Период": "period",
+    "Направление": "direction",
+    "Вид договора": "contract_type",
+    "Аналитическая группа": "analytic_group",
+}
+
+#: Обязательные подписи — без них шапка не даёт однозначно собрать строку (PR-SALES §5).
+_FLAT_ANNUAL_REQUIRED_LABELS: tuple[str, ...] = ("Период", "Направление", "Аналитическая группа")
 
 
 def _cell_period(
@@ -582,7 +648,7 @@ def _cell_period(
     )
 
 
-def _parse_sales(
+def _parse_flat_annual(
     worksheet: Worksheet, *, year: int, plan_kind: str, indicator: str
 ) -> list[PlanOutputRow]:
     rows_iter = enumerate(worksheet.iter_rows(), start=1)
@@ -590,7 +656,15 @@ def _parse_sales(
     if header is None:
         raise ParsingError("Файл плоской раскладки пуст — не найдена шапка", sheet=worksheet.title)
     header_row_idx, header_cells = header
-    columns = _parse_sales_header(header_cells, worksheet.title, header_row_idx)
+    measure_codes = indicators.FLAT_LAYOUT_MEASURES[indicator]
+    columns = _parse_flat_header_by_labels(
+        header_cells,
+        worksheet.title,
+        header_row_idx,
+        dimension_labels=_FLAT_ANNUAL_DIMENSION_LABELS,
+        required_labels=_FLAT_ANNUAL_REQUIRED_LABELS,
+        measure_codes=measure_codes,
+    )
 
     rows_out: list[PlanOutputRow] = []
     seen_keys: set[tuple] = set()
@@ -631,7 +705,7 @@ def _parse_sales(
             ANNUAL_AGGREGATE_DIRECTION,
         ):
             raise ParsingError(
-                f"Строка-итог («{direction_value}») недопустима в плоской раскладке продаж",
+                f"Строка-итог («{direction_value}») недопустима в плоской годовой раскладке",
                 sheet=worksheet.title,
                 row=row_idx,
                 column=_col_letter(direction_col),
@@ -650,44 +724,14 @@ def _parse_sales(
         contract_type_col = columns.get("contract_type")
         contract_type_value = cells.get(contract_type_col) if contract_type_col is not None else None
 
-        measure_values: dict[str, Decimal] = {}
-        for measure_code in _SALES_MEASURE_CODES:
-            col_idx = columns.get(measure_code)
-            if col_idx is None:
-                continue
-            value = cells.get(col_idx)
-            if value is None:
-                continue  # пустая ячейка = мера отсутствует (PR-EMPTY), не значение 0
-            if not is_number(value):
-                raise ParsingError(
-                    f"Ячейка меры содержит нечисловое значение: {value!r}",
-                    sheet=worksheet.title,
-                    row=row_idx,
-                    column=_col_letter(col_idx),
-                )
-            # Отрицательная маржа структурно валидна (PR-MARGIN-SIGN) — представимость числа
-            # проверяется тем же способом, что и для блочной раскладки (R9); знак и диапазон —
-            # запись (measures.MEASURE_RANGE), не парсер.
-            if not is_mass_representable(value):
-                raise ParsingError(
-                    f"Значение меры вне допустимого диапазона (не более {MASS_MAX}): {value!r}",
-                    sheet=worksheet.title,
-                    row=row_idx,
-                    column=_col_letter(col_idx),
-                )
-            measure_values[measure_code] = round_mass(value)
-
+        measure_values = _read_flat_row_measures(
+            cells, columns, measure_codes, worksheet.title, row_idx
+        )
         if not measure_values:
-            # Симметрично проверке шапки выше: строка данных без единого значения меры — не
-            # плановый факт. Без этой проверки такая строка проходила бы разбор, но сверка
-            # (`measures.measure_values(row)` пуст → цикл сравнения не выполняется ни разу) не
-            # сравнила бы по ней ничего и всё равно вернула бы `match` (найдено `/speckit-review`).
-            raise ParsingError(
-                "Строка плоской раскладки без единого значения меры",
-                sheet=worksheet.title,
-                row=row_idx,
-                column=_col_letter(group_col),
-            )
+            # Обязательные измерения строки уже разобраны выше — пропуск, не отказ (research.md
+            # R4): без него оператору пришлось бы заполнить каждую строку сгенерированного
+            # шаблона, а не только те, для которых есть план.
+            continue
 
         row_out = PlanOutputRow(
             period=period,
@@ -705,6 +749,12 @@ def _parse_sales(
         )
         _register_unique(row_out, seen_keys, worksheet.title, row_idx)
         rows_out.append(row_out)
+
+    if not rows_out:
+        raise ParsingError(
+            "Файл плоской раскладки не содержит ни одной строки с данными",
+            sheet=worksheet.title,
+        )
 
     return rows_out
 

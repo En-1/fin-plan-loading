@@ -363,6 +363,11 @@ def _batch_rows_statement(
             PlanOutputFact.revenue,
             PlanOutputFact.margin,
             PlanOutputFact.turnover_months,
+            # F11.1: пятая мера — тот же приём, что три меры F9.3 выше: поле уже пишет запись,
+            # представлению осталось начать его читать (найдено /speckit-verify, Н1: без этой
+            # строки колонка «Масса в чистоте, г» в выгрузке появлялась пустой, хотя мера у
+            # показателя объявлена и заполнена в регистре — хуже отсутствия колонки).
+            PlanOutputFact.mass_fine_g,
         )
         .join(LoadBatch, LoadBatch.id == PlanOutputFact.load_batch_id)
         .join(AnalyticGroup, AnalyticGroup.code == PlanOutputFact.analytic_group_code)
@@ -445,6 +450,7 @@ async def fetch_batch_rows(
             "revenue": r.revenue,
             "margin": r.margin,
             "turnover_months": r.turnover_months,
+            "mass_fine_g": r.mass_fine_g,
         }
         for r in rows
     ]

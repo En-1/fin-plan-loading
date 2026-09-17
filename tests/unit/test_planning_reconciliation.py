@@ -35,6 +35,12 @@ from tests.unit.test_planning_writer import DIMENSIONS
 
 YEAR = 2026
 
+#: Аггрегатно-сверочные тесты (блочная механика — подытоги, «ИТОГ», допуск) идут через «План
+#: остатков»: «План выпуска» с F11.1 (specs/014-mass-fine-measure) стал плоским и агрегатов
+#: (extract_source_aggregates) не несёт — тот же приём, что в test_planning_writer.py/
+#: test_planning_parser.py (_OSTATKI).
+_OSTATKI = "План остатков"
+
 
 def _source() -> tuple[list, list]:
     rows, _meta = parse_plan_output(
@@ -42,9 +48,13 @@ def _source() -> tuple[list, list]:
         plan_kind="Годовой",
         year=YEAR,
         source_file="f.xlsx",
+        indicator=_OSTATKI,
     )
     aggregates = extract_source_aggregates(
-        workbook_bytes(annual_fixture_canon_cells()), plan_kind="Годовой", year=YEAR
+        workbook_bytes(annual_fixture_canon_cells()),
+        plan_kind="Годовой",
+        year=YEAR,
+        indicator=_OSTATKI,
     )
     return rows, aggregates
 
@@ -61,7 +71,7 @@ def _perfect_registry_rows(rows) -> list[RegistryRow]:
             # и тот же дефолт — иначе сверка искала бы строку по другому ключу, чем записанный.
             contract_type_code=DEFAULT_CONTRACT_TYPE,
             mass_g=row.mass_g,
-            # F9.2: «План выпуска» несёт ровно одну меру — остальные три у него не объявлены.
+            # «План остатков» несёт ровно одну меру — остальные у него не объявлены.
             revenue=None,
             margin=None,
             turnover_months=None,
@@ -182,7 +192,7 @@ def test_compute_aggregate_checks_all_within_tolerance_on_real_fixture():
     registry_rows = _perfect_registry_rows(rows)
 
     checks = compute_aggregate_checks(
-        aggregates, rows, registry_rows, DIMENSIONS.analytic_group, indicator="План выпуска"
+        aggregates, rows, registry_rows, DIMENSIONS.analytic_group, indicator=_OSTATKI
     )
 
     assert len(checks) == 11
@@ -197,7 +207,7 @@ def test_compute_aggregate_checks_missing_direction_exceeds_tolerance():
     registry_rows = [r for r in _perfect_registry_rows(rows) if r.direction_code != "ВЭД"]
 
     checks = compute_aggregate_checks(
-        aggregates, rows, registry_rows, DIMENSIONS.analytic_group, indicator="План выпуска"
+        aggregates, rows, registry_rows, DIMENSIONS.analytic_group, indicator=_OSTATKI
     )
 
     vad_subtotal_year = next(
@@ -218,10 +228,10 @@ def test_compute_aggregate_checks_n_terms_from_source_not_registry():
     reduced_registry = [r for r in full_registry if r.direction_code != "ВЭД"]
 
     checks_full = compute_aggregate_checks(
-        aggregates, rows, full_registry, DIMENSIONS.analytic_group, indicator="План выпуска"
+        aggregates, rows, full_registry, DIMENSIONS.analytic_group, indicator=_OSTATKI
     )
     checks_reduced = compute_aggregate_checks(
-        aggregates, rows, reduced_registry, DIMENSIONS.analytic_group, indicator="План выпуска"
+        aggregates, rows, reduced_registry, DIMENSIONS.analytic_group, indicator=_OSTATKI
     )
 
     def _tolerance_of(checks, label, direction):
@@ -239,7 +249,7 @@ def test_compute_aggregate_checks_itog_block_scope_wildcards_direction():
     rows, aggregates = _source()
     registry_rows = _perfect_registry_rows(rows)
     checks = compute_aggregate_checks(
-        aggregates, rows, registry_rows, DIMENSIONS.analytic_group, indicator="План выпуска"
+        aggregates, rows, registry_rows, DIMENSIONS.analytic_group, indicator=_OSTATKI
     )
 
     itog_checks = [c for c in checks if c.label in {"блок ИТОГ", "блок ИТОГ (Год)"}]
@@ -293,6 +303,7 @@ async def test_fetch_load_batch_or_404_returns_batch(planning_sessionmaker):
         plan_kind="Годовой",
         year=YEAR,
         source_file="f.xlsx",
+        indicator=_OSTATKI,
     )
     async with planning_sessionmaker() as session:
         result = await write_plan_version(session, rows, meta, loaded_by="tester@karatov.co")
@@ -308,6 +319,7 @@ async def test_fetch_current_registry_rows_filters_by_plan_kind_and_year(plannin
         plan_kind="Годовой",
         year=YEAR,
         source_file="f.xlsx",
+        indicator=_OSTATKI,
     )
     async with planning_sessionmaker() as session:
         await write_plan_version(session, rows, meta, loaded_by="tester@karatov.co")
@@ -317,7 +329,7 @@ async def test_fetch_current_registry_rows_filters_by_plan_kind_and_year(plannin
             session,
             plan_kind_code="Годовой",
             year=YEAR,
-            indicator_code="План выпуска",
+            indicator_code=_OSTATKI,
             allowed_measures=allowed_measures,
         )
         assert len(registry_rows) == len(rows) == 9
@@ -326,14 +338,14 @@ async def test_fetch_current_registry_rows_filters_by_plan_kind_and_year(plannin
             session,
             plan_kind_code="Оперативный",
             year=YEAR,
-            indicator_code="План выпуска",
+            indicator_code=_OSTATKI,
             allowed_measures=allowed_measures,
         ) == []
         assert await fetch_current_registry_rows(
             session,
             plan_kind_code="Годовой",
             year=YEAR + 1,
-            indicator_code="План выпуска",
+            indicator_code=_OSTATKI,
             allowed_measures=allowed_measures,
         ) == []
 
@@ -503,3 +515,64 @@ def test_compute_aggregate_checks_empty_for_indicator_without_block_measure() ->
     assert (
         compute_aggregate_checks([stray_aggregate], [], [], {}, indicator="План продаж") == []
     )
+
+
+# ---------------------------------------------------------------------------
+# F11.1 — «План выпуска» стал плоским: контрольные суммы исчезают (обнаружено /speckit-analyze,
+# см. spec.md → Assumptions «Обнаруженное следствие»), построчная сверка несёт новую меру.
+# ---------------------------------------------------------------------------
+
+
+def test_flat_output_has_no_aggregate_checks() -> None:
+    """Годовой «План выпуска» (плоская раскладка) не даёт агрегатов — `extract_source_aggregates`
+    уже устроен так для любого показателя с `LAYOUT_BY_INDICATOR == "flat"` (F9.2 механизм,
+    contracts/reconciliation-by-measure.md §3). До F11.1 «План выпуска» был ЕДИНСТВЕННЫМ плоским
+    показателем с настоящими агрегатами («Год»/подытог) — эта фича снимает то покрытие, которое
+    реально работало; построчная сверка и число строк не ослабляются (см. тест ниже)."""
+    from tests.fixtures_planning import flat_output_annual_fixture_cells
+
+    rows, _meta = parse_plan_output(
+        workbook_bytes(flat_output_annual_fixture_cells()), plan_kind="Годовой", year=YEAR,
+        source_file="f.xlsx",
+    )
+    aggregates = extract_source_aggregates(
+        workbook_bytes(flat_output_annual_fixture_cells()), plan_kind="Годовой", year=YEAR
+    )
+    assert aggregates == []
+    checks = compute_aggregate_checks(aggregates, rows, [], {}, indicator="План выпуска")
+    assert checks == []
+
+
+def test_flat_output_row_comparison_covers_mass_fine_g() -> None:
+    """Построчная сверка сравнивает `mass_fine_g` наравне с `mass_g` без правки кода —
+    `measures.measure_values(row)` уже общий по `MEASURE_CODES` (расхождение по новой мере
+    обнаруживается, не игнорируется молча)."""
+    from tests.fixtures_planning import flat_output_annual_fixture_cells
+
+    rows, _meta = parse_plan_output(
+        workbook_bytes(flat_output_annual_fixture_cells()), plan_kind="Годовой", year=YEAR,
+        source_file="f.xlsx",
+    )
+    group_index = DIMENSIONS.analytic_group
+    registry_rows = [
+        RegistryRow(
+            period=row.period,
+            direction_code=row.direction_code,
+            analytic_group_code=group_index[row.analytic_group_code],
+            contract_type_code=DEFAULT_CONTRACT_TYPE,
+            mass_g=row.mass_g,
+            revenue=None,
+            margin=None,
+            turnover_months=None,
+            mass_fine_g=(
+                row.mass_fine_g + Decimal("1.00")
+                if row.mass_fine_g is not None
+                else row.mass_fine_g
+            ),
+        )
+        for row in rows
+    ]
+    registry_index = build_registry_index(registry_rows)
+    discrepancies = compare_leaf_rows(rows, registry_index, group_index)
+    mismatched = [d for d in discrepancies if d.measure_code == "mass_fine_g"]
+    assert mismatched, "расхождение по mass_fine_g обязано обнаруживаться сверкой"

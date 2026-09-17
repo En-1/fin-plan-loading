@@ -65,7 +65,8 @@ scaffolding spec-kit — в `.specify/` (шаблоны, скрипты, `memory
 
 - У проверяющих нет `Edit`/`Write` — код правит только `/speckit-implement`, не гейты.
 - Модель по риску шага задаёт маркер: `[=]` → Sonnet, `[Δ]` и планирование → Opus, гейты критичных
-  шагов — на Opus. Канон маркера — [docs/process/risk-classification.md](docs/process/risk-classification.md).
+  шагов — на Opus. Словарь маркеров — [docs/process/risk-markers.md](docs/process/risk-markers.md); модели и
+  маршруты — [docs/process/risk-classification.md](docs/process/risk-classification.md) (зеркало стандарта).
 
 **Хуки** (`.claude/hooks/`, подключены в `.claude/settings.json`; `.claude/*` в `.gitignore`, поэтому
 в новом клоне их нужно завести заново из стандарта):
@@ -226,7 +227,8 @@ scaffolding spec-kit — в `.specify/` (шаблоны, скрипты, `memory
 Что нужно знать каждому окну: **бэклог — единственный вход в роадмап** (находка сверх мандата идёт
 строкой в [docs/backlog.md](docs/backlog.md), а в план попадает пачкой при следующей декомпозиции);
 маркеры риска `[=]`/`[Δ]` определяют состав гейтов — канон в
-[docs/process/risk-classification.md](docs/process/risk-classification.md).
+[docs/process/risk-markers.md](docs/process/risk-markers.md) (маркеры) и
+[docs/process/risk-classification.md](docs/process/risk-classification.md) (модели и маршруты, зеркало стандарта).
 
 Стек фиксируется скелетом (Python/FastAPI/SQLAlchemy/alembic — см.
 [docs/skeleton-map.md](docs/skeleton-map.md)); при неоднозначности — на `/speckit-plan`.

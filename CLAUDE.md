@@ -313,6 +313,7 @@ docker compose -f docker-compose.dev.yml --profile migrate run --rm migrate
 - Но код сервиса в `retail_users` — `fin_plan`, через ПОДЧЁРКИВАНИЕ
 - `fast_executemany` на `mssql+aioodbc` не работает
 - `UnicodeText` на MS SQL — это `NTEXT`, а `LargeBinary(16)` — `IMAGE`
+- `ALTER INDEX … REBUILD (ONLINE = ON)` падает после `UPDATE`, если в индексе есть LOB
 - Массовое УДАЛЕНИЕ порциями — только диапазоном кластерного ключа
 - Удалять 150 тыс. строк одной транзакцией на MS SQL нельзя
 - `libgssapi-krb5-2` ставим явно

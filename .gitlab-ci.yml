@@ -12,7 +12,12 @@
 #   deploy_prod  — только main, MANUAL → migrate + compose up + проверка здоровья
 #   cleanup      — MANUAL, чистка docker на runner-хосте
 #
-# Тестового контура нет: develop ограничивается check + build.
+# Тестового контура за `develop` нет, поэтому ветка из правил снята: работа идёт MR из форка
+# сразу в `main`. Сама ветка в upstream пока существует, но пайплайнов не порождает.
+#
+# На ФОРКЕ пайплайн не запускается вовсе — `.fork_guard` ниже. Ветка в форке тоже называется
+# `main`, поэтому без этого правила каждый push в личный форк гонял полный check + build на
+# том же единственном раннере, который обслуживает прод.
 
 stages:
   - check
@@ -47,6 +52,20 @@ default:
     - docker builder prune -af --filter "until=24h" || true
 
 # -----------------------------------------------------------------------------
+# Reusable: за пределами боевого репозитория job не выполняется — КРОМЕ пайплайна MR.
+# Пиннуем полный путь, а не namespace: правило переживает перенос проекта в подгруппу и
+# исключает ЛЮБОЙ форк, где бы он ни лежал.
+#
+# Почему MR — исключение: в GitLab CE пайплайн MR из форка выполняется В ФОРКЕ (пайплайны в
+# родительском проекте — не наш случай). Без этой оговорки MR вливался бы в `main` вообще без
+# проверок, а раз `develop` больше не служит буфером, предмёрджевая проверка нужнее прежнего.
+# Отсекается ровно то, что было впустую: пайплайн на КАЖДЫЙ push в личный форк.
+# -----------------------------------------------------------------------------
+.fork_guard: &fork_guard
+  if: $CI_PROJECT_PATH != "ai_dev/fin-plan" && $CI_PIPELINE_SOURCE != "merge_request_event"
+  when: never
+
+# -----------------------------------------------------------------------------
 # CHECK — линтер и тесты в том же образе, что поедет в прод.
 # -----------------------------------------------------------------------------
 check:
@@ -66,8 +85,8 @@ check:
   after_script:
     - !reference [.cleanup_script, cleanup_after_job]
   rules:
+    - *fork_guard
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == "develop"
     - if: $CI_COMMIT_BRANCH == "main"
 
 # -----------------------------------------------------------------------------
@@ -119,7 +138,7 @@ build:
     - docker rm -f "$IMAGE_NAME-smoke" >/dev/null 2>&1 || true
     - !reference [.cleanup_script, cleanup_after_job]
   rules:
-    - if: $CI_COMMIT_BRANCH == "develop"
+    - *fork_guard
     - if: $CI_COMMIT_BRANCH == "main"
 
 # -----------------------------------------------------------------------------
@@ -240,6 +259,7 @@ deploy_prod:
     url: https://$CI_PROJECT_NAME.$PUBLIC_BASE_DOMAIN
   when: manual
   rules:
+    - *fork_guard
     - if: $CI_COMMIT_BRANCH == "main"
 
 # -----------------------------------------------------------------------------
@@ -261,5 +281,5 @@ cleanup_runner:
     - docker system df
   when: manual
   rules:
-    - if: $CI_COMMIT_BRANCH == "develop"
+    - *fork_guard
     - if: $CI_COMMIT_BRANCH == "main"

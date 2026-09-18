@@ -63,6 +63,7 @@ async def _seed_big_version(session, rows: int) -> int:
             {
                 "capture_id": capture_id,
                 "row_no": row_no,
+                "grain": GRAIN_DETAIL,
                 "period": base_period,
                 "channel": "Розница",
                 "analytic_group_code": "00001",

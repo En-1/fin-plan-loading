@@ -217,6 +217,7 @@ async def seed_versions(
                 CaptureRow(
                     capture_id=batch.capture_id,
                     row_no=row_no,
+                    grain=grain,
                     period=date(2026, (row_no % 12) + 1, 1),
                     channel=CHANNELS[row_no % len(CHANNELS)],
                     analytic_group_code=KNOWN_GROUP_CODES[row_no % len(KNOWN_GROUP_CODES)],

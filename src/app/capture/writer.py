@@ -97,12 +97,16 @@ def build_capture_payload(
     В боевом пути строки не материализуются списком (их до 150 тыс.), поэтому эта функция
     используется для проверки, а `publish_capture` вставляет те же самые словари порциями.
     Общая часть — `build_batch_values` и разбор строк — у обоих путей одна и та же.
+
+    `grain` добавляется к каждой строке здесь же (F8.3, вариант A) — в отличие от
+    `capture_id`, он известен ДО вставки версии (это `meta.grain`, а не автоинкремент), и его
+    включение в эталон не создаёт зависимости от состояния БД.
     """
     return CaptureWritePayload(
         batch=build_batch_values(
             meta, loaded_by=loaded_by, unknown_group_codes=unknown_group_codes
         ),
-        rows=list(rows),
+        rows=[{**row, "grain": meta.grain} for row in rows],
     )
 
 
@@ -199,7 +203,10 @@ async def publish_capture(
         for chunk in reader.chunks():
             await session.execute(
                 insert(CaptureRow),
-                [{**row, "capture_id": capture_id} for row in chunk],
+                [
+                    {**row, "capture_id": capture_id, "grain": meta.grain}
+                    for row in chunk
+                ],
             )
 
         _verify_structure(meta, reader)

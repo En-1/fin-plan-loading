@@ -22,7 +22,7 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 Создать новую ревизию `migrations/versions/0009_capture_hygiene.py` (скелет: `revision =
+- [X] T001 Создать новую ревизию `migrations/versions/0009_capture_hygiene.py` (скелет: `revision =
   "0009_capture_hygiene"`, `down_revision = "0008_mass_fine_measure"`, докстринг по канону `0004`/`0008`
   — что делает миграция, почему боевые данные под ней, ссылка на `research.md`), пустые `upgrade()`/
   `downgrade()`.
@@ -34,15 +34,15 @@
 **Purpose**: код, без которого ни бэкфилл, ни структурный инвариант не собираются — общие для обеих
 историй, вынесены до них, чтобы не дублировать между фазами.
 
-- [ ] T002 [P] В `migrations/versions/0009_capture_hygiene.py` добавить локальные хелперы по канону
+- [X] T002 [P] В `migrations/versions/0009_capture_hygiene.py` добавить локальные хелперы по канону
   `0004_capture_register.py`: `_is_mssql(bind) -> bool` (обёртка `bind.dialect.name == "mssql"`) и
   константу `CHUNK_ROWS = 5_000` (см. `research.md` §3 — та же величина, что у существующих
   порционных операций регистра захвата, отдельная константа, миграции не импортируют `app.config`).
-- [ ] T003 [P] В `migrations/versions/0009_capture_hygiene.py` реализовать чистую функцию
+- [X] T003 [P] В `migrations/versions/0009_capture_hygiene.py` реализовать чистую функцию
   `_reconcile(expected: int, actual: int, *, what: str) -> None`, поднимающую `RuntimeError` с текстом,
   называющим ожидаемое/фактическое число и `what` (например, `"бэкфилл grain у capture_row"`), при
   несовпадении. Без обращения к БД — юнит-тестируется в изоляции (T004).
-- [ ] T004 [P] Юнит-тест `_reconcile` в `tests/test_migration_0009_capture_hygiene.py`: совпадение чисел
+- [X] T004 [P] Юнит-тест `_reconcile` в `tests/test_migration_0009_capture_hygiene.py`: совпадение чисел
   не бросает, несовпадение бросает `RuntimeError` с обоими числами в сообщении.
 
 **Checkpoint**: скелет ревизии и общий инструментарий готовы — можно параллельно вести US1 и (US3 → US2).
@@ -61,17 +61,17 @@
 
 ### Implementation for User Story 1
 
-- [ ] T005 [US1] В `migrations/versions/0009_capture_hygiene.py::upgrade()` добавить шаг сжатия: на
+- [X] T005 [US1] В `migrations/versions/0009_capture_hygiene.py::upgrade()` добавить шаг сжатия: на
   MS SQL — `op.execute(text("ALTER INDEX ALL ON capture_batch REBUILD WITH (DATA_COMPRESSION = PAGE,
   ONLINE = ON)"))` и то же для `capture_row`; на прочих диалектах — шаг пропускается (`_is_mssql`,
   T002). Одна строка на таблицу — покрывает кластерный и некластерные индексы разом (см.
   `research.md`, ссылка на заключение владельца, З-9).
-- [ ] T006 [US1] В `migrations/versions/0009_capture_hygiene.py::downgrade()` добавить симметричный
+- [X] T006 [US1] В `migrations/versions/0009_capture_hygiene.py::downgrade()` добавить симметричный
   откат: `REBUILD WITH (DATA_COMPRESSION = NONE)` на обеих таблицах, тот же диалектный guard.
-- [ ] T007 [P] [US1] Тест в `tests/test_migration_0009_capture_hygiene.py`: шаг сжатия компилируется в
+- [X] T007 [P] [US1] Тест в `tests/test_migration_0009_capture_hygiene.py`: шаг сжатия компилируется в
   SQL, содержащий `DATA_COMPRESSION = PAGE` и `ONLINE = ON` для обеих таблиц (компиляция под
   `mssql.dialect()`, тот же приём, что `_mssql_ddl` в `tests/test_capture_schema.py`).
-- [ ] T008 [P] [US1] Тест в `tests/test_migration_0009_capture_hygiene.py`: на SQLite `upgrade()` до
+- [X] T008 [P] [US1] Тест в `tests/test_migration_0009_capture_hygiene.py`: на SQLite `upgrade()` до
   этой ревизии не падает и не пытается выполнить `ALTER INDEX` (миграция реально применяется к
   in-memory БД в рамках прогона — падение здесь означало бы, что диалектный guard не сработал).
 
@@ -93,15 +93,15 @@
 
 ### Implementation for User Story 3
 
-- [ ] T009 [US3] В `src/db/models.py::CaptureRow` добавить колонку `grain: Mapped[str] = mapped_column
+- [X] T009 [US3] В `src/db/models.py::CaptureRow` добавить колонку `grain: Mapped[str] = mapped_column
   (Unicode(10), nullable=False)` (после `row_no`, перед секцией «поля обеих гранулярностей» — порядок
   колонок модели описывает целевое состояние ПОСЛЕ миграции, как и у прочих полей). Обновить докстринг
   класса: убрать утверждение «`grain` в строке НЕ дублируется» (оно больше не верно) и объяснить
   denormalization-with-FK решение вариантом A (ссылка на `research.md`).
-- [ ] T010 [US3] В `migrations/versions/0009_capture_hygiene.py::upgrade()` добавить
+- [X] T010 [US3] В `migrations/versions/0009_capture_hygiene.py::upgrade()` добавить
   `op.add_column("capture_row", sa.Column("grain", sa.Unicode(length=10), nullable=True))` (nullable —
   обязательно на этом шаге, грабля «`ADD COLUMN NOT NULL DEFAULT` заполняет строки МОЛЧА»).
-- [ ] T011 [US3] В `migrations/versions/0009_capture_hygiene.py` реализовать функцию
+- [X] T011 [US3] В `migrations/versions/0009_capture_hygiene.py` реализовать функцию
   `_backfill_grain(bind, *, chunk_rows: int) -> None`: для каждой версии из `capture_batch` (читая
   `capture_id`, `grain`) считает `SELECT COUNT(*) FROM capture_row WHERE capture_id = :id AND grain IS
   NULL` **до** цикла, затем порционно (диапазон `row_no` внутри `capture_id` — локальный ключ порции,
@@ -110,16 +110,16 @@
   суммирует `rowcount`, сверяет через `_reconcile` (T003) с числом, посчитанным для этой версии.
   Общий счётчик по всем версиям тоже сверяется с `SELECT COUNT(*) FROM capture_row WHERE grain IS
   NULL`, посчитанным один раз в начале функции.
-- [ ] T012 [US3] Вызвать `_backfill_grain(op.get_bind(), chunk_rows=CHUNK_ROWS)` из `upgrade()` сразу
+- [X] T012 [US3] Вызвать `_backfill_grain(op.get_bind(), chunk_rows=CHUNK_ROWS)` из `upgrade()` сразу
   после `T010`.
-- [ ] T013 [P] [US3] Тест в `tests/test_migration_0009_capture_hygiene.py`: на таблице с версией на
+- [X] T013 [P] [US3] Тест в `tests/test_migration_0009_capture_hygiene.py`: на таблице с версией на
   6 000+ строк (заведомо больше `CHUNK_ROWS`) и версией на несколько десятков строк другой
   гранулярности — после `upgrade()` у каждой строки `grain` равен `grain` её версии, ни одна строка не
   осталась `NULL`, число строк до и после равно.
-- [ ] T014 [P] [US3] Тест в `tests/test_migration_0009_capture_hygiene.py`: снимок всех прочих колонок
+- [X] T014 [P] [US3] Тест в `tests/test_migration_0009_capture_hygiene.py`: снимок всех прочих колонок
   (кроме `grain`) до и после `upgrade()` побайтово совпадает — бэкфилл не тронул ничего, кроме нового
   признака.
-- [ ] T015 [P] [US3] Тест в `tests/test_migration_0009_capture_hygiene.py`: версия без строк (0
+- [X] T015 [P] [US3] Тест в `tests/test_migration_0009_capture_hygiene.py`: версия без строк (0
   строк в `capture_row`) не даёт бэкфиллу упасть и не влияет на сверку (пустой диапазон — не ошибка,
   см. Edge Cases в `spec.md`).
 
@@ -140,61 +140,61 @@
 
 ### Implementation for User Story 2
 
-- [ ] T016 [US2] В `migrations/versions/0009_capture_hygiene.py::upgrade()`, после бэкфилла (T012):
+- [X] T016 [US2] В `migrations/versions/0009_capture_hygiene.py::upgrade()`, после бэкфилла (T012):
   сделать `capture_row.grain` `NOT NULL` — на MS SQL прямой `op.alter_column("capture_row", "grain",
   existing_type=sa.Unicode(length=10), nullable=False)`; на прочих диалектах —
   `op.batch_alter_table("capture_row")` с тем же `alter_column` (грабля «`ALTER COLUMN` на SQLite не
   существует напрямую»).
-- [ ] T017 [US2] В том же `upgrade()` добавить `UNIQUE(capture_id, grain)` на `capture_batch`:
+- [X] T017 [US2] В том же `upgrade()` добавить `UNIQUE(capture_id, grain)` на `capture_batch`:
   имя `uq_capture_batch_capture_id_grain` (см. `research.md` §8), через `op.batch_alter_table
   ("capture_batch")` на диалектах, требующих пересборки, прямой `op.create_unique_constraint` на MS SQL.
-- [ ] T018 [US2] В том же `upgrade()` заменить одноколоночный FK на составной: снять
+- [X] T018 [US2] В том же `upgrade()` заменить одноколоночный FK на составной: снять
   `fk_capture_row_batch`, создать `fk_capture_row_batch_grain` — `capture_row(capture_id, grain) →
   capture_batch(capture_id, grain)` (оба через `op.batch_alter_table("capture_row")` на диалектах без
   прямого `DROP/ADD CONSTRAINT`, прямые `op.drop_constraint`/`op.create_foreign_key` на MS SQL).
-- [ ] T019 [US2] В том же `upgrade()` добавить `CHECK`-ограничение `ck_capture_row_grain_matches_
+- [X] T019 [US2] В том же `upgrade()` добавить `CHECK`-ограничение `ck_capture_row_grain_matches_
   references` (текст условия — `research.md` §5, `data-model.md`): на MS SQL — явный `op.execute(text(
   "ALTER TABLE capture_row WITH CHECK ADD CONSTRAINT ck_capture_row_grain_matches_references CHECK
   (...)"))`; на прочих диалектах — `batch.create_check_constraint(...)` внутри того же
   `batch_alter_table`, что T016 (пересборка таблицы валидирует условие на всех строках сама).
-- [ ] T020 [US2] В `migrations/versions/0009_capture_hygiene.py::downgrade()` добавить обратные шаги
+- [X] T020 [US2] В `migrations/versions/0009_capture_hygiene.py::downgrade()` добавить обратные шаги
   СТРОГО в обратном порядке относительно T016–T019: снять `CHECK` → снять составной FK и вернуть
   одноколоночный `fk_capture_row_batch` → снять `UNIQUE` → сделать `grain` nullable → `DROP COLUMN
   grain` (данные колонки при откате не сохраняются осознанно — она производная, восстановима повторным
   бэкфиллом при повторном `upgrade`).
-- [ ] T021 [P] [US2] Обновить `src/db/models.py::CaptureBatch.__table_args__`: добавить
+- [X] T021 [P] [US2] Обновить `src/db/models.py::CaptureBatch.__table_args__`: добавить
   `UniqueConstraint("capture_id", "grain", name="uq_capture_batch_capture_id_grain")` рядом с
   существующим `uq_capture_batch_as_of_grain`.
-- [ ] T022 [US2] Обновить `src/db/models.py::CaptureRow`: заменить `ForeignKey("capture_batch.
+- [X] T022 [US2] Обновить `src/db/models.py::CaptureRow`: заменить `ForeignKey("capture_batch.
   capture_id", name="fk_capture_row_batch")` у `capture_id` на составной внешний ключ через
   `ForeignKeyConstraint(["capture_id", "grain"], ["capture_batch.capture_id", "capture_batch.grain"],
   name="fk_capture_row_batch_grain")` в `__table_args__`, и добавить в `__table_args__` `CheckConstraint`
   с тем же условием, что T019, имя `ck_capture_row_grain_matches_references`.
-- [ ] T023 [US2] Обновить `src/app/capture/writer.py::publish_capture`: строка вставки чанка (`insert
+- [X] T023 [US2] Обновить `src/app/capture/writer.py::publish_capture`: строка вставки чанка (`insert
   (CaptureRow), [{**row, "capture_id": capture_id} for row in chunk]`) дополняется `"grain": meta.grain`
   у каждой строки — иначе первая публикация после релиза нарушит `NOT NULL` (см. `research.md` §7,
   `data-model.md`).
-- [ ] T024 [US2] Обновить `src/app/capture/writer.py::build_capture_payload`: каждая строка нагрузки
+- [X] T024 [US2] Обновить `src/app/capture/writer.py::build_capture_payload`: каждая строка нагрузки
   дополняется `"grain": meta.grain` симметрично T023 — golden-master обязан отражать реальный INSERT
   (в отличие от `capture_id`, `grain` не зависит от автоинкремента, поэтому включение в эталон законно,
   см. `research.md` §7).
-- [ ] T025 [US2] Обновить эталонные файлы `tests/golden/capture_write_payload_summary.json`,
+- [X] T025 [US2] Обновить эталонные файлы `tests/golden/capture_write_payload_summary.json`,
   `capture_write_payload_detail.json`, `capture_write_payload_unknown.json`: добавить `"grain":
   "summary"`/`"detail"` в каждый объект `rows[i]` (значение соответствует гранулярности, с которой
   строился эталон в `tests/unit/test_capture_payload.py::_build`). Осознанная правка эталона — не
   автоматическая регенерация (докстринг файла требует явного решения).
-- [ ] T026 [P] [US2] Негативный тест в `tests/test_capture_schema.py`: вставка строки `capture_row` с
+- [X] T026 [P] [US2] Негативный тест в `tests/test_capture_schema.py`: вставка строки `capture_row` с
   `grain = "summary"` и заполненной хотя бы одной ссылочной колонкой (`request_ref`) отклоняется
   `IntegrityError` (SQLite реально проверяет `CHECK`, если он объявлен в модели — see T022).
-- [ ] T027 [P] [US2] Негативный тест в `tests/test_capture_schema.py`: вставка строки `capture_row` с
+- [X] T027 [P] [US2] Негативный тест в `tests/test_capture_schema.py`: вставка строки `capture_row` с
   `grain = "detail"` и `NULL` в одной из ссылочных колонок отклоняется `IntegrityError`.
-- [ ] T028 [P] [US2] Тест в `tests/test_capture_schema.py`: штатная вставка `summary`- и `detail`-строк
+- [X] T028 [P] [US2] Тест в `tests/test_capture_schema.py`: штатная вставка `summary`- и `detail`-строк
   (через фикстуры `tests/fixtures_capture.py`) с корректным `grain` проходит без отказа —
   ограничение не сужает существующий контракт приёма (регрессия относительно F8.1).
-- [ ] T029 [P] [US2] Тест в `tests/test_capture_schema.py`: `capture_row.grain` не может расходиться с
+- [X] T029 [P] [US2] Тест в `tests/test_capture_schema.py`: `capture_row.grain` не может расходиться с
   `capture_batch.grain` через прямую попытку вставить строку с `grain`, отсутствующим в
   `capture_batch` для данного `capture_id` (составной FK отклоняет — `IntegrityError`).
-- [ ] T030 [US2] Прогнать `pytest tests/unit/test_capture_payload.py tests/test_capture_load.py
+- [X] T030 [US2] Прогнать `pytest tests/unit/test_capture_payload.py tests/test_capture_load.py
   tests/test_capture_load_volume.py` — убедиться, что T023–T025 не сломали существующий приёмный путь и
   его golden-master.
 
@@ -206,23 +206,30 @@
 
 **Purpose**: проверки, которым нужна ЗАВЕРШЁННАЯ ревизия целиком (все шаги вместе), а не одна история.
 
-- [ ] T031 upgrade→downgrade→upgrade в `tests/test_migration_0009_capture_hygiene.py` по канону
+- [X] T031 upgrade→downgrade→upgrade в `tests/test_migration_0009_capture_hygiene.py` по канону
   `test_migration_0004_capture.py`: накат до `0009_capture_hygiene` на непустой (наполненной фикстурой)
   таблице, откат на `-1`, повторный накат — со сверкой набора таблиц/колонок/ограничений инспектором
   на каждом шаге; число строк `capture_row` до/после цикла совпадает.
-- [ ] T032 [P] Тест `test_migration_and_models_describe_the_same_capture_schema`-стиля (по канону
+- [X] T032 [P] Тест `test_migration_and_models_describe_the_same_capture_schema`-стиля (по канону
   `tests/test_migration_0004_capture.py`) — обновить или дополнить, чтобы снимок схемы миграции
   `0009` и `src/db/models.py::Base.metadata` (`create_all` до `head`) совпадали по `capture_batch`/
   `capture_row`: колонки, PK, `UNIQUE`, индексы, `FOREIGN KEY`. `CHECK`-ограничения SQLAlchemy-inspector
   на SQLite не всегда перечисляет одинаково — при расхождении сузить сравнение с явным объяснением
   (канон `*_AFTER_0003`/`added_after_0004` в существующих тестах миграций).
-- [ ] T033 [P] Обновить докстринг `tests/test_migration_0004_capture.py`, если сравнение схемы там
-  ссылается на состав колонок `capture_row` «как есть после всех миграций» — добавить `grain` в список
-  исключаемых «добавленных позже» колонок (грабля «тест, сравнивающий схему миграции с моделями
-  ЦЕЛИКОМ, краснеет от каждой следующей миграции»), аналогично `added_after_0004 = {"rows_purged_at"}`.
-- [ ] T034 [P] `ruff check src tests` — линт всех правленых и новых файлов.
-- [ ] T035 Полный прогон `pytest -q`, зафиксировать итоговое число зелёных тестов (было N + новых M) —
-  число переносится без изменений в заморозку `docs/handoff/015-freeze.md` и оба вердикта гейтов.
+- [X] T033 ~~Обновить докстринг `tests/test_migration_0004_capture.py`~~ — **при реализации выяснилось,
+  что задача избыточна**: единственное место в этом файле, исключающее «добавленные позже» колонки
+  (`added_after_0004 = {"rows_purged_at"}`), сравнивает состав колонок **`load_batch`**, а не
+  `capture_row`, и только на ревизии `0004`, а не на `head`. Тест, который реально сравнивает схему
+  `capture_row`/`capture_batch` с моделями (`test_migration_and_models_describe_the_same_capture_schema`),
+  идёт до `head` и сравнивает ФИНАЛЬНОЕ состояние с обеих сторон — специального исключения `grain` ему
+  не требуется, он и так видит её с обеих сторон одинаково. Найдено при проверке файла перед правкой,
+  не потребовало изменений.
+- [X] T034 [P] `ruff check src tests migrations` — 0 замечаний.
+- [X] T035 Полный прогон `pytest -q` — **677 passed, 11 deselected** (было 661 база + 16 новых:
+  4 в `tests/test_capture_schema.py` + 12 в `tests/test_migration_0009_capture_hygiene.py`; `deselected`
+  — 11 тестов с маркером `slow`, тем же именованным условием, что и до этой фичи, — не гоняются в
+  обычном прогоне, отдельная команда `pytest -m slow`). Число переносится без изменений в заморозку
+  `docs/handoff/015-freeze.md` и оба вердикта гейтов.
 
 **Checkpoint**: инкремент цел, обратим, не потерял ни строки, не сузил существующий контракт приёма.
 

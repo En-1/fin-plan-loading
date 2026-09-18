@@ -15,9 +15,11 @@ from decimal import Decimal
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -641,6 +643,10 @@ class CaptureBatch(Base):
         # выбора версии (§8 контракта владельца). По возрастанию: MS SQL сканирует
         # индекс в обратную сторону без потерь, а выражение остаётся кросс-диалектным.
         Index("ix_capture_batch_grain_as_of", "grain", "as_of"),
+        # F8.3, вариант A: цель составного внешнего ключа capture_row(capture_id, grain).
+        # Тривиальна сама по себе (capture_id уже PK — пара автоматически уникальна), но
+        # без неё СУБД не даст сослаться на пару колонок составным FK.
+        UniqueConstraint("capture_id", "grain", name="uq_capture_batch_capture_id_grain"),
     )
 
 
@@ -648,9 +654,18 @@ class CaptureRow(Base):
     """Строка захвата. Принадлежит ровно одной версии и вне неё смысла не имеет.
 
     Одна форма на обе гранулярности (решение /speckit-clarify): поля `detail`
-    необязательны и пусты у строк `summary`. `grain` в строке НЕ дублируется — он
-    однозначно определяется версией, а 150 тыс. копий значения дали бы только
-    возможность рассинхрона.
+    необязательны и пусты у строк `summary`.
+
+    **`grain` денормализован из версии (F8.3, вариант A)** — сознательное отступление от
+    первоначального решения F8.1 «не дублировать». До F8.3 соответствие строки
+    гранулярности версии держалось ИСКЛЮЧИТЕЛЬНО формой транспорта одного клиента
+    (`csv_reader.COLUMNS_BY_GRAIN`), а не самой БД: второй писатель, ручной DML или ошибка
+    в будущей раскладке колонок могли создать строку с чужой гранулярностью незамеченно.
+    Копия защищена от рассинхрона КОНСТРУКЦИЕЙ, а не соглашением: составной внешний ключ
+    `(capture_id, grain) → capture_batch(capture_id, grain)` не позволяет вставить строку,
+    чей `grain` не совпадает с гранулярностью её версии-родителя. `CHECK` поверх этого
+    отклоняет строку, чья форма (заполненность ссылочных колонок) не соответствует её
+    `grain`. См. `docs/task-specs/f8-3-capture-nullability.review.md`, вариант A.
 
     FK на `dict_analytic_group` СОЗНАТЕЛЬНО НЕТ: захват неизменяем, а справочник
     изменяем, и связь обесценила бы старые захваты при переименовании или пометке
@@ -660,15 +675,14 @@ class CaptureRow(Base):
 
     __tablename__ = "capture_row"
 
-    capture_id: Mapped[int] = mapped_column(
-        _bigint_identity(),
-        ForeignKey("capture_batch.capture_id", name="fk_capture_row_batch"),
-        primary_key=True,
-    )
+    capture_id: Mapped[int] = mapped_column(_bigint_identity(), primary_key=True)
     #: Порядковый номер строки в ОПУБЛИКОВАННОМ наборе, с 1. Без него постраничное
     #: чтение не имеет детерминированного порядка, а приёмка требует сравнения с
     #: отправленным набором ПОСТРОЧНО, а не как множества.
     row_no: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    #: Копия `capture_batch.grain` (F8.3). Тип обязан побайтово совпадать с родителем —
+    #: составной FK требует совпадения типов колонок с обеих сторон.
+    grain: Mapped[str] = mapped_column(Unicode(10), nullable=False)
 
     # --- поля обеих гранулярностей (контракт владельца §4.1) ------------------------
     period: Mapped[date] = mapped_column(Date, nullable=False)
@@ -700,6 +714,25 @@ class CaptureRow(Base):
         # Фильтр по источнику при постраничном чтении (FR-019) — иначе каждый такой
         # запрос сканировал бы всю версию целиком.
         Index("ix_capture_row_source", "capture_id", "source_code", "row_no"),
+        # F8.3, вариант A: составной FK ЗАМЕНЯЕТ одноколоночный fk_capture_row_batch —
+        # он сам гарантирует существование capture_id в родителе (через совпадение пары),
+        # а дополнительный одноколоночный FK дублировал бы ту же гарантию без пользы.
+        ForeignKeyConstraint(
+            ["capture_id", "grain"],
+            ["capture_batch.capture_id", "capture_batch.grain"],
+            name="fk_capture_row_batch_grain",
+        ),
+        # Форма строки обязана соответствовать её grain: у summary все четыре ссылки
+        # пусты, у detail — все четыре заполнены. Наименования (request_name и т.д.)
+        # СОЗНАТЕЛЬНО не входят — у них собственная, более слабая конвенция NULL
+        # (постановка §4.4). WITH CHECK на MS SQL валидирует и уже лежащие строки.
+        CheckConstraint(
+            "(grain = 'summary' AND request_ref IS NULL AND plan_ref IS NULL"
+            " AND cw_ref IS NULL AND nomenclature_ref IS NULL)"
+            " OR (grain = 'detail' AND request_ref IS NOT NULL AND plan_ref IS NOT NULL"
+            " AND cw_ref IS NOT NULL AND nomenclature_ref IS NOT NULL)",
+            name="ck_capture_row_grain_matches_references",
+        ),
     )
 
 

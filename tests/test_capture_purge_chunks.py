@@ -49,6 +49,7 @@ async def _seed_version(session, rows: int, *, first_row_no: int = 1) -> int:
             {
                 "capture_id": batch.capture_id,
                 "row_no": first_row_no + offset,
+                "grain": GRAIN_DETAIL,
                 "period": datetime(2026, 9, 1).date(),
                 "channel": "Розница",
                 "analytic_group_code": "00001",

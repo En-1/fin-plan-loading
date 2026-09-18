@@ -90,14 +90,20 @@ capture_batch.capture_id = capture_row.capture_id)` одним запросом 
 **Decision**: одно условие на строку `capture_row`:
 
 ```sql
-(grain = N'summary' AND request_ref IS NULL AND plan_ref IS NULL
+(grain = 'summary' AND request_ref IS NULL AND plan_ref IS NULL
                    AND cw_ref IS NULL AND nomenclature_ref IS NULL)
 OR
-(grain = N'detail'  AND request_ref IS NOT NULL AND plan_ref IS NOT NULL
+(grain = 'detail'  AND request_ref IS NOT NULL AND plan_ref IS NOT NULL
                    AND cw_ref IS NOT NULL AND nomenclature_ref IS NOT NULL)
 ```
 
-(ровно формулировка из заключения `f8-3-capture-nullability.review.md`, З-1, вариант A). На MS SQL —
+Без `N`-префикса (в отличие от буквальной формулировки заключения): литералы ASCII, implicit
+conversion в `NVARCHAR` на MS SQL безопасен, а `N'...'` — синтаксис T-SQL, которого SQLite не
+понимает вовсе, а условие обязано быть ОДНИМ и тем же текстом на обоих диалектах (иначе два
+constraint'а тестируют разные вещи). Найдено при первом прогоне теста на SQLite (`sqlite3.
+OperationalError: near "'summary'": syntax error` — SQLite видит `N` как отдельный identifier).
+
+(формулировка условия — из заключения `f8-3-capture-nullability.review.md`, З-1, вариант A). На MS SQL —
 явный `op.execute(text("ALTER TABLE capture_row WITH CHECK ADD CONSTRAINT "
 "ck_capture_row_grain_matches_references CHECK (...)"))`, а не `op.create_check_constraint` без
 уточнения: T-SQL по умолчанию и так валидирует существующие данные при `ADD CONSTRAINT` (неявное

@@ -71,6 +71,7 @@ def _row_values(capture_id: int, row_no: int = 1, **overrides) -> dict:
     values = {
         "capture_id": capture_id,
         "row_no": row_no,
+        "grain": "summary",
         "period": date(2026, 9, 1),
         "channel": "Розница",
         "analytic_group_code": "00001",
@@ -142,9 +143,23 @@ def test_shared_columns_are_mandatory_and_detail_columns_are_not() -> None:
         assert columns[name].nullable, f"{name} есть только у недельной гранулярности"
 
 
-def test_grain_is_not_duplicated_into_rows() -> None:
-    """`grain` определяется версией; 150 тыс. копий дали бы лишь возможность рассинхрона."""
-    assert "grain" not in CaptureRow.__table__.c
+def test_grain_is_denormalized_into_rows_and_protected_by_composite_fk() -> None:
+    """F8.3, вариант A: `grain` ТЕПЕРЬ дублируется в строке — но защищён от рассинхрона.
+
+    Решение F8.1 «не дублировать» пересмотрено постановкой заказчика: до F8.3 соответствие
+    строки гранулярности версии держалось ИСКЛЮЧИТЕЛЬНО формой транспорта одного клиента, а
+    не самой БД. Копия легальна ровно потому, что рассинхрон с оригиналом невозможен по
+    конструкции — составной внешний ключ ссылается на пару `(capture_id, grain)` родителя.
+    """
+    assert "grain" in CaptureRow.__table__.c
+    assert not CaptureRow.__table__.c["grain"].nullable
+    fk_columns = {
+        tuple(col.name for col in constraint.columns): tuple(
+            fk.column.name for fk in constraint.elements
+        )
+        for constraint in CaptureRow.__table__.foreign_key_constraints
+    }
+    assert fk_columns[("capture_id", "grain")] == ("capture_id", "grain")
 
 
 def test_summary_rows_have_reference_columns_absent_not_empty() -> None:
@@ -187,16 +202,24 @@ def test_detail_rows_never_carry_absent_references() -> None:
 def test_two_grains_never_share_a_version() -> None:
     """Почему смешение гранулярностей у нас невозможно структурно.
 
-    `grain` — свойство ВЕРСИИ, а чтение по контракту всегда ограничено одним `capture_id`.
-    Значит выборка, в которой суточные и недельные строки лежали бы вперемешку, не может
-    возникнуть в принципе — и опасность «фильтр по `0x00…00` молча смешает гранулярности»,
-    ради которой ТЗ предлагает `CHECK`, к этой схеме не относится.
+    `grain` — свойство ВЕРСИИ (первоисточник), а чтение по контракту всегда ограничено одним
+    `capture_id`. Значит выборка, в которой суточные и недельные строки лежали бы вперемешку,
+    не может возникнуть в принципе. Копия `grain` в строке (F8.3) не создаёт второго
+    источника истины — она может быть только тем же значением, что у родителя, по конструкции
+    составного FK, а не порядком чтения.
     """
     assert "grain" in CaptureBatch.__table__.c
-    assert "grain" not in CaptureRow.__table__.c
-    assert [fk.column.name for fk in CaptureRow.__table__.c["capture_id"].foreign_keys] == [
-        "capture_id"
-    ]
+    assert "grain" in CaptureRow.__table__.c
+    fk_columns = {
+        tuple(col.name for col in constraint.columns): tuple(
+            fk.column.name for fk in constraint.elements
+        )
+        for constraint in CaptureRow.__table__.foreign_key_constraints
+    }
+    assert set(fk_columns) == {("capture_id", "grain")}, (
+        "одноколоночный FK на capture_id ЗАМЕНЁН составным (F8.3) — второго FK на "
+        "capture_id остаться не должно, иначе он дублировал бы ту же гарантию впустую"
+    )
 
 
 def test_load_batch_gained_two_optional_fields_only() -> None:
@@ -327,6 +350,94 @@ async def test_row_numbers_are_unique_within_version(db_sessionmaker) -> None:
         await session.commit()
         with pytest.raises(IntegrityError):
             await session.execute(insert(CaptureRow), _row_values(capture_id, row_no=1))
+            await session.commit()
+
+
+# --- инвариант гранулярности: CHECK + составной FK (F8.3) -------------------------------
+
+
+def _detail_ref_values() -> dict:
+    """Все четыре ссылки заполнены — форма недельной строки (пустая ссылка — 16 нулей, не NULL)."""
+    empty = bytes(16)
+    return {
+        "request_ref": empty,
+        "plan_ref": empty,
+        "cw_ref": empty,
+        "nomenclature_ref": empty,
+    }
+
+
+async def test_summary_row_with_filled_reference_is_rejected(db_sessionmaker) -> None:
+    """REQ-2/FR-006: `summary`-строка с заполненной ссылкой отклоняется CHECK-ограничением.
+
+    Пустая ссылка недельной строки (`0x00…00`) и «этого измерения нет» суточной строки —
+    разные состояния; смешение их сделало бы фильтр по пустой ссылке неразличающим
+    гранулярности (см. `f8-3-capture-nullability.review.md`, обновление 2026-08-25).
+    """
+    async with db_sessionmaker() as session:
+        await session.execute(insert(CaptureBatch), _batch_values(grain="summary"))
+        await session.commit()
+        capture_id = await session.scalar(select(CaptureBatch.capture_id))
+        with pytest.raises(IntegrityError):
+            await session.execute(
+                insert(CaptureRow),
+                _row_values(capture_id, grain="summary", request_ref=bytes(16)),
+            )
+            await session.commit()
+
+
+async def test_detail_row_with_empty_reference_is_rejected(db_sessionmaker) -> None:
+    """REQ-2/FR-007: `detail`-строка с незаполненной ссылкой отклоняется CHECK-ограничением."""
+    async with db_sessionmaker() as session:
+        await session.execute(insert(CaptureBatch), _batch_values(grain="detail"))
+        await session.commit()
+        capture_id = await session.scalar(select(CaptureBatch.capture_id))
+        values = _row_values(capture_id, grain="detail", **_detail_ref_values())
+        values["plan_ref"] = None  # ровно одной незаполненной ссылки достаточно для отказа
+        with pytest.raises(IntegrityError):
+            await session.execute(insert(CaptureRow), values)
+            await session.commit()
+
+
+async def test_well_formed_rows_of_both_grains_are_accepted(db_sessionmaker) -> None:
+    """Ограничение не сужает штатный контракт приёма — обе корректные формы проходят."""
+    async with db_sessionmaker() as session:
+        await session.execute(insert(CaptureBatch), _batch_values(grain="summary"))
+        await session.execute(
+            insert(CaptureBatch),
+            _batch_values(grain="detail", as_of=datetime(2026, 8, 15, 9, 0, 42, 123456)),
+        )
+        await session.commit()
+        summary_id, detail_id = (
+            await session.scalars(select(CaptureBatch.capture_id).order_by(CaptureBatch.capture_id))
+        ).all()
+        await session.execute(insert(CaptureRow), _row_values(summary_id, grain="summary"))
+        await session.execute(
+            insert(CaptureRow),
+            _row_values(detail_id, grain="detail", **_detail_ref_values()),
+        )
+        await session.commit()
+        total = await session.scalar(select(func.count()).select_from(CaptureRow))
+    assert total == 2
+
+
+async def test_row_grain_diverging_from_its_version_is_rejected(db_sessionmaker) -> None:
+    """Составной FK: копия `grain` не может разойтись с гранулярностью версии-родителя.
+
+    Строка с `grain`, отсутствующим в паре `(capture_id, grain)` родителя, — строка-сирота
+    для составного FK, даже если `capture_id` сам по себе существует.
+    """
+    async with db_sessionmaker() as session:
+        await session.execute(insert(CaptureBatch), _batch_values(grain="summary"))
+        await session.commit()
+        capture_id = await session.scalar(select(CaptureBatch.capture_id))
+        # Форма строки соответствует `detail` (CHECK её бы пропустил) — падение обязано быть
+        # от составного FK, а не от CHECK, иначе тест не изолирует то, что проверяет.
+        with pytest.raises(IntegrityError):
+            await session.execute(
+                insert(CaptureRow),
+                _row_values(capture_id, grain="detail", **_detail_ref_values()),
+            )
             await session.commit()
 
 

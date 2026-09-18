@@ -38,8 +38,20 @@
 **Ветвление по диалекту обязательно и в обе стороны.** SQLite не имеет ни `DATA_COMPRESSION`, ни
 `CHECK ... WITH CHECK` как отдельного понятия (пересборка таблицы в batch-режиме валидирует ограничение
 на всех существующих строках сама), ни прямого `ALTER COLUMN`/`DROP CONSTRAINT`/`ADD CONSTRAINT` вне
-`batch_alter_table`. Постусловие «сжатие включено» на SQLite НЕ ВОСПРОИЗВОДИТСЯ вовсе — проверяется
-только на бою (`specs/015-gigiena-shemy-zahvata/quickstart.md`, приёмка read-only каналом).
+`batch_alter_table`. Постусловие «сжатие включено» на SQLite НЕ ВОСПРОИЗВОДИТСЯ вовсе — оба факта, из-за
+которых первый деплой упал, обнаружились только на бою (см. ниже).
+
+**`ONLINE = ON` у `capture_batch` СНЯТ — деплой 2026-09-18 упал на этом.** MS SQL, ошибка **10635**:
+`ALTER INDEX ... REBUILD WITH (ONLINE = ON)` отклоняет индекс с LOB-колонкой, если в ТОЙ ЖЕ транзакции
+раньше были операции обновления. Кластерный PK `capture_batch` содержит ВСЕ колонки таблицы, включая
+две `nvarchar(MAX)` (`unknown_group_codes`, `source_diagnostics`), то есть «содержит LOB» неявно; а
+alembic ведёт всю ревизию одной транзакцией, и бэкфилл `grain` выше — ровно то «обновление перед»,
+которое ловит 10635. У `capture_row` LOB-колонок нет (`sys.columns`, `max_length = -1` ни у одной), там
+`ONLINE` остаётся. Подробности и два отвергнутых альтернативных выхода (перенести сжатие раньше — вернёт
+находку review про `UNIQUE`; вынести в `AUTOCOMMIT` — оставит частично применённую ревизию при отказе) —
+`docs/pitfalls.md`, пункт «`ALTER INDEX … REBUILD (ONLINE = ON)` падает после `UPDATE`, если в индексе
+есть LOB». Постусловие `_assert_all_indexes_compressed` — страховка сверх причины отказа: явный отказ
+миграции при любом несжатом индексе, а не тихий «почти успех».
 
 Миграция НЕ является чисто структурной в режиме `--sql`: бэкфилл требует прочитать текущее состояние
 данных (число строк, состав версий) до генерации `UPDATE`, поэтому offline-режим для неё не применим.
@@ -91,6 +103,37 @@ _CAPTURE_ROW = sa.table(
 def _is_mssql(bind: Connection) -> bool:
     """Единственное место, решающее «этот диалект умеет сжатие/`WITH CHECK`/прямой `ALTER COLUMN`»."""
     return bind.dialect.name == "mssql"
+
+
+def _assert_all_indexes_compressed(bind: Connection) -> None:
+    """Постусловие: после перестроения ни один индекс `capture_batch`/`capture_row` не остался
+    несжатым. Только на MS SQL — на SQLite `DATA_COMPRESSION` не существует, и REBUILD там не
+    выполняется вовсе (см. `_is_mssql`), поэтому и постусловию нечего проверять.
+
+    Найдено деплоем 2026-09-18 (ошибка 10635, `docs/pitfalls.md`): `ONLINE = ON` на индексе с
+    LOB-колонкой падает после `UPDATE` в той же транзакции. Постусловие — не замена причины отказа
+    (её лечит снятие `ONLINE` у `capture_batch` ниже), а страховка на случай, если сжатие СБОРКИ
+    индекса тихо не удалось по любой другой причине: несжатый индекс в проде хуже громкого отказа
+    миграции.
+    """
+    if not _is_mssql(bind):
+        return
+    offenders = bind.execute(
+        sa.text(
+            "SELECT t.name, i.name, p.data_compression_desc "
+            "FROM sys.indexes i "
+            "JOIN sys.partitions p ON p.object_id = i.object_id AND p.index_id = i.index_id "
+            "JOIN sys.tables t ON t.object_id = i.object_id "
+            "WHERE t.name IN ('capture_batch', 'capture_row') "
+            "AND p.data_compression_desc <> 'PAGE'"
+        )
+    ).all()
+    if offenders:
+        details = ", ".join(f"{table}.{index}={compression}" for table, index, compression in offenders)
+        raise RuntimeError(
+            f"Сжатие PAGE не применилось ко всем индексам capture_batch/capture_row: {details}. "
+            "Миграция остановлена — несжатый индекс в проде хуже отказа."
+        )
 
 
 def _reconcile(expected: int, actual: int, *, what: str) -> None:
@@ -216,16 +259,20 @@ def upgrade() -> None:
     # миграции, а в ЭТОЙ ЖЕ). Сжимая последним, накрываем ВСЕ индексы обеих таблиц, какие бы
     # они ни были на момент этого шага, а не только те, что существовали до денормализации.
     if _is_mssql(bind):
-        op.execute(
-            sa.text(
-                "ALTER INDEX ALL ON capture_batch REBUILD WITH (DATA_COMPRESSION = PAGE, ONLINE = ON)"
-            )
-        )
+        # `ONLINE = ON` СНЯТ у capture_batch — не церемония, а необходимость: её кластерный PK
+        # содержит две nvarchar(MAX) (unknown_group_codes, source_diagnostics), то есть содержит
+        # LOB, а alembic ведёт всю ревизию в ОДНОЙ транзакции — значит бэкфилл выше и есть то самое
+        # «обновление перед онлайн-операцией», которое MS SQL отклоняет ошибкой 10635 (см.
+        # `docs/pitfalls.md`). Цена нулевая: таблица версий — единицы строк, ONLINE там был чистой
+        # церемонией. У capture_row LOB-колонок нет (проверено по sys.columns), поэтому ONLINE
+        # остаётся — на 185 тыс.+ строках блокировка на время перестроения нежелательна.
+        op.execute(sa.text("ALTER INDEX ALL ON capture_batch REBUILD WITH (DATA_COMPRESSION = PAGE)"))
         op.execute(
             sa.text(
                 "ALTER INDEX ALL ON capture_row REBUILD WITH (DATA_COMPRESSION = PAGE, ONLINE = ON)"
             )
         )
+        _assert_all_indexes_compressed(bind)
 
 
 def downgrade() -> None:

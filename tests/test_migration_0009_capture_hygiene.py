@@ -7,8 +7,10 @@ research.md`): версии сеются на предыдущей ревизи�
 SQLite вместо MS SQL — вынужденно (контейнеры недоступны). Она НЕ воспроизводит ни `DATA_COMPRESSION`,
 ни `CHECK ... WITH CHECK` на уже лежащих данных как отдельное понятие (пересборка таблицы в
 batch-режиме валидирует условие сама), ни прямой `ALTER COLUMN`/`DROP CONSTRAINT`. Постусловие
-«сжатие включено» проверяется здесь ТОЛЬКО компиляцией DDL под `mssql.dialect()` — фактическое
-состояние на бою проверяет `quickstart.md` read-only каналом после деплоя.
+«сжатие включено» проверяется здесь ТЕКСТОМ реальной миграции (не собственноручно собранным DDL) и
+юнит-тестами на `_assert_all_indexes_compressed` с фейковым mssql-bind — фактическое состояние на бою
+проверяет `quickstart.md` read-only каналом после деплоя; поймано деплоем 2026-09-18 (MS SQL 10635,
+`docs/pitfalls.md`), когда первая версия миграции прошла оба гейта, но не накатилась на бой.
 """
 from __future__ import annotations
 
@@ -21,7 +23,6 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.dialects import mssql
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VERSIONS_DIR = REPO_ROOT / "migrations" / "versions"
@@ -154,16 +155,75 @@ def _seed_at_0008(engine, config) -> None:
 # --- US1: сжатие -------------------------------------------------------------------------
 
 
-def test_compression_step_compiles_to_page_with_online_for_both_tables() -> None:
-    """Постусловие компилируется под mssql — фактическое состояние проверяется на бою."""
-    for table in ("capture_batch", "capture_row"):
-        ddl = str(
-            text(
-                f"ALTER INDEX ALL ON {table} REBUILD WITH (DATA_COMPRESSION = PAGE, ONLINE = ON)"
-            ).compile(dialect=mssql.dialect())
-        )
-        assert "DATA_COMPRESSION = PAGE" in ddl
-        assert "ONLINE = ON" in ddl
+def test_compression_step_omits_online_for_capture_batch_but_keeps_it_for_capture_row() -> None:
+    """Регрессия деплоя 2026-09-18 (MS SQL 10635): `ONLINE=ON` + LOB + бэкфилл-в-транзакции падает.
+
+    `capture_batch.__table__` несёт `unknown_group_codes`/`source_diagnostics`
+    (`nvarchar(MAX)`) — кластерный PK «содержит LOB» неявно, и `ONLINE` на нём в ОДНОЙ
+    транзакции с предшествующим бэкфиллом отклоняется MS SQL. `capture_row` LOB не содержит —
+    там `ONLINE` остаётся законным и осмысленным на 185 тыс.+ строках. Проверяем ТЕКСТ реальной
+    миграции (не собственноручно собранный DDL — иначе тест ничего не доказывает о самом коде).
+    """
+    source = Path(MIGRATION_0009.__file__).read_text(encoding="utf-8")
+    assert "ALTER INDEX ALL ON capture_batch REBUILD WITH (DATA_COMPRESSION = PAGE)" in source
+    assert (
+        "ALTER INDEX ALL ON capture_batch REBUILD WITH (DATA_COMPRESSION = PAGE, ONLINE = ON)"
+        not in source
+    ), "ONLINE=ON у capture_batch — та самая причина отказа деплоя 2026-09-18, не церемония"
+    assert (
+        "ALTER INDEX ALL ON capture_row REBUILD WITH (DATA_COMPRESSION = PAGE, ONLINE = ON)"
+        in source
+    ), "capture_row не содержит LOB — снимать ONLINE там не нужно и не следует"
+
+
+def test_assert_all_indexes_compressed_is_noop_on_non_mssql() -> None:
+    class _FakeDialect:
+        name = "sqlite"
+
+    class _FakeBind:
+        dialect = _FakeDialect()
+
+        def execute(self, *args, **kwargs):
+            raise AssertionError("на не-mssql диалекте постусловие не должно ходить в БД вовсе")
+
+    MIGRATION_0009._assert_all_indexes_compressed(_FakeBind())  # не должно упасть/обратиться к БД
+
+
+def test_assert_all_indexes_compressed_passes_when_all_page() -> None:
+    class _FakeDialect:
+        name = "mssql"
+
+    class _FakeResult:
+        def all(self):
+            return []
+
+    class _FakeBind:
+        dialect = _FakeDialect()
+
+        def execute(self, *args, **kwargs):
+            return _FakeResult()
+
+    MIGRATION_0009._assert_all_indexes_compressed(_FakeBind())  # не должно упасть
+
+
+def test_assert_all_indexes_compressed_fails_loudly_when_something_stayed_none() -> None:
+    """Постусловие — страховка сверх причины отказа: явный отказ, а не тихий „почти успех“."""
+
+    class _FakeDialect:
+        name = "mssql"
+
+    class _FakeResult:
+        def all(self):
+            return [("capture_batch", "uq_capture_batch_capture_id_grain", "NONE")]
+
+    class _FakeBind:
+        dialect = _FakeDialect()
+
+        def execute(self, *args, **kwargs):
+            return _FakeResult()
+
+    with pytest.raises(RuntimeError, match="capture_batch.uq_capture_batch_capture_id_grain=NONE"):
+        MIGRATION_0009._assert_all_indexes_compressed(_FakeBind())
 
 
 def test_compression_step_is_skipped_on_non_mssql_dialects() -> None:

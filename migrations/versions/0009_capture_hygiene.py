@@ -26,7 +26,14 @@
 добавляется NULLABLE (грабля «`ADD COLUMN NOT NULL DEFAULT` заполняет строки МОЛЧА») → бэкфилл со
 сверкой `rowcount`, порциями по ЛОКАЛЬНОМУ (внутри `capture_id`) диапазону `row_no` (грабля «у захвата
 ключ порции локальный, не сквозной, в отличие от планового регистра») → `NOT NULL` → `UNIQUE` на
-родителе (необходимое условие для следующего шага) → составной FK → `CHECK WITH CHECK`.
+родителе (необходимое условие для следующего шага) → составной FK → `CHECK WITH CHECK` → **сжатие
+ПОСЛЕДНИМ**. Сжатие сознательно поставлено ПОСЛЕ `UNIQUE`, а не первым (как в первой редакции этой
+миграции): на MS SQL `ADD CONSTRAINT ... UNIQUE` создаёт СОБСТВЕННЫЙ nonclustered-индекс, который не
+наследует сжатие более раннего `ALTER INDEX ALL` — тот же риск, что заключение владельца называет
+«будущие индексы сжатие не наследуют» (`f8-3-capture-nullability.review.md`, З-9), только сработавший
+бы не в следующей миграции, а в ЭТОЙ ЖЕ. Сжимая последним шагом, ревизия накрывает все индексы обеих
+таблиц, какие бы они ни были на этот момент, а не только существовавшие до денормализации.
+Найдено `/speckit-review` перед MR.
 
 **Ветвление по диалекту обязательно и в обе стороны.** SQLite не имеет ни `DATA_COMPRESSION`, ни
 `CHECK ... WITH CHECK` как отдельного понятия (пересборка таблицы в batch-режиме валидирует ограничение
@@ -157,20 +164,7 @@ def _backfill_grain(bind: Connection, *, chunk_rows: int) -> None:
 def upgrade() -> None:
     bind = op.get_bind()
 
-    # --- 1. PAGE-сжатие (REQ-1) — независимо от денормализации ниже -----------------------
-    if _is_mssql(bind):
-        op.execute(
-            sa.text(
-                "ALTER INDEX ALL ON capture_batch REBUILD WITH (DATA_COMPRESSION = PAGE, ONLINE = ON)"
-            )
-        )
-        op.execute(
-            sa.text(
-                "ALTER INDEX ALL ON capture_row REBUILD WITH (DATA_COMPRESSION = PAGE, ONLINE = ON)"
-            )
-        )
-
-    # --- 2. Денормализация grain (REQ-2, вариант A) ---------------------------------------
+    # --- 1. Денормализация grain (REQ-2, вариант A) ---------------------------------------
     op.add_column("capture_row", sa.Column("grain", sa.Unicode(length=10), nullable=True))
 
     _backfill_grain(bind, chunk_rows=CHUNK_ROWS)
@@ -213,6 +207,25 @@ def upgrade() -> None:
                 ["capture_id", "grain"],
             )
             batch.create_check_constraint(CHECK_CONSTRAINT_NAME, sa.text(CHECK_CONDITION))
+
+    # --- 2. PAGE-сжатие (REQ-1) — ПОСЛЕДНИМ шагом, а не первым --------------------------
+    # Обязательно после `UNIQUE(capture_id, grain)` (шаг 1): на MS SQL этот констрейнт создаёт
+    # СОБСТВЕННЫЙ nonclustered-индекс, который НЕ наследует сжатие более раннего `ALTER INDEX
+    # ALL` (грабля из заключения владельца, `f8-3-capture-nullability.review.md`, З-9:
+    # «будущие индексы сжатие не наследуют» — здесь этот риск сработал бы не в СЛЕДУЮЩЕЙ
+    # миграции, а в ЭТОЙ ЖЕ). Сжимая последним, накрываем ВСЕ индексы обеих таблиц, какие бы
+    # они ни были на момент этого шага, а не только те, что существовали до денормализации.
+    if _is_mssql(bind):
+        op.execute(
+            sa.text(
+                "ALTER INDEX ALL ON capture_batch REBUILD WITH (DATA_COMPRESSION = PAGE, ONLINE = ON)"
+            )
+        )
+        op.execute(
+            sa.text(
+                "ALTER INDEX ALL ON capture_row REBUILD WITH (DATA_COMPRESSION = PAGE, ONLINE = ON)"
+            )
+        )
 
 
 def downgrade() -> None:

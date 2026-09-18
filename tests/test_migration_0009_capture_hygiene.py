@@ -185,6 +185,25 @@ def test_upgrade_does_not_fail_on_sqlite_by_attempting_index_rebuild(migrated_db
     command.upgrade(config, MIGRATION_0009.revision)  # не должно упасть
 
 
+def test_compression_step_runs_after_new_unique_index_is_created() -> None:
+    """Регрессия `/speckit-review`: сжатие ОБЯЗАНО идти ПОСЛЕ `UNIQUE(capture_id, grain)`.
+
+    На MS SQL `ADD CONSTRAINT ... UNIQUE` создаёт СОБСТВЕННЫЙ nonclustered-индекс, который не
+    наследует сжатие уже выполненного `ALTER INDEX ALL` — если сжать раньше, новый индекс
+    останется `NONE`, и SC-001 («100% индексов сжаты») будет нарушен именно этой же ревизией,
+    а не какой-то будущей (см. докстринг модуля и `f8-3-capture-nullability.review.md`, З-9).
+    Порядок в исходнике — единственный практический способ проверить это без живого MS SQL.
+    """
+    source = MIGRATION_0009.__file__ and Path(MIGRATION_0009.__file__).read_text(encoding="utf-8")
+    unique_pos = source.index("create_unique_constraint")
+    compression_pos = source.index(
+        'ALTER INDEX ALL ON capture_batch REBUILD WITH (DATA_COMPRESSION = PAGE'
+    )
+    assert unique_pos < compression_pos, (
+        "UNIQUE(capture_id, grain) должен создаваться РАНЬШЕ шага сжатия capture_batch"
+    )
+
+
 # --- US3: бэкфилл -------------------------------------------------------------------------
 
 

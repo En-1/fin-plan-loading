@@ -90,7 +90,13 @@ build:
     # проверяем именно то, что процесс поднялся и отвечает.
     - docker rm -f "$IMAGE_NAME-smoke" >/dev/null 2>&1 || true
     - |
+      # Параметры healthcheck переопределяем на запуске: в Dockerfile interval=30s,
+      # и smoke-цикл гонялся наперегонки с ПЕРВОЙ пробой здоровья — контейнеру на момент
+      # отказа было 34 с при первой пробе на 30-й секунде (пайплайн 9791, 2026-09-18).
+      # Прод-HEALTHCHECK не трогаем: раз в 30 с опрашивать живой сервис правильно, а
+      # smoke-контейнер одноразовый и должен отвечать быстро.
       docker run -d --name "$IMAGE_NAME-smoke" \
+        --health-interval=3s --health-start-period=3s --health-retries=5 \
         -e DATABASE_URL="mssql+pyodbc://smoke:smoke@127.0.0.1:1433/smoke?driver=ODBC+Driver+18+for+SQL+Server" \
         -e RETAIL_USERS_JWKS_URL="https://example.invalid/jwks.json" \
         "$IMAGE_NAME:$IMAGE_TAG"
@@ -98,9 +104,9 @@ build:
       ok=0
       for i in $(seq 1 30); do
         state=$(docker inspect -f '{{.State.Health.Status}}' "$IMAGE_NAME-smoke" 2>/dev/null || echo starting)
-        if [ "$state" = "healthy" ]; then echo "healthy after ${i}s"; ok=1; break; fi
+        if [ "$state" = "healthy" ]; then echo "healthy after $((i*2))s"; ok=1; break; fi
         if [ "$state" = "unhealthy" ]; then break; fi
-        sleep 1
+        sleep 2
       done
       if [ "$ok" -ne 1 ]; then
         echo "ERROR: контейнер не стал healthy; логи:"

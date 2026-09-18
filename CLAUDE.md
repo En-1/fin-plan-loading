@@ -302,6 +302,7 @@ docker compose -f docker-compose.dev.yml --profile migrate run --rm migrate
 Ниже указатель: **если работа касается названного предмета — открыть и прочитать пункт целиком.**
 Вывод без объяснения, почему очевидный способ не работает, не помогает.
 
+- smoke в job `build` гонялся наперегонки с первой пробой healthcheck (CI, пайплайн 9791)
 - `DROP CONSTRAINT` и `ALTER COLUMN` на SQLite не существуют
 - `fileConfig()` в `migrations/env.py` по умолчанию ОТКЛЮЧАЕТ логгеры приложения
 - `ADD COLUMN NOT NULL DEFAULT` заполняет строки МОЛЧА

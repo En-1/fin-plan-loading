@@ -51,6 +51,7 @@ def _version(
         row_count=10,
         checksum_qty_pcs=Decimal("10.000"),
         checksum_mass_g=Decimal("25.500"),
+        checksum_mass_fine_g=None,
         status=status,
         rows_purged_at=rows_purged_at,
         rows_present=rows_present,

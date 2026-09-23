@@ -230,9 +230,18 @@ def test_migration_and_models_describe_the_same_journal(migrated_db, tmp_path) -
     Base.metadata.create_all(models_engine)
 
     try:
-        assert _schema_snapshot(migrated_engine, NEW_TABLES) == _schema_snapshot(
-            models_engine, NEW_TABLES
-        )
+        # Состав `capture_purge_item` сверяется НА МОМЕНТ `0005`, поэтому колонки, добавленные
+        # ПОЗЖЕ, из сравнения исключаются: модель всегда описывает состояние после ВСЕХ
+        # миграций, а этот тест — состояние после пятой. Без исключения он краснел бы при
+        # каждом следующем расширении таблицы, проверяя не своё поведение, а календарь (тот же
+        # канон, что `added_after_0004` в `tests/test_migration_0004_capture.py`).
+        added_after_0005 = {"capture_purge_item": {"checksum_mass_fine_g"}}  # F8.4, миграция 0010
+        migration_snapshot = _schema_snapshot(migrated_engine, NEW_TABLES)
+        models_snapshot = _schema_snapshot(models_engine, NEW_TABLES)
+        for table, added in added_after_0005.items():
+            for column in added:
+                del models_snapshot[table]["columns"][column]
+        assert migration_snapshot == models_snapshot
         # И новая колонка версии — тоже.
         from_migration = _schema_snapshot(migrated_engine, ("capture_batch",))["capture_batch"]
         from_models = _schema_snapshot(models_engine, ("capture_batch",))["capture_batch"]

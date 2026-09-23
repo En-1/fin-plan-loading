@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from decimal import Decimal
 
@@ -211,6 +212,81 @@ async def test_summary_rows_do_not_carry_weekly_fields_at_all(
     for row in body["items"]:
         assert "request_ref" not in row
         assert "plan_type_name" not in row
+
+
+# --- F8.4: масса в чистоте ----------------------------------------------------
+
+
+async def test_legacy_version_reports_mass_fine_as_null_everywhere(
+    planning_client, auth_headers, registry
+) -> None:
+    """Версия БЕЗ меры (как существующие боевые версии, `registry` её не несёт вовсе):
+    каждая строка отдаёт `mass_fine_g: null` (ключ ЕСТЬ), а версия — `checksums.mass_fine_g:
+    null`, а не отсутствие поля."""
+    rows_body = (
+        await planning_client.get(
+            f"{ROWS_URL}?capture_id={registry['daily_new']}&limit=5", headers=auth_headers
+        )
+    ).json()
+    for row in rows_body["items"]:
+        assert "mass_fine_g" in row
+        assert row["mass_fine_g"] is None
+
+    batches_body = (await planning_client.get(BATCHES_URL, headers=auth_headers)).json()
+    weekly = next(i for i in batches_body["items"] if i["capture_id"] == registry["weekly"])
+    assert weekly["checksums"]["mass_fine_g"] is None
+
+
+async def test_partially_filled_mass_fine_distinguishes_value_from_null(
+    planning_client, auth_headers
+) -> None:
+    """FR-010: тест ОТЛИЧАЕТ значение от NULL по каждой строке, а не только проверяет
+    наличие поля в структуре ответа — на F11.1 ровно здесь был найден must_fix (мандат окна)."""
+    meta_json, rows_gz, rows = make_capture(8, GRAIN_SUMMARY, mass_fine=True)
+    published = await planning_client.post(
+        LOAD_URL, headers=auth_headers, files=upload_files(meta_json, rows_gz)
+    )
+    assert published.status_code == 201, published.text
+    capture_id = published.json()["capture_id"]
+    assert any(r.get("mass_fine_g") == "" for r in rows), "фикстура обязана дать пустую строку"
+
+    body = (
+        await planning_client.get(
+            f"{ROWS_URL}?capture_id={capture_id}&limit=8", headers=auth_headers
+        )
+    ).json()
+
+    for got, expected in zip(body["items"], rows, strict=True):
+        if expected.get("mass_fine_g"):
+            assert got["mass_fine_g"] == expected["mass_fine_g"], (
+                "значение обязано быть строкой числа, а не null и не отсутствием поля"
+            )
+        else:
+            assert got["mass_fine_g"] is None, (
+                "пустая ячейка — null, а НЕ строка «0» и не отсутствие ключа"
+            )
+
+
+async def test_batch_checksum_zero_differs_from_no_measure_at_all(
+    planning_client, auth_headers
+) -> None:
+    """Edge case (spec.md): расширенный заголовок, но ВСЕ строки пусты — чексумма версии
+    `"0.000"` (мера ЕСТЬ, просто ни одна строка её не несёт), а не `null` (меры нет вовсе)."""
+    rows = [
+        {**row, "mass_fine_g": ""}
+        for row in make_capture(3, GRAIN_SUMMARY, mass_fine=True)[2]
+    ]
+    from app.capture.csv_reader import COLUMNS_SUMMARY_EXTENDED
+    from tests.fixtures_capture import gzip_bytes, make_meta, rows_to_csv
+
+    meta_json = json.dumps(make_meta(rows, GRAIN_SUMMARY, mass_fine=True))
+    rows_gz = gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY, header=list(COLUMNS_SUMMARY_EXTENDED)))
+
+    published = await planning_client.post(
+        LOAD_URL, headers=auth_headers, files=upload_files(meta_json, rows_gz)
+    )
+    assert published.status_code == 201, published.text
+    assert published.json()["checksums"]["mass_fine_g"] == "0.000"
 
 
 async def test_source_filter_narrows_both_items_and_total(

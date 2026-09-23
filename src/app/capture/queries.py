@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.capture.csv_reader import COLUMNS_DETAIL_EXTRA, COLUMNS_SUMMARY
+from app.capture.csv_reader import COLUMNS_DETAIL_EXTRA, COLUMNS_SUMMARY_EXTENDED
 from app.capture.models import GRAIN_DETAIL, STATUSES_WITHOUT_ROWS, decode_unknown_codes
 from db.models import CaptureBatch, CaptureRow
 
@@ -190,6 +190,7 @@ def batch_to_jsonable(batch: CaptureBatch) -> dict[str, Any]:
         "checksums": {
             "qty_pcs": _decimal(batch.checksum_qty_pcs),
             "mass_g": _decimal(batch.checksum_mass_g),
+            "mass_fine_g": _decimal(batch.checksum_mass_fine_g),
         },
         "status": batch.status,
         # Признак очистки строк (F8.2). `null` = строки не удалялись. Вместе со `status`
@@ -210,7 +211,10 @@ def row_to_jsonable(row: CaptureRow, grain: str) -> dict[str, Any]:
     пустое», а у суточной выборки этих полей не существует в принципе.
     """
     item: dict[str, Any] = {"row_no": row.row_no}
-    for column in COLUMNS_SUMMARY:
+    # F8.4: COLUMNS_SUMMARY_EXTENDED (не COLUMNS_SUMMARY) — колонка `mass_fine_g` в БД
+    # существует у каждой строки независимо от того, каким из двух заголовков её приняли
+    # (research.md §8 фичи 016); `_scalar` уже отдаёт `None` как `null`.
+    for column in COLUMNS_SUMMARY_EXTENDED:
         item[column] = _scalar(getattr(row, column))
     if grain == GRAIN_DETAIL:
         for column in COLUMNS_DETAIL_EXTRA:

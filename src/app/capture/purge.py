@@ -166,6 +166,7 @@ def _item_values(
         "row_count": version.row_count,
         "checksum_qty_pcs": version.checksum_qty_pcs,
         "checksum_mass_g": version.checksum_mass_g,
+        "checksum_mass_fine_g": version.checksum_mass_fine_g,
     }
 
 

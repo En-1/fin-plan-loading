@@ -76,12 +76,19 @@ def test_summary_rows_are_parsed_into_storable_values() -> None:
 
 
 def test_summary_rows_carry_detail_columns_as_absent() -> None:
-    """Состав ключей у всех строк одинаков: SQLAlchemy собирает пакетный INSERT по первой."""
+    """Состав ключей у всех строк одинаков: SQLAlchemy собирает пакетный INSERT по первой.
+
+    `mass_fine_g` (F8.4) — тоже ключ, ПРИСУТСТВУЮЩИЙ всегда, даже когда легаси-заголовок не
+    нёс такой колонки вовсе: значение `None` («принята до расширения контракта»), а не
+    отсутствие ключа — тот же приём, что уже применялся к `request_ref` и другим полям
+    `detail`, только теперь к мере.
+    """
     _, parsed = _read(_csv(make_rows(2, GRAIN_SUMMARY)))
     for row in parsed:
-        assert set(row) == {"row_no", *COLUMNS_DETAIL}
+        assert set(row) == {"row_no", "mass_fine_g", *COLUMNS_DETAIL}
         assert row["request_ref"] is None
         assert row["plan_type_name"] is None
+        assert row["mass_fine_g"] is None
 
 
 def test_detail_rows_decode_references_into_sixteen_bytes() -> None:

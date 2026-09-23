@@ -85,7 +85,15 @@ async def test_expired_versions_lose_rows_but_keep_metadata(
 
     # Метаданные и контрольные суммы очищенных версий совпадают со снимком «до» поле в поле.
     after = (await registry_snapshot(session))["versions"]
-    unchanged = ("grain", "as_of", "row_count", "checksum_qty_pcs", "checksum_mass_g", "fingerprint")
+    unchanged = (
+        "grain",
+        "as_of",
+        "row_count",
+        "checksum_qty_pcs",
+        "checksum_mass_g",
+        "checksum_mass_fine_g",
+        "fingerprint",
+    )
     for capture_id, was in before["versions"].items():
         purged = capture_id in set(daily[:3]) | set(weekly[:2])
         now = after[capture_id]
@@ -452,3 +460,21 @@ async def test_confirm_must_be_a_strict_boolean(
 
     assert response.status_code == 422, f"{value!r} принято как подтверждение: {response.text}"
     assert await registry_snapshot(session) == snapshot
+
+
+async def test_retention_report_carries_mass_fine_checksum_in_items(
+    planning_client, auth_headers, session
+) -> None:
+    """F8.4/T034: `POST /capture/retention` отдаёт `checksums.mass_fine_g` у каждой позиции —
+    без правки `routers.capture._item_to_jsonable` поле молча отсутствовало бы в ответе."""
+    from decimal import Decimal
+
+    await seed_versions(
+        session, 62, GRAIN_SUMMARY, rows_each=4, mass_fine_g_each=Decimal("0.750")
+    )
+
+    report = await _run(planning_client, auth_headers, confirm=True)
+
+    assert report["items"], "фикстура обязана порождать хотя бы одну очищенную версию"
+    for item in report["items"]:
+        assert item["checksums"]["mass_fine_g"] == "3.000"  # 4 * 0.750

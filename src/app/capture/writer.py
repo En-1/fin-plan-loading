@@ -77,6 +77,7 @@ def build_batch_values(
         "row_count": meta.row_count,
         "checksum_qty_pcs": meta.checksum_qty_pcs,
         "checksum_mass_g": meta.checksum_mass_g,
+        "checksum_mass_fine_g": meta.checksum_mass_fine_g,
         "status": STATUS_ACCEPTED,
         # Обрезаем, а не роняем загрузку: длинный адрес — не повод потерять аудит.
         "loaded_by": loaded_by[:LOADED_BY_MAX],
@@ -261,6 +262,7 @@ async def publish_capture(
         row_count=meta.row_count,
         checksum_qty_pcs=meta.checksum_qty_pcs,
         checksum_mass_g=meta.checksum_mass_g,
+        checksum_mass_fine_g=meta.checksum_mass_fine_g,
         status=STATUS_ACCEPTED,
         loaded_at=loaded_at,
         loaded_by=loaded_by[:LOADED_BY_MAX],
@@ -286,6 +288,10 @@ def _verify_structure(meta: CaptureMeta, reader: CaptureRowReader) -> None:
     for name, declared, actual in (
         ("qty_pcs", meta.checksum_qty_pcs, reader.checksum_qty_pcs),
         ("mass_g", meta.checksum_mass_g, reader.checksum_mass_g),
+        # F8.4: `None == None` уже равно `True` в Python, поэтому эта пара без изменений кода
+        # ловит и обычное расхождение суммы, и рассинхрон «заголовок расширенный, а
+        # meta.checksums.mass_fine_g не заявлен» (и наоборот) — research.md §4.
+        ("mass_fine_g", meta.checksum_mass_fine_g, reader.checksum_mass_fine_g),
     ):
         if declared != actual:
             raise CaptureRejectedError(
@@ -320,6 +326,7 @@ def _resolve_existing(existing: CaptureBatch, meta: CaptureMeta) -> CaptureAccep
             ("row_count", existing.row_count, meta.row_count),
             ("qty_pcs", existing.checksum_qty_pcs, meta.checksum_qty_pcs),
             ("mass_g", existing.checksum_mass_g, meta.checksum_mass_g),
+            ("mass_fine_g", existing.checksum_mass_fine_g, meta.checksum_mass_fine_g),
         )
         if stored != declared
     }
@@ -341,6 +348,7 @@ def _resolve_existing(existing: CaptureBatch, meta: CaptureMeta) -> CaptureAccep
         row_count=existing.row_count,
         checksum_qty_pcs=existing.checksum_qty_pcs,
         checksum_mass_g=existing.checksum_mass_g,
+        checksum_mass_fine_g=existing.checksum_mass_fine_g,
         status=existing.status,
         loaded_at=existing.loaded_at,
         loaded_by=existing.loaded_by,

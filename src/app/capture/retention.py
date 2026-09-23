@@ -154,6 +154,7 @@ async def load_version_snapshots(
             CaptureBatch.row_count,
             CaptureBatch.checksum_qty_pcs,
             CaptureBatch.checksum_mass_g,
+            CaptureBatch.checksum_mass_fine_g,
             CaptureBatch.status,
             CaptureBatch.rows_purged_at,
             func.coalesce(rows_present.c.rows_present, 0),
@@ -171,9 +172,10 @@ async def load_version_snapshots(
             row_count=row[4],
             checksum_qty_pcs=row[5],
             checksum_mass_g=row[6],
-            status=row[7],
-            rows_purged_at=row[8],
-            rows_present=int(row[9]),
+            checksum_mass_fine_g=row[7],
+            status=row[8],
+            rows_purged_at=row[9],
+            rows_present=int(row[10]),
         )
         for row in result
     ]
@@ -235,6 +237,7 @@ async def _with_pinning(
             row_count=version.row_count,
             checksum_qty_pcs=version.checksum_qty_pcs,
             checksum_mass_g=version.checksum_mass_g,
+            checksum_mass_fine_g=version.checksum_mass_fine_g,
             status=version.status,
             rows_purged_at=version.rows_purged_at,
             rows_present=version.rows_present,
@@ -299,6 +302,7 @@ async def load_single_version(
             CaptureBatch.row_count,
             CaptureBatch.checksum_qty_pcs,
             CaptureBatch.checksum_mass_g,
+            CaptureBatch.checksum_mass_fine_g,
             CaptureBatch.status,
             CaptureBatch.rows_purged_at,
         ).where(CaptureBatch.capture_id == capture_id)
@@ -317,8 +321,9 @@ async def load_single_version(
         row_count=row[4],
         checksum_qty_pcs=row[5],
         checksum_mass_g=row[6],
-        status=row[7],
-        rows_purged_at=row[8],
+        checksum_mass_fine_g=row[7],
+        status=row[8],
+        rows_purged_at=row[9],
         rows_present=int(rows_present or 0),
     )
     return (await _with_pinning(session, [snapshot]))[0]

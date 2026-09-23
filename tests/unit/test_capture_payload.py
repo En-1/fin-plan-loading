@@ -42,16 +42,23 @@ DIAGNOSTICS = {
 }
 
 
-def _build(grain: str, count: int, *, unknown: bool = False) -> dict:
-    rows = make_rows(count, grain)
+def _build(grain: str, count: int, *, unknown: bool = False, mass_fine: bool = False) -> dict:
+    rows = make_rows(count, grain, mass_fine=mass_fine)
     if unknown:
         rows[1]["analytic_group_code"] = "99999"
         rows[1]["analytic_group_name"] = "Группа вне зеркала"
     meta = parse_capture_meta(
-        json.dumps(make_meta(rows, grain, source_diagnostics=DIAGNOSTICS))
+        json.dumps(
+            make_meta(rows, grain, source_diagnostics=DIAGNOSTICS, mass_fine=mass_fine)
+        )
     )
+    header = None
+    if mass_fine:
+        from app.capture.csv_reader import COLUMNS_DETAIL_EXTENDED, COLUMNS_SUMMARY_EXTENDED
+
+        header = list(COLUMNS_SUMMARY_EXTENDED if grain == GRAIN_SUMMARY else COLUMNS_DETAIL_EXTENDED)
     reader = CaptureRowReader(
-        io.BytesIO(gzip_bytes(rows_to_csv(rows, grain))),
+        io.BytesIO(gzip_bytes(rows_to_csv(rows, grain, header=header))),
         grain,
         known_group_codes=frozenset(KNOWN_GROUP_CODES),
     )
@@ -75,6 +82,19 @@ def test_summary_write_payload_matches_golden() -> None:
 
 def test_detail_write_payload_matches_golden() -> None:
     assert _build(GRAIN_DETAIL, 5) == _golden("capture_write_payload_detail.json")
+
+
+def test_summary_write_payload_with_mass_fine_matches_golden() -> None:
+    """F8.4: расширенный заголовок — golden ОТДЕЛЬНЫЙ, легаси-эталон выше не меняется (FR-007)."""
+    assert _build(GRAIN_SUMMARY, 5, mass_fine=True) == _golden(
+        "capture_write_payload_summary_mass_fine.json"
+    )
+
+
+def test_detail_write_payload_with_mass_fine_matches_golden() -> None:
+    assert _build(GRAIN_DETAIL, 5, mass_fine=True) == _golden(
+        "capture_write_payload_detail_mass_fine.json"
+    )
 
 
 def test_unknown_codes_write_payload_matches_golden() -> None:

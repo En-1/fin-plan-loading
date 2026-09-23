@@ -185,6 +185,53 @@ async def test_journal_keeps_the_only_trace_of_a_deleted_version(
     assert await session.get(CaptureBatch, victim) is None
 
 
+async def test_deleted_version_with_mass_fine_transfers_its_checksum_to_the_audit(
+    planning_client, auth_headers, session
+) -> None:
+    """FR-009 (ADR-0006, поправка 2): без правки `purge._item_values` эта колонка молча
+    заполнилась бы `NULL`, даже когда версия несла заполненную меру."""
+    from decimal import Decimal
+
+    ids = await seed_versions(
+        session, 2, GRAIN_DETAIL, rows_each=4, mass_fine_g_each=Decimal("1.250")
+    )
+    victim = ids[0]
+    original = (await registry_snapshot(session))["versions"][victim]
+    assert original["checksum_mass_fine_g"] == Decimal("5.000")  # 4 * 1.250 — версия НЕСЁТ меру
+
+    await planning_client.delete(
+        _delete_url(victim), headers=auth_headers, params={"confirm": True}
+    )
+
+    item = (
+        await session.execute(
+            select(CapturePurgeItem).where(CapturePurgeItem.capture_id == victim)
+        )
+    ).scalar_one()
+    assert item.checksum_mass_fine_g == original["checksum_mass_fine_g"]
+
+
+async def test_deleted_version_without_mass_fine_transfers_null_not_zero(
+    planning_client, auth_headers, session
+) -> None:
+    """Версия БЕЗ меры (по умолчанию, как существующие боевые версии) — аудит несёт `NULL`,
+    а не `0`, и удаление не падает."""
+    ids = await seed_versions(session, 2, GRAIN_DETAIL, rows_each=4)  # mass_fine_g_each=None
+    victim = ids[0]
+
+    response = await planning_client.delete(
+        _delete_url(victim), headers=auth_headers, params={"confirm": True}
+    )
+    assert response.status_code == 200
+
+    item = (
+        await session.execute(
+            select(CapturePurgeItem).where(CapturePurgeItem.capture_id == victim)
+        )
+    ).scalar_one()
+    assert item.checksum_mass_fine_g is None
+
+
 async def test_deleting_an_already_purged_version_keeps_earlier_journal_records(
     planning_client, auth_headers, session
 ) -> None:

@@ -205,6 +205,10 @@ class CaptureMeta:
     row_count: int
     checksum_qty_pcs: Decimal
     checksum_mass_g: Decimal
+    #: Масса в чистоте (F8.4). `None` — `meta.checksums` не несёт ключ `mass_fine_g` вовсе
+    #: (payload до расширения контракта); иначе — заявленная сумма (см. `_parse_optional_
+    #: checksum`, ADR-0006).
+    checksum_mass_fine_g: Decimal | None
     #: Диагностика источников владельца КАК ПРИСЛАНА. Сервис её не интерпретирует:
     #: состав метрик принадлежит владельцу и уточняется им (решение /speckit-clarify).
     source_diagnostics: dict[str, Any] | None = None
@@ -233,6 +237,7 @@ class CaptureAccepted:
     row_count: int
     checksum_qty_pcs: Decimal
     checksum_mass_g: Decimal
+    checksum_mass_fine_g: Decimal | None
     status: str
     loaded_at: datetime
     loaded_by: str
@@ -287,6 +292,7 @@ class CaptureVersionSnapshot:
     row_count: int
     checksum_qty_pcs: Decimal
     checksum_mass_g: Decimal
+    checksum_mass_fine_g: Decimal | None
     status: str
     rows_purged_at: datetime | None
     rows_present: int
@@ -505,6 +511,7 @@ def parse_capture_meta(raw: str | bytes) -> CaptureMeta:
         row_count=row_count,
         checksum_qty_pcs=_parse_checksum(checksums, "qty_pcs"),
         checksum_mass_g=_parse_checksum(checksums, "mass_g"),
+        checksum_mass_fine_g=_parse_optional_checksum(checksums, "mass_fine_g"),
         source_diagnostics=diagnostics,
     )
 
@@ -565,3 +572,17 @@ def _parse_checksum(checksums: dict[str, Any], key: str) -> Decimal:
     if not parsed.is_finite():
         raise _meta_error(f"checksums.{key} должен быть конечным числом: «{shortened(value)}»")
     return parsed
+
+
+def _parse_optional_checksum(checksums: dict[str, Any], key: str) -> Decimal | None:
+    """Контрольная сумма меры, которая может отсутствовать вовсе (F8.4).
+
+    Ключа нет → `None` (payload до расширения контракта — легаси-заголовок `rows`, см.
+    `csv_reader.HEADER_VARIANTS_BY_GRAIN`). Ключ есть → та же форматная проверка, что у
+    обязательных контрольных сумм (переиспользование `_parse_checksum`, не дублирование).
+    Рассинхрон «ключ есть, а заголовок `rows` легаси» (и наоборот) здесь не ловится — это
+    структурная сверка `writer._verify_structure`, а не разбор `meta`.
+    """
+    if key not in checksums:
+        return None
+    return _parse_checksum(checksums, key)

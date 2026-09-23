@@ -378,6 +378,142 @@ async def test_truncated_upload_leaves_no_version(
     assert retry.status_code == 201
 
 
+# --- F8.4: масса в чистоте ----------------------------------------------------
+
+
+async def test_legacy_payload_without_mass_fine_is_accepted_unchanged(
+    planning_client, auth_headers
+) -> None:
+    """FR-007: payload без mass_fine_g (форма контракта до этого шага) — как раньше."""
+    meta_json, rows_gz, _ = make_capture(10)
+
+    response = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert response.status_code == 201
+    assert response.json()["checksums"]["mass_fine_g"] is None
+
+
+async def test_capture_with_mass_fine_is_published_and_checksum_matches(
+    planning_client, auth_headers
+) -> None:
+    """FR-005/FR-006: расширенный заголовок — мера сохраняется, чексумма считается по строкам."""
+    meta_json, rows_gz, rows = make_capture(10, mass_fine=True)
+
+    response = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert response.status_code == 201
+    expected = sum(
+        (Decimal(r["mass_fine_g"]) for r in rows if r.get("mass_fine_g")), Decimal(0)
+    )
+    assert Decimal(response.json()["checksums"]["mass_fine_g"]) == expected
+    assert any(r.get("mass_fine_g") == "" for r in rows), (
+        "фикстура обязана содержать хотя бы одну пустую ячейку — иначе тест не отличает "
+        "«частично заполнена» от «заполнена полностью»"
+    )
+
+
+async def test_extended_header_without_declared_checksum_is_rejected(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Расширенный заголовок обязан сопровождаться `checksums.mass_fine_g` — иначе рассинхрон."""
+    before = await _registry_state(planning_sessionmaker)
+    _, rows_gz, rows = make_capture(6, mass_fine=True)
+    # meta строится БЕЗ mass_fine (заголовок rows при этом остаётся расширенным).
+    meta = make_meta(rows, mass_fine=False)
+
+    response = await _publish(planning_client, auth_headers, json.dumps(meta), rows_gz)
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "checksum_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_legacy_header_with_declared_checksum_is_rejected(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Заявленная `checksums.mass_fine_g` без расширенного заголовка — тот же рассинхрон."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(6)  # легаси-заголовок, mass_fine_g в rows нет вовсе
+    meta = make_meta(rows, mass_fine=False)
+    meta["checksums"]["mass_fine_g"] = "12.345"
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "checksum_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_idempotent_repeat_with_mismatched_mass_fine_is_a_conflict(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Clarifications (spec.md): расхождение по новой мере при совпавшем отпечатке — конфликт,
+    симметрично уже существующей защите `qty_pcs`/`mass_g`."""
+    meta_json, rows_gz, _ = make_capture(10)  # версия БЕЗ меры
+    await _publish(planning_client, auth_headers, meta_json, rows_gz)
+    before = await _registry_state(planning_sessionmaker)
+
+    # Тот же (as_of, grain, fingerprint) — идентичность повтора, но теперь С мерой.
+    other_meta_json, other_rows_gz, _ = make_capture(10, mass_fine=True)
+
+    response = await _publish(planning_client, auth_headers, other_meta_json, other_rows_gz)
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["error"] == "checksum_conflict"
+    assert "mass_fine_g" in detail["mismatched"]
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_idempotent_repeat_with_matching_absent_mass_fine_is_not_a_conflict(
+    planning_client, auth_headers
+) -> None:
+    """Оба «неизвестно» (`None`) — совпадение, а не расхождение (spec.md, US1, сценарий 5)."""
+    meta_json, rows_gz, _ = make_capture(10)
+    first = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    repeat = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert repeat.status_code == 200
+    assert repeat.json()["created"] is False
+    assert repeat.json()["capture_id"] == first.json()["capture_id"]
+    assert repeat.json()["checksums"]["mass_fine_g"] is None
+
+
+@pytest.mark.parametrize(
+    "value", ["-1.500", "1.5001", "1e2"], ids=["negative", "too-precise", "exponent"]
+)
+async def test_bad_mass_fine_cell_is_rejected_like_other_measures(
+    planning_client, planning_sessionmaker, auth_headers, value: str
+) -> None:
+    """`_parse_optional_measure` переиспользует `_parse_measure` — та же форматная проверка."""
+    from app.capture.csv_reader import COLUMNS_SUMMARY_EXTENDED
+
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(6, mass_fine=True)
+    rows[3]["mass_fine_g"] = value
+    meta_json = json.dumps(make_meta(rows, mass_fine=True))
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        meta_json,
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY, header=list(COLUMNS_SUMMARY_EXTENDED))),
+    )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["error"] == "row_invalid"
+    assert detail["row"] == 4
+    assert detail["column"] == "mass_fine_g"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
 async def test_zero_row_version_is_not_published(
     planning_client, planning_sessionmaker, auth_headers
 ) -> None:

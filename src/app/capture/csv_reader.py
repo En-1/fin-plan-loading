@@ -71,6 +71,21 @@ COLUMNS_BY_GRAIN: dict[str, tuple[str, ...]] = {
     GRAIN_DETAIL: COLUMNS_DETAIL,
 }
 
+#: Расширенный заголовок (F8.4, контракт v1.1.0) — необязательная мера `mass_fine_g`, вставленная
+#: сразу после `mass_g`, то есть ДО колонок, специфичных для `detail`. Оба варианта — этот и
+#: прежний (`COLUMNS_SUMMARY`/`COLUMNS_DETAIL`) — допустимы на приёме ОДНОВРЕМЕННО и бессрочно:
+#: см. `research.md` §1 фичи 016. `COLUMNS_SUMMARY_EXTENDED` также используется на ЧТЕНИИ
+#: (`queries.row_to_jsonable`) как полный список колонок ответа — независимо от того, каким из
+#: двух заголовков была принята версия (research.md §8).
+COLUMNS_SUMMARY_EXTENDED: tuple[str, ...] = COLUMNS_SUMMARY + ("mass_fine_g",)
+COLUMNS_DETAIL_EXTENDED: tuple[str, ...] = COLUMNS_SUMMARY_EXTENDED + COLUMNS_DETAIL_EXTRA
+
+#: Оба допустимых заголовка на гранулярность: `(легаси, расширенный)`.
+HEADER_VARIANTS_BY_GRAIN: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    GRAIN_SUMMARY: (COLUMNS_SUMMARY, COLUMNS_SUMMARY_EXTENDED),
+    GRAIN_DETAIL: (COLUMNS_DETAIL, COLUMNS_DETAIL_EXTENDED),
+}
+
 #: Предельные длины строковых полей — те же, что у колонок таблицы.
 TEXT_LIMITS: dict[str, int] = {
     "channel": 30,
@@ -97,6 +112,11 @@ BOOL_COLUMNS: frozenset[str] = frozenset({"contract_type_d", "use_flag"})
 
 MEASURE_COLUMNS: tuple[str, ...] = ("qty_pcs", "mass_g")
 
+#: Мера, которая МОЖЕТ быть пустой (F8.4) — в отличие от `MEASURE_COLUMNS`, обязательных на
+#: каждой строке. Пустая ячейка означает «чистота этой строки неизвестна на момент публикации»,
+#: а не ноль (ADR-0006).
+MEASURE_COLUMNS_OPTIONAL: tuple[str, ...] = ("mass_fine_g",)
+
 #: Длина ссылки 1С в шестнадцатеричном виде (16 байт). Пустая ссылка — 32 нуля, а НЕ
 #: пустое значение: конвенция владельца убирает особую семантику отсутствия в джойнах.
 REF_HEX_LENGTH = 32
@@ -111,13 +131,17 @@ _MEASURE_QUANT = Decimal(1).scaleb(-MEASURE_SCALE)
 CHUNK_ROWS = 5_000
 
 _ZERO = Decimal(0)
+#: Ноль в ШКАЛЕ меры (F8.4) — `Decimal(0)` сериализовался бы `"0"`, а не `"0.000"`, если
+#: НИ ОДНА строка не прибавила ненулевое слагаемое к аккумулятору (edge case: расширенный
+#: заголовок, но все ячейки пусты — сумма-ноль, а не «меры нет вовсе», см. research.md §3).
+_ZERO_MASS_FINE = _ZERO.quantize(_MEASURE_QUANT)
 
 
 class CaptureRowReader:
     """Разбор набора строк порциями с попутным накоплением того, что нужно для сверки.
 
     После того как порции исчерпаны, доступны `row_count`, `checksum_qty_pcs`,
-    `checksum_mass_g` и `unknown_analytic_group_codes`. Считать их вторым проходом было бы
+    `checksum_mass_g`, `checksum_mass_fine_g` и `unknown_analytic_group_codes`. Считать их вторым проходом было бы
     нельзя: поток одноразовый, а держать набор в памяти ради второго прохода — ровно то,
     чего потоковый разбор и избегает.
     """
@@ -133,7 +157,9 @@ class CaptureRowReader:
     ) -> None:
         self._stream = stream
         self._grain = grain
-        self._columns = COLUMNS_BY_GRAIN[grain]
+        #: Заполняется в `_read_header` — какой из двух допустимых заголовков (легаси/расширенный,
+        #: `HEADER_VARIANTS_BY_GRAIN`) фактически прислал клиент. До чтения заголовка неизвестен.
+        self._columns: tuple[str, ...] | None = None
         self._known_group_codes = known_group_codes
         self._chunk_size = chunk_size
         #: Объявленное в `meta` число строк. Задано — разбор останавливается на ПЕРВОЙ
@@ -146,6 +172,10 @@ class CaptureRowReader:
         self.row_count = 0
         self.checksum_qty_pcs = _ZERO
         self.checksum_mass_g = _ZERO
+        #: `None` — заголовок легаси (мера отсутствует в этой версии вовсе); аккумулятор
+        #: `Decimal`, если заголовок расширенный — единственная точка, где это меняется,
+        #: `_read_header` (F8.4, research.md §3).
+        self.checksum_mass_fine_g: Decimal | None = None
         self._unknown_group_codes: set[str] = set()
 
     @property
@@ -198,10 +228,20 @@ class CaptureRowReader:
                 "Набор строк пуст: нет даже строки заголовка", code="header_mismatch"
             )
         actual = tuple(cell.strip() for cell in header)
-        if actual != self._columns:
+        legacy, extended = HEADER_VARIANTS_BY_GRAIN[self._grain]
+        if actual == legacy:
+            self._columns = legacy
+        elif actual == extended:
+            self._columns = extended
+            # Единственное место, где `checksum_mass_fine_g` перестаёт быть `None`: заголовок
+            # ЗАЯВЛЯЕТ меру, поэтому дальше это сумма (возможно, нулевая), а не «неизвестно»
+            # (research.md §3 фичи 016).
+            self.checksum_mass_fine_g = _ZERO_MASS_FINE
+        else:
             raise CaptureRejectedError(
-                f"Заголовок не соответствует гранулярности «{self._grain}». "
-                f"Ожидается: {', '.join(self._columns)}. Получено: {', '.join(actual)}",
+                f"Заголовок не соответствует гранулярности «{self._grain}». Ожидается один из "
+                f"вариантов: {', '.join(legacy)} ИЛИ (с mass_fine_g) {', '.join(extended)}. "
+                f"Получено: {', '.join(actual)}",
                 code="header_mismatch",
             )
 
@@ -254,6 +294,16 @@ class CaptureRowReader:
         self.checksum_qty_pcs += row["qty_pcs"]
         self.checksum_mass_g += row["mass_g"]
 
+        if "mass_fine_g" not in row:
+            # Легаси-заголовок: колонки не было вовсе — значение «неизвестно» для ЭТОЙ строки
+            # (единообразно с тем, как ниже заполняются отсутствующие поля `detail` у `summary`).
+            row["mass_fine_g"] = None
+        if row["mass_fine_g"] is not None:
+            # При легаси-заголовке этот `if` никогда не сработает: `row["mass_fine_g"]` всегда
+            # `None` (см. выше), а `self.checksum_mass_fine_g` в этом случае тоже `None` —
+            # приплюсовывать было бы не к чему (research.md §3).
+            self.checksum_mass_fine_g += row["mass_fine_g"]
+
         if self._grain == GRAIN_SUMMARY:
             # Поля недельной гранулярности у суточной строки ОТСУТСТВУЮТ. Явные None
             # нужны, чтобы состав ключей всех строк был одинаков: разнородные словари
@@ -267,6 +317,8 @@ class CaptureRowReader:
             return _parse_date(value, row_no, column)
         if column in BOOL_COLUMNS:
             return _parse_flag(value, row_no, column)
+        if column in MEASURE_COLUMNS_OPTIONAL:
+            return _parse_optional_measure(value, row_no, column)
         if column in MEASURE_COLUMNS:
             return _parse_measure(value, row_no, column)
         if column in REF_COLUMNS:
@@ -336,6 +388,18 @@ def _parse_measure(value: str, row_no: int, column: str) -> Decimal:
             column,
         )
     return quantized
+
+
+def _parse_optional_measure(value: str, row_no: int, column: str) -> Decimal | None:
+    """Мера, которая может быть пустой (F8.4) — единственное отличие от `_parse_measure`.
+
+    Пустая строка (после уже выполненного `strip()` в `_parse_value`) → `None`: «чистота этой
+    строки неизвестна на момент публикации», а не ноль. Непустое значение проверяется теми же
+    правилами, что `qty_pcs`/`mass_g` — переиспользование, не дублирование.
+    """
+    if not value:
+        return None
+    return _parse_measure(value, row_no, column)
 
 
 def _parse_ref(value: str, row_no: int, column: str) -> bytes:

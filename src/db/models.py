@@ -607,6 +607,10 @@ class CaptureBatch(Base):
     #: Разрядность с запасом: до 150 тыс. слагаемых NUMERIC(18,3).
     checksum_qty_pcs: Mapped[Decimal] = mapped_column(Numeric(28, 3), nullable=False)
     checksum_mass_g: Mapped[Decimal] = mapped_column(Numeric(28, 3), nullable=False)
+    #: Масса в чистоте (F8.4). NULL — версия принята до расширения контракта (не ноль, не
+    #: «чистого металла нет»); иначе — сумма построчных значений, включая заполненные нулями
+    #: (см. ADR-0006 и research.md фичи 016).
+    checksum_mass_fine_g: Mapped[Decimal | None] = mapped_column(Numeric(28, 3), nullable=True)
     #: Де-факто всегда `accepted`: неуспешная публикация записи НЕ создаёт (критерий
     #: «после отказа — ноль записей» понимается буквально). Колонка — поле аудита,
     #: требуемое принципом III, и точка расширения под жизненный цикл версии (F8.2).
@@ -694,6 +698,10 @@ class CaptureRow(Base):
     use_flag: Mapped[bool] = mapped_column(Boolean, nullable=False)
     qty_pcs: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
     mass_g: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
+    #: Масса в чистоте (F8.4, контракт v1.1.0) — считает ФинПлан, приложение хранит и суммирует
+    #: (ADR-0006). NULL означает «версия принята до расширения контракта» ИЛИ «чистота этой
+    #: строки не была известна на момент публикации» — не то же самое, что ноль.
+    mass_fine_g: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
 
     # --- только `detail` (контракт владельца §4.2) ----------------------------------
     # Пустая ссылка приходит как 16 НУЛЕВЫХ БАЙТ, а не как отсутствие значения
@@ -845,6 +853,10 @@ class CapturePurgeItem(Base):
     row_count: Mapped[int] = mapped_column(Integer, nullable=False)
     checksum_qty_pcs: Mapped[Decimal] = mapped_column(Numeric(28, 3), nullable=False)
     checksum_mass_g: Mapped[Decimal] = mapped_column(Numeric(28, 3), nullable=False)
+    #: Снимок `capture_batch.checksum_mass_fine_g` на момент удаления (F8.4, ADR-0006,
+    #: поправка 2). Построчной меры здесь НЕТ и не будет — таблица ведёт аудит по версии, а
+    #: не по строке.
+    checksum_mass_fine_g: Mapped[Decimal | None] = mapped_column(Numeric(28, 3), nullable=True)
 
     __table_args__ = (
         # «Что происходило с версией N» — ради этого вопроса аудит и разложен колонками,

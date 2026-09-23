@@ -274,6 +274,25 @@ def test_checksums_have_headroom_for_150k_summands() -> None:
     assert "checksum_qty_pcs NUMERIC(28, 3)" in _mssql_ddl(CaptureBatch.__table__)
 
 
+def test_mass_fine_g_is_nullable_numeric_18_3() -> None:
+    """F8.4: `mass_fine_g` симметрична `mass_g` по типу, но nullable — бэкфилла нет (ADR-0006)."""
+    ddl = _mssql_ddl(CaptureRow.__table__)
+    assert "mass_fine_g NUMERIC(18, 3)" in ddl
+    assert CaptureRow.__table__.c["mass_fine_g"].nullable
+
+
+def test_checksum_mass_fine_g_is_nullable_numeric_28_3_on_batch_and_purge_item() -> None:
+    """F8.4: контрольная сумма — nullable на обеих таблицах, где она есть (версия и аудит)."""
+    from db.models import CapturePurgeItem
+
+    batch_ddl = _mssql_ddl(CaptureBatch.__table__)
+    item_ddl = _mssql_ddl(CapturePurgeItem.__table__)
+    assert "checksum_mass_fine_g NUMERIC(28, 3)" in batch_ddl
+    assert "checksum_mass_fine_g NUMERIC(28, 3)" in item_ddl
+    assert CaptureBatch.__table__.c["checksum_mass_fine_g"].nullable
+    assert CapturePurgeItem.__table__.c["checksum_mass_fine_g"].nullable
+
+
 # --- поведение ограничений --------------------------------------------------
 
 

@@ -123,9 +123,32 @@ async def test_item_preserves_version_characteristics(
         assert item.row_count == original["row_count"]
         assert item.checksum_qty_pcs == original["checksum_qty_pcs"]
         assert item.checksum_mass_g == original["checksum_mass_g"]
+        assert item.checksum_mass_fine_g == original["checksum_mass_fine_g"]
         assert item.fingerprint == original["fingerprint"]
         assert item.action == ACTION_ROWS_PURGED
         assert item.rows_planned == item.rows_deleted == 4
+
+
+async def test_item_preserves_a_filled_mass_fine_checksum(
+    planning_client, auth_headers, session
+) -> None:
+    """FR-009 (ADR-0006, поправка 2) на пути РЕТЕНЦИИ, а не только явного удаления версии
+    (см. `test_capture_purge_delete.py`) — оба пути пишут в один и тот же журнал."""
+    from decimal import Decimal
+
+    await seed_versions(
+        session, 62, GRAIN_SUMMARY, rows_each=4, mass_fine_g_each=Decimal("0.750")
+    )
+    before = (await registry_snapshot(session))["versions"]
+
+    await planning_client.post(RETENTION_URL, headers=auth_headers, json={"confirm": True})
+
+    items = await _items(session, (await _runs(session))[0].run_id)
+    assert items, "фикстура обязана порождать хотя бы одну очищенную версию"
+    for item in items:
+        original = before[item.capture_id]
+        assert original["checksum_mass_fine_g"] == Decimal("3.000")  # 4 * 0.750
+        assert item.checksum_mass_fine_g == original["checksum_mass_fine_g"]
 
 
 async def test_skipped_version_is_recorded_with_reason(

@@ -51,8 +51,16 @@ DEFAULT_AS_OF = datetime(2026, 8, 14, 9, 0, 42, 123456)
 DEFAULT_FINGERPRINT = "3f8a" + "0" * 60
 
 
-def make_row(row_no: int, grain: str = GRAIN_SUMMARY, **overrides: Any) -> dict[str, str]:
-    """Одна строка набора в СТРОКОВОМ представлении CSV (а не в разобранном)."""
+def make_row(
+    row_no: int, grain: str = GRAIN_SUMMARY, *, mass_fine: bool = False, **overrides: Any
+) -> dict[str, str]:
+    """Одна строка набора в СТРОКОВОМ представлении CSV (а не в разобранном).
+
+    `mass_fine=True` (F8.4) добавляет `mass_fine_g` — ДЕТЕРМИНИРОВАННО пустую у части строк
+    (`row_no % 4 == 0`, «чистота неизвестна») и заполненную у остальных, тем же стилем, что
+    `mass_g`. Строка ничего не знает про заголовок, которым её будут собирать (`rows_to_csv`) —
+    это выбор вызывающего теста.
+    """
     month = (row_no % 12) + 1
     values: dict[str, str] = {
         "period": f"2026-{month:02d}-01",
@@ -65,6 +73,8 @@ def make_row(row_no: int, grain: str = GRAIN_SUMMARY, **overrides: Any) -> dict[
         "qty_pcs": f"{row_no % 97 + 1}.000",
         "mass_g": f"{(row_no % 89 + 1)}.{row_no % 1000:03d}",
     }
+    if mass_fine:
+        values["mass_fine_g"] = "" if row_no % 4 == 0 else f"{(row_no % 50 + 1)}.{row_no % 1000:03d}"
     if grain == GRAIN_DETAIL:
         values.update(
             {
@@ -82,8 +92,10 @@ def make_row(row_no: int, grain: str = GRAIN_SUMMARY, **overrides: Any) -> dict[
     return values
 
 
-def make_rows(count: int, grain: str = GRAIN_SUMMARY) -> list[dict[str, str]]:
-    return [make_row(i, grain) for i in range(1, count + 1)]
+def make_rows(
+    count: int, grain: str = GRAIN_SUMMARY, *, mass_fine: bool = False
+) -> list[dict[str, str]]:
+    return [make_row(i, grain, mass_fine=mass_fine) for i in range(1, count + 1)]
 
 
 def rows_to_csv(rows: list[dict[str, str]], grain: str, *, header: list[str] | None = None) -> str:
@@ -118,6 +130,20 @@ def checksums(rows: list[dict[str, str]]) -> tuple[Decimal, Decimal]:
     return qty, mass
 
 
+def mass_fine_checksum(rows: list[dict[str, str]]) -> Decimal:
+    """Сумма непустых `mass_fine_g` (F8.4) — пустая ячейка/отсутствие ключа не участвует.
+
+    Квантуется до 3 знаков ЯВНО (`Decimal("0.000")`, не `Decimal(0)`): если ни одна строка не
+    заполнена, `sum(...)` без слагаемых вернул бы «голый» ноль со scale 0 — а тест на этот
+    самый edge case (spec.md: расширенный заголовок, но все ячейки пусты) обязан отличать его
+    от `NULL`, для чего важна не только величина, но и форма «0.000», которую прислал бы
+    настоящий клиент."""
+    return sum(
+        (Decimal(row["mass_fine_g"]) for row in rows if row.get("mass_fine_g")),
+        Decimal("0.000"),
+    )
+
+
 def make_meta(
     rows: list[dict[str, str]],
     grain: str = GRAIN_SUMMARY,
@@ -125,9 +151,15 @@ def make_meta(
     as_of: datetime | None = None,
     fingerprint: str = DEFAULT_FINGERPRINT,
     source_diagnostics: dict[str, Any] | None = None,
+    mass_fine: bool = False,
     **overrides: Any,
 ) -> dict[str, Any]:
-    """Метаданные, СОГЛАСОВАННЫЕ с набором строк; `overrides` ломают согласие намеренно."""
+    """Метаданные, СОГЛАСОВАННЫЕ с набором строк; `overrides` ломают согласие намеренно.
+
+    `mass_fine=True` (F8.4) добавляет `checksums.mass_fine_g` — сумму непустых значений строк
+    (см. `mass_fine_checksum`). Согласованность с ЗАГОЛОВКОМ `rows` (легаси/расширенный) —
+    ответственность вызывающего теста, не этой функции: она лишь строит `meta`, а не `rows`.
+    """
     qty, mass = checksums(rows)
     meta: dict[str, Any] = {
         "as_of": (as_of or DEFAULT_AS_OF).isoformat(),
@@ -136,6 +168,8 @@ def make_meta(
         "row_count": len(rows),
         "checksums": {"qty_pcs": str(qty), "mass_g": str(mass)},
     }
+    if mass_fine:
+        meta["checksums"]["mass_fine_g"] = str(mass_fine_checksum(rows))
     if source_diagnostics is not None:
         meta["source_diagnostics"] = source_diagnostics
     meta.update(overrides)
@@ -149,19 +183,37 @@ def make_capture(
     as_of: datetime | None = None,
     fingerprint: str = DEFAULT_FINGERPRINT,
     source_diagnostics: dict[str, Any] | None = None,
+    mass_fine: bool = False,
     meta_overrides: dict[str, Any] | None = None,
 ) -> tuple[str, bytes, list[dict[str, str]]]:
-    """Готовая публикация: `(meta в виде JSON, сжатый набор строк, исходные строки)`."""
-    rows = make_rows(count, grain)
+    """Готовая публикация: `(meta в виде JSON, сжатый набор строк, исходные строки)`.
+
+    `mass_fine=True` (F8.4) переключает и строки, и заголовок `rows`, и `meta.checksums` разом
+    на расширенный вариант — согласованная публикация «одной кнопкой» для тестов, которым
+    важно не рассогласование, а поведение приёма при заявленной мере.
+    """
+    from app.capture.csv_reader import COLUMNS_DETAIL_EXTENDED, COLUMNS_SUMMARY_EXTENDED
+
+    rows = make_rows(count, grain, mass_fine=mass_fine)
     meta = make_meta(
         rows,
         grain,
         as_of=as_of,
         fingerprint=fingerprint,
         source_diagnostics=source_diagnostics,
+        mass_fine=mass_fine,
         **(meta_overrides or {}),
     )
-    return json.dumps(meta, ensure_ascii=False), gzip_bytes(rows_to_csv(rows, grain)), rows
+    header = None
+    if mass_fine:
+        header = list(
+            COLUMNS_SUMMARY_EXTENDED if grain == GRAIN_SUMMARY else COLUMNS_DETAIL_EXTENDED
+        )
+    return (
+        json.dumps(meta, ensure_ascii=False),
+        gzip_bytes(rows_to_csv(rows, grain, header=header)),
+        rows,
+    )
 
 
 def upload_files(meta_json: str, rows_gz: bytes) -> dict[str, Any]:
@@ -186,15 +238,23 @@ async def seed_versions(
     rows_each: int = 3,
     first_as_of: datetime | None = None,
     status: str = STATUS_ACCEPTED,
+    mass_fine_g_each: Decimal | None = None,
 ) -> list[int]:
     """Создать `count` версий одной гранулярности со строками. Вернуть их идентификаторы.
 
     Моменты идут ПО ВОЗРАСТАНИЮ с шагом в сутки, то есть последняя созданная — самая
     свежая. `rows_each` держится маленьким: лимиты и порядок от числа строк не зависят.
-    """
-    from decimal import Decimal as _Decimal
 
+    `mass_fine_g_each` (F8.4) — по умолчанию `None`: обе новые колонки (`CaptureRow.
+    mass_fine_g`, `CaptureBatch.checksum_mass_fine_g`) остаются `NULL`, как у существующих
+    боевых версий (ADR-0006). Заданное значение заполняет ОБЕ построчно и версию суммой
+    `rows_each * mass_fine_g_each` — тестам US2 нужна версия, где ЕСТЬ что переносить в аудит.
+    """
     from db.models import CaptureBatch, CaptureRow
+
+    checksum_mass_fine_g = (
+        None if mass_fine_g_each is None else Decimal(rows_each) * mass_fine_g_each
+    )
 
     base = first_as_of or datetime(2026, 1, 1, 9, 0, 0)
     created: list[int] = []
@@ -204,8 +264,9 @@ async def seed_versions(
             grain=grain,
             fingerprint=f"{index:064x}",
             row_count=rows_each,
-            checksum_qty_pcs=_Decimal(rows_each),
-            checksum_mass_g=_Decimal(rows_each) * _Decimal("2.500"),
+            checksum_qty_pcs=Decimal(rows_each),
+            checksum_mass_g=Decimal(rows_each) * Decimal("2.500"),
+            checksum_mass_fine_g=checksum_mass_fine_g,
             status=status,
             loaded_at=base + timedelta(days=index, minutes=1),
             loaded_by="finplan-job@karatov.co",
@@ -225,8 +286,9 @@ async def seed_versions(
                     source_code=SOURCE_CODES[row_no % len(SOURCE_CODES)],
                     contract_type_d=False,
                     use_flag=True,
-                    qty_pcs=_Decimal("1.000"),
-                    mass_g=_Decimal("2.500"),
+                    qty_pcs=Decimal("1.000"),
+                    mass_g=Decimal("2.500"),
+                    mass_fine_g=mass_fine_g_each,
                     **_detail_row_values(grain),
                 )
             )
@@ -306,6 +368,7 @@ async def registry_snapshot(session) -> dict[str, Any]:
         "row_count",
         "checksum_qty_pcs",
         "checksum_mass_g",
+        "checksum_mass_fine_g",
         "fingerprint",
     )
     versions = (

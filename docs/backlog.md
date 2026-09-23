@@ -146,3 +146,15 @@
     схемы с одноимёнными таблицами возможно ложное срабатывание. При текущей архитектуре (одна БД,
     одна схема `dbo`, принцип II) риска нет · эффекта нет · `/speckit-review` окна 015, круг 3
     (инкремент фикса деплоя) · 2026-09-18
+  - `tests/test_capture_read.py` · прямой read-тест `GET /capture/batches/rows` с частично
+    заполненной `mass_fine_g` заведён только на гранулярность `summary`
+    (`test_partially_filled_mass_fine_distinguishes_value_from_null`); покрытие `detail` —
+    структурное (`row_to_jsonable` идёт по `COLUMNS_SUMMARY_EXTENDED` независимо от гранулярности)
+    плюс golden-запись `capture_write_payload_detail_mass_fine.json`, прямого HTTP-теста на чтение
+    заполненной меры у `detail`-строки нет · эффекта нет · `/speckit-verify` окна 016, круг 1 ·
+    2026-09-23
+  - `migrations/versions/0010_capture_mass_fine.py:80` (`_assert_columns_empty`) · SQL-текст
+    (`SELECT COUNT(*) FROM {table} WHERE {column} IS NOT NULL`) собран f-строкой из имён таблиц/
+    колонок модульной константы `_NEW_COLUMNS`, а не через `sa.text()` с параметрами, как в
+    остальных местах кода — инъекции нет (значения не внешний ввод), но приём выбивается из
+    принятого в проекте стиля · эффекта нет · `/speckit-verify` окна 016, круг 1 · 2026-09-23

@@ -1,6 +1,13 @@
 # Контракт: точки удаления в регистре захвата v1
 
-**Фича**: `009-retenciya-registra-zahvata` | **Дата**: 2026-08-17 | **Версия контракта**: 1.0.0
+**Фича**: `009-retenciya-registra-zahvata` | **Дата**: 2026-08-17 | **Версия контракта**: **1.1.0**
+
+**История версий**
+
+| Версия | Дата | Изменение |
+|---|---|---|
+| 1.0.0 | 2026-08-17 | Первая редакция (F8.2) |
+| 1.1.0 | 2026-09-23 | **MINOR (F8.4)**: позиции журнала несут третий ключ `checksums.mass_fine_g` (`null` у версий без этой меры) — контрольная сумма переносится из версии в аудит на момент удаления, построчного значения меры в журнале по-прежнему нет |
 
 Базовый путь: `https://fin-plan.srv-services.darlok.ru/api/v1/fin-plan/capture`
 
@@ -98,7 +105,7 @@
       "grain": "detail",
       "fingerprint": "3f8a…c1",
       "row_count": 150900,
-      "checksums": {"qty_pcs": "12345.678", "mass_g": "987654.321"},
+      "checksums": {"qty_pcs": "12345.678", "mass_g": "987654.321", "mass_fine_g": null},
       "action": "rows_purged",
       "rows_planned": 150900,
       "rows_deleted": 150900
@@ -109,7 +116,7 @@
       "grain": "summary",
       "fingerprint": "…",
       "row_count": 900,
-      "checksums": {"qty_pcs": "…", "mass_g": "…"},
+      "checksums": {"qty_pcs": "…", "mass_g": "…", "mass_fine_g": null},
       "action": "rows_purged",
       "rows_planned": 900,
       "rows_deleted": 900
@@ -120,7 +127,7 @@
       "grain": "summary",
       "fingerprint": "…",
       "row_count": 900,
-      "checksums": {"qty_pcs": "…", "mass_g": "…"},
+      "checksums": {"qty_pcs": "…", "mass_g": "…", "mass_fine_g": null},
       "action": "skipped",
       "skip_reason": "pinned",
       "pinned_refs": 2,
@@ -206,7 +213,7 @@ DELETE /capture/batches/11?confirm=true
       "grain": "detail",
       "fingerprint": "3f8a…c1",
       "row_count": 150000,
-      "checksums": {"qty_pcs": "12345.678", "mass_g": "987654.321"},
+      "checksums": {"qty_pcs": "12345.678", "mass_g": "987654.321", "mass_fine_g": null},
       "action": "version_deleted",
       "rows_planned": 150000,
       "rows_deleted": 150000

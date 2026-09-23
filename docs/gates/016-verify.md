@@ -47,7 +47,12 @@ suite: `708 passed / 0 failed / 0 errors / 0 skipped` (11 deselected — мар�
 
 ## Правки после `PASS`
 
-Пусто.
+- `src/app/routers/capture.py` (удалён приватный дубликат `_optional_decimal_str`) +
+  `src/app/capture/queries.py:237` (`_decimal` → `decimal_to_str`, снят ведущий `_`, вызовы
+  переименованы) — should-fix из `/speckit-review`, круг 1: две копии одной и той же строки
+  сериализации `Decimal | None → str | None` сведены к одной. Доказуемо не меняет поведения (чистое
+  переименование/удаление дублирующей функции, тело идентично) — самотест не изменён: `pytest -q` →
+  **708 passed** (то же число, что и до правки), команда `./.venv-ci/Scripts/python.exe -m pytest -q`.
 
 ## Критерии приёмки из спеки
 

@@ -25,7 +25,6 @@
 from __future__ import annotations
 
 import logging
-from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -51,6 +50,7 @@ from app.capture.queries import (
     CaptureNotFoundError,
     batch_to_jsonable,
     count_capture_rows,
+    decimal_to_str,
     fetch_capture_rows,
     latest_capture_batches,
     resolve_capture_version,
@@ -86,12 +86,6 @@ def _validated_grain(grain: str | None) -> str | None:
     return grain
 
 
-def _optional_decimal_str(value: Decimal | None) -> str | None:
-    """Мера/сумма, которая может быть `NULL` (F8.4) — строкой, как и обязательные, но с `None`
-    как самостоятельным исходом, а не подстановкой нуля."""
-    return None if value is None else str(value)
-
-
 def _accepted_to_jsonable(result: CaptureAccepted) -> dict[str, Any]:
     return {
         "capture_id": result.capture_id,
@@ -103,7 +97,7 @@ def _accepted_to_jsonable(result: CaptureAccepted) -> dict[str, Any]:
         "checksums": {
             "qty_pcs": str(result.checksum_qty_pcs),
             "mass_g": str(result.checksum_mass_g),
-            "mass_fine_g": _optional_decimal_str(result.checksum_mass_fine_g),
+            "mass_fine_g": decimal_to_str(result.checksum_mass_fine_g),
         },
         "status": result.status,
         "loaded_at": result.loaded_at.isoformat(),
@@ -377,7 +371,7 @@ def _item_to_jsonable(item: PurgeItemResult) -> dict[str, Any]:
         "checksums": {
             "qty_pcs": str(version.checksum_qty_pcs),
             "mass_g": str(version.checksum_mass_g),
-            "mass_fine_g": _optional_decimal_str(version.checksum_mass_fine_g),
+            "mass_fine_g": decimal_to_str(version.checksum_mass_fine_g),
         },
         "action": item.action,
         "rows_planned": item.candidate.rows_planned,

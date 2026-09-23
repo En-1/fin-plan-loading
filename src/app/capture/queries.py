@@ -188,9 +188,9 @@ def batch_to_jsonable(batch: CaptureBatch) -> dict[str, Any]:
         "fingerprint": batch.fingerprint,
         "row_count": batch.row_count,
         "checksums": {
-            "qty_pcs": _decimal(batch.checksum_qty_pcs),
-            "mass_g": _decimal(batch.checksum_mass_g),
-            "mass_fine_g": _decimal(batch.checksum_mass_fine_g),
+            "qty_pcs": decimal_to_str(batch.checksum_qty_pcs),
+            "mass_g": decimal_to_str(batch.checksum_mass_g),
+            "mass_fine_g": decimal_to_str(batch.checksum_mass_fine_g),
         },
         "status": batch.status,
         # Признак очистки строк (F8.2). `null` = строки не удалялись. Вместе со `status`
@@ -224,7 +224,7 @@ def row_to_jsonable(row: CaptureRow, grain: str) -> dict[str, Any]:
 
 def _scalar(value: Any) -> Any:
     if isinstance(value, Decimal):
-        return _decimal(value)
+        return decimal_to_str(value)
     if isinstance(value, bytes):
         # Ссылка отдаётся 32 hex в НИЖНЕМ регистре: на входе допускается любой,
         # хранятся 16 байт, поэтому регистр исходной записи не сохраняется — и не обещан.
@@ -234,8 +234,13 @@ def _scalar(value: Any) -> Any:
     return value
 
 
-def _decimal(value: Decimal | None) -> str | None:
-    """Меры и суммы — строкой: через `float` третий знак `NUMERIC(18,3)` терялся бы."""
+def decimal_to_str(value: Decimal | None) -> str | None:
+    """Меры и суммы — строкой: через `float` третий знак `NUMERIC(18,3)` терялся бы.
+
+    Без ведущего подчёркивания (в отличие от прочих хелперов модуля): переиспользуется
+    `routers/capture.py` для тех же полей на приёме и в аудите удаления (F8.4) — единая точка
+    сериализации `Decimal | None`, а не две расходящиеся копии одной строки кода.
+    """
     return None if value is None else str(value)
 
 

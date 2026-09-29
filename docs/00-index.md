@@ -40,6 +40,8 @@
 Стартовый промпт следующего окна при плановом разрезе — [../templates/phase-opening-prompt.md](../templates/phase-opening-prompt.md)
 (`docs/handoff/<NNN>-opening.md`, тем же коммитом, что и заморозка). Модели, эффорт и кто переключает —
 [process/model-and-effort.md](process/model-and-effort.md).
+Разбор расхождения с владельцем, исправление на месте и реестр допущений расчёта —
+[process/discrepancy-triage.md](process/discrepancy-triage.md).
 
 ## С чего начать
 

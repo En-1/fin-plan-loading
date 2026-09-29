@@ -130,8 +130,8 @@ PYTHONPATH=src .venv/Scripts/python.exe -c "from sqlalchemy.dialects import mssq
 
 1. **Кто ты и какой риск.** «Ты — фиче-чат этапа X. Это `[Δ]` высокий риск / `[=]`.» Модель и эффорт
    называть прямо, беря их из таблицы маршрутов
-   ([risk-classification.md](risk-classification.md)): `[=]` — Sonnet 5 High; `[Δ]` и полный SDD —
-   **Sonnet 5 High → Medium** (High на проектирование, Medium на разработку и приёмку). **Opus в окно
+   ([risk-classification.md](risk-classification.md)): `[=]` — Sonnet High; `[Δ]` и полный SDD —
+   **Sonnet High → Medium** (High на проектирование, Medium на разработку и приёмку). **Opus в окно
    не ставится** — он приходит моделью субагента, и то лишь если субагент её объявляет.
    **Если маршрут несёт смену эффорта — бриф ОБЯЗАН назвать точку остановки** (для полного SDD:
    после `tasks.md`, перед `/speckit-implement`), иначе смены не произойдёт: сессия себя не

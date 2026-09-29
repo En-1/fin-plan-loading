@@ -37,6 +37,9 @@
 
 Шаблоны вердикта и заморозки — [../templates/gate-verdict-template.md](../templates/gate-verdict-template.md)
 и [../templates/handoff-template.md](../templates/handoff-template.md).
+Стартовый промпт следующего окна при плановом разрезе — [../templates/phase-opening-prompt.md](../templates/phase-opening-prompt.md)
+(`docs/handoff/<NNN>-opening.md`, тем же коммитом, что и заморозка). Модели, эффорт и кто переключает —
+[process/model-and-effort.md](process/model-and-effort.md).
 
 ## С чего начать
 

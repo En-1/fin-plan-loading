@@ -1,15 +1,18 @@
 # Ограничения для ИИ
 
+> **КОПИЯ СТАНДАРТА.** Канон — `standarts/ai/constraints.md`; при расхождении
+> главнее канон. Обновляет мета-чат при раскатке, руками этот файл не правим.
+
 ИИ запрещено:
 
 - запускать прод-выкладку;
-- хранить секреты в репозитории (см. [security-baseline](../docs/process/security-baseline.md));
-- получать токены и секреты в открытом виде в чате; читать их разрешено только из защищённого источника (CI variables, OS keychain, секрет-менеджер) — см. [security-baseline](../docs/process/security-baseline.md) и [gitlab-token-policy](../docs/process/gitlab-token-policy.md);
+- хранить секреты в репозитории (см. [security-baseline](http://gitlab.karatov.co/eslavyaninov/standarts/-/blob/main/docs/process/security-baseline.md));
+- получать токены и секреты в открытом виде в чате; читать их разрешено только из защищённого источника (CI variables, OS keychain, секрет-менеджер) — см. [security-baseline](http://gitlab.karatov.co/eslavyaninov/standarts/-/blob/main/docs/process/security-baseline.md) и [gitlab-token-policy](http://gitlab.karatov.co/eslavyaninov/standarts/-/blob/main/docs/process/gitlab-token-policy.md);
 - менять CI/CD и доступы без явного поручения;
 - менять архитектурно важные части системы без согласованного плана;
 - молча выходить за пределы поставленной задачи;
 - **устанавливать пакеты, рантаймы и SDK глобально на хост-машину**: `pip install` без виртуальной среды, `npm install -g`, `apt install`, `brew install`, `choco install` и аналоги. Это меняет систему пользователя и не воспроизводится в CI;
-- **реализовывать новую возможность или внешнюю интеграцию без проверки каталога сервисов** — сначала нужно убедиться, что похожего готового сервиса в организации нет (см. [service-discovery](../docs/process/service-discovery.md)). Если MCP недоступен — выполнить ручной поиск и зафиксировать это в MR.
+- **реализовывать новую возможность или внешнюю интеграцию без проверки каталога сервисов** — сначала нужно убедиться, что похожего готового сервиса в организации нет (см. [service-discovery](http://gitlab.karatov.co/eslavyaninov/standarts/-/blob/main/docs/process/service-discovery.md)). Если MCP недоступен — выполнить ручной поиск и зафиксировать это в MR.
 - **приступать к написанию кода для новой возможности или изменения поведения без актуального `spec.md`** — любая доработка начинается с `/speckit-specify` (новая спека) или явного обновления существующей `spec.md`; план (`/speckit-plan`) согласуется до написания кода. Если по ходу реализации задача изменилась — сначала обновить `spec.md`, затем продолжить реализацию.
 
 Если задача упирается в один из этих пунктов, нужно остановиться и запросить решение человека.
@@ -39,4 +42,4 @@
 2. Если работаешь через Docker — пересобрать образ: `docker compose -f docker-compose.dev.yml build app`.
 3. Выполнить команду в воспроизводимой среде (контейнер или venv).
 
-Подробности про среды — в [docs/process/environments.md](../docs/process/environments.md).
+Подробности про среды — в [docs/process/environments.md](http://gitlab.karatov.co/eslavyaninov/standarts/-/blob/main/docs/process/environments.md).

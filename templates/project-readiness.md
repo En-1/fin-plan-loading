@@ -18,7 +18,7 @@
 - [ ] Миграции, seed и import не запускаются в `CMD` основного app-контейнера.
 - [ ] `.gitlab-ci.yml` валиден. Для **внутреннего контура** во всех runner-job'ах присутствует `tags: [int_service]`.
 - [ ] `CODEOWNERS` заполнен.
-- [ ] `AGENTS.md` или `CLAUDE.md` есть и ссылается на `ai/constraints.md`, `ai/self-checks.md`, `templates/task-spec.md`.
+- [ ] `AGENTS.md` (+ `.goosehints` для goose) есть и ссылается на `ai/constraints.md`, `ai/self-checks.md`, `templates/task-spec.md`.
 
 ## Документы для каталога и архитектуры
 
@@ -41,7 +41,7 @@
 - [ ] Линтеры и `typecheck:strict` подключены и **зелёные** локально и в CI (конвенции — [testing-baseline.md](../docs/process/testing-baseline.md)).
 - [ ] Покрытие тестами соответствует уровню риска проекта (см. [risk-classification.md](../docs/process/risk-classification.md)).
 - [ ] Контрактные тесты для публичных API есть (если применимо).
-- [ ] Команды локальных проверок описаны в README или в `CLAUDE.md`/`AGENTS.md`.
+- [ ] Команды локальных проверок описаны в README или в `AGENTS.md`.
 
 ## Безопасность
 

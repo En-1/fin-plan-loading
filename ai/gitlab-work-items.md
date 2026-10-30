@@ -1,5 +1,8 @@
 # Работа ИИ с GitLab задачами и этапами
 
+> **КОПИЯ СТАНДАРТА.** Канон — `standarts/ai/gitlab-work-items.md`; при расхождении
+> главнее канон. Обновляет мета-чат при раскатке, руками этот файл не правим.
+
 ИИ может:
 
 - подготовить черновик `Issue`;
@@ -23,7 +26,7 @@
 3. **GitLab CI variable** (`CI_JOB_TOKEN` или masked/protected variable) — внутри CI-job.
 4. **Локальный файл вне репозитория с правами `600`** — как минимально допустимый fallback.
 
-Подробная политика — [gitlab-token-policy.md](../docs/process/gitlab-token-policy.md).
+Подробная политика — [gitlab-token-policy.md](http://gitlab.karatov.co/eslavyaninov/standarts/-/blob/main/docs/process/gitlab-token-policy.md).
 
 ## Что делать, если токена нет
 

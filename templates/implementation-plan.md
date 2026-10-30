@@ -1,7 +1,10 @@
 # Implementation plan
 
+> **КОПИЯ СТАНДАРТА.** Канон — `standarts/templates/implementation-plan.md`; при расхождении
+> главнее канон. Обновляет мета-чат при раскатке, руками этот файл не правим.
+
 План реализации для задач со средним и высоким риском.
-Для низкого риска этот шаблон не нужен — достаточно `task-spec` и, при желании, короткой [записки по реализации](lightweight-implementation-note.md).
+Для низкого риска этот шаблон не нужен — достаточно `task-spec` и, при желании, короткой [записки по реализации](http://gitlab.karatov.co/eslavyaninov/standarts/-/blob/main/templates/lightweight-implementation-note.md).
 
 ## Задача
 

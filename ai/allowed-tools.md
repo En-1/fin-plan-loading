@@ -1,5 +1,8 @@
 # Что ИИ обычно может делать
 
+> **КОПИЯ СТАНДАРТА.** Канон — `standarts/ai/allowed-tools.md`; при расхождении
+> главнее канон. Обновляет мета-чат при раскатке, руками этот файл не правим.
+
 Разрешено:
 
 - читать структуру репозитория;
@@ -27,4 +30,4 @@
 
 ## Запрет глобальной установки на хост
 
-Команды `pip install` без venv, `npm install -g`, `apt install`, `brew install`, `choco install` и подобные на хосте не выполняются никогда — они меняют систему пользователя и не воспроизводятся в CI. Если для задачи нужен новый пакет, он добавляется в манифест зависимостей проекта или образ пересобирается. Правило и обоснование — в [constraints.md](constraints.md) и [docs/process/environments.md](../docs/process/environments.md).
+Команды `pip install` без venv, `npm install -g`, `apt install`, `brew install`, `choco install` и подобные на хосте не выполняются никогда — они меняют систему пользователя и не воспроизводятся в CI. Если для задачи нужен новый пакет, он добавляется в манифест зависимостей проекта или образ пересобирается. Правило и обоснование — в [constraints.md](constraints.md) и [docs/process/environments.md](http://gitlab.karatov.co/eslavyaninov/standarts/-/blob/main/docs/process/environments.md).

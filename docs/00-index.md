@@ -30,7 +30,7 @@
 | [process/testing-baseline.md](process/testing-baseline.md) | Команды, golden-master, «одна команда — одно число» |
 | [task-specs/](task-specs/) | Постановки и заключения (`*.review.md`) на чужие ТЗ |
 | [skeleton-map.md](skeleton-map.md) | Что где лежит в скелете сервиса |
-| [pitfalls.md](pitfalls.md) | Грабли, на которые уже наступали. Указатель — в `CLAUDE.md`, детали здесь |
+| [pitfalls.md](pitfalls.md) | Грабли, на которые уже наступали. Указатель — в `AGENTS.md`, детали здесь |
 | [consumer-guide.md](consumer-guide.md) | Как потребители читают регистры |
 | `gates/` | Вердикты гейтов (`<NNN>-verify.md`, `<NNN>-review.md`); появляются по ходу работы |
 | `handoff/` | Заморозка и передача состояния **окна** (не роли); появляются по ходу работы |
@@ -47,4 +47,4 @@
 
 1. Прочитать [project-profile.md](project-profile.md) — рамки задачи.
 2. Поднять локально по разделу «Быстрый старт» в [README](../README.md).
-3. Перед изменениями — правила для ИИ-агента в [`ai/`](../ai/) и [CLAUDE.md](../CLAUDE.md).
+3. Перед изменениями — правила для ИИ-агента в [`ai/`](../ai/) и [AGENTS.md](../AGENTS.md).

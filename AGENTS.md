@@ -1,6 +1,6 @@
 # AGENTS.md — инструкции агента для fin-plan
 
-Главный файл правил для Claude Code в этом репозитории. Читается первым.
+Главный файл правил для агента (goose) в этом репозитории. Читается первым.
 Стандарт разработки: <http://gitlab.karatov.co/ai_dev/standarts.git>.
 
 ## О сервисе
@@ -64,8 +64,8 @@ scaffolding spec-kit — в `.specify/` (шаблоны, скрипты, `memory
 | `code-reviewer` | ревью diff перед MR (баги/безопасность/принципы) | гейтом `/speckit-review` |
 
 - У проверяющих нет `Edit`/`Write` — код правит только `/speckit-implement`, не гейты.
-- Модель по риску шага задаёт маркер: `[=]` → Sonnet, `[Δ]` и планирование → Opus, гейты критичных
-  шагов — на Opus. Словарь маркеров — [docs/process/risk-markers.md](docs/process/risk-markers.md); модели и
+- Модель и уровень размышлений по маркеру — по таблице маршрутов канона
+  docs/process/model-and-effort.md (GLM-семейство; уровень — размышления, не модель). Словарь маркеров — [docs/process/risk-markers.md](docs/process/risk-markers.md); модели и
   маршруты — [docs/process/risk-classification.md](docs/process/risk-classification.md) (зеркало стандарта).
 
 **Хуки** (`.agents/plugins/standards-hooks/`, подключены в `.claude/settings.json`; `.claude/*` в `.gitignore`, поэтому
@@ -100,7 +100,7 @@ scaffolding spec-kit — в `.specify/` (шаблоны, скрипты, `memory
 пропуска: окно 110 ФинПлана прошло полный SDD целиком и выбрало 5-часовой лимит — на этой границе было
 потрачено 14% входа, 86% лежало после неё. Без остановки смены
 не произойдёт и окно пройдёт все фазы на стартовом эффорте. Зачем: эффорт сессии наследуют субагенты,
-и к гейтам он должен быть Medium — иначе `formula-verifier` на Opus идёт с High, самой дорогой клеткой.
+и к гейтам он должен быть medium — иначе `formula-verifier` идёт с high, самой дорогой клеткой.
 
 
 **Цикл гейтов конечен.** Заморозка → прогон → при `FAIL` одна волна правок, в которую входят и

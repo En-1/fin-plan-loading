@@ -244,8 +244,8 @@ def test_check_rejects_malformed_balances_rows(migrated_db, overrides) -> None:
     placeholders = ", ".join(f":{c}" for c in columns)
     with pytest.raises(IntegrityError), engine.begin() as connection:
         connection.execute(
-                text(f"INSERT INTO capture_row ({', '.join(columns)}) VALUES ({placeholders})"),
-                values,
+            text(f"INSERT INTO capture_row ({', '.join(columns)}) VALUES ({placeholders})"),
+            values,
             )
 
 
@@ -262,7 +262,7 @@ def test_check_keeps_previous_rules_for_summary_and_detail(migrated_db) -> None:
     ):
         with pytest.raises(IntegrityError), engine.begin() as connection:
             connection.execute(
-                    text(
+                text(
                         "INSERT INTO capture_row (capture_id, row_no, grain, period, channel,"
                         " analytic_group_code, analytic_group_name, source_code,"
                         " contract_type_d, use_flag, qty_pcs, mass_g, request_ref, request_name,"

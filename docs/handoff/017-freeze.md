@@ -2,49 +2,40 @@
 
 ```text
 БАЗА: b34bcd468d08e1f7a50f2eb03f8f22c951d7131c
-ФАЗА: реализация, завершена (полный SDD: specify → clarify → plan → tasks → implement);
-      гейты не проводились
-SHA: 85258f4eec54b2613b7530fba811a953ecf6c87b (коммит реализации)
+ФАЗА: гейты, завершена (verify PASS круг 1, review PASS круг 1); работа окна закрыта
+SHA: 85258f4eec54b2613b7530fba811a953ecf6c87b (код) + вердикты/доки после
 ТЕСТЫ: .venv\Scripts\python.exe -m pytest -q -> 771 passed / 11 deselected
   SKIP: 11 deselect — маркер slow (нагрузочные test_capture_load_volume ×7,
         test_capture_purge_volume ×4); вне прогона по умолчанию (pyproject: addopts
-        -m 'not slow'); прогонялись отдельно на объёме в фазе 016, F17 объёмной
-        механики не добавляет (потоковый разбор прежний)
+        -m 'not slow'); после волны правок review самотест повторён — то же число
 СОСТАВ ЧИСЛА: было 708 базы (T001) + 63 новых = 771
-СОСТАВ КОММИТА: migrations/versions/0011_capture_balances.py; src/db/models.py;
-  src/app/capture/{models,csv_reader,queries,retention,purge}.py; src/app/config.py;
-  src/app/routers/capture.py; tests/fixtures_capture.py;
-  tests/test_migration_0011_capture_balances.py; tests/test_capture_schema.py;
-  tests/unit/test_capture_csv_reader.py; tests/unit/test_capture_payload.py;
-  tests/golden/capture_write_payload_balances.json; tests/test_capture_load.py;
-  tests/test_capture_read.py; tests/test_capture_retention.py; specs/017-*/tasks.md
-СДЕЛАНО: мандат целиком — (1) приём grain=balances: enum, фиксированный 13-колоночный
-  заголовок, парсер, NULL-политика wh_type_rest, идемпотентность/конфликты, отказ
-  НЕ-пустой mass_fine_g; (2) миграция 0011: 5 nullable-колонок, снятие NOT NULL
-  channel/analytic_* с компенсирующим расширением CHECK (та же константа), откат с
-  guard; (3) чтение по зерну одним кодовым путём (RESPONSE_COLUMNS_BY_GRAIN);
-  (4) ретенция: capture_retention_balances_limit=6, третий проход plan_retention,
-  balances_limit в запросе/плане/отчёте; (5) REQ-5: аккумулятор mass_fine от объявления
-  меры (MASS_FINE_DECLARED_BY_GRAIN), checksum_mass_fine_g у balances = NULL;
-  golden balances по образцу соседей + регресс существующих golden'ов без правок;
-  контракты 008/009 MINOR; mssql.dialect() компиляция DDL/CHECK
-НЕ СДЕЛАНО: приёмка на бою — планирующий чат после повторного publish соседей
-  (их три критерия §3 ТЗ + наш регресс + проверка лимита ретенции); push — по слову
-  владельца
-ОТЛОЖЕНО: —
+СОСТАВ КОММИТА: код — migrations/versions/0011_capture_balances.py, src/db/models.py,
+  src/app/capture/{models,csv_reader,queries,retention,purge}.py, src/app/config.py,
+  src/app/routers/capture.py, tests/* (+golden balances); доки — specs/017-*/,
+  контракты 008/009 (MINOR), docs/gates/017-{verify,review}.md, docs/backlog.md
+СДЕЛАНО: мандат целиком — приём grain=balances (заголовок фиксированный 13 колонок,
+  NULL-политика, идемпотентность/конфликты, отказ НЕ-пустой mass_fine_g); миграция 0011
+  (5 nullable-колонок, снятие NOT NULL channel/analytic_* с компенсирующим CHECK,
+  обратимый откат с guard); чтение одним кодовым путём; ретенция balances=6 третьим
+  лимитом; REQ-5 аккумулятор от объявления меры; golden balances + регресс без правок;
+  mssql.dialect() компиляция; гейты: verify PASS (must-fix нет), review PASS (S1/S2/N2
+  устранены в волне после PASS с тем же числом зелёных, N1 → backlog)
+НЕ СДЕЛАНО: приёмка на бою — планирующий чат после повторного publish соседей (их три
+  критерия §3 ТЗ + наш регресс + проверка лимита ретенции); MR открывает оператор;
+  push всего инкремента (включая src/) — по слову владельца
+ОТЛОЖЕНО: N1 header_mismatch-подсказка для одиночного заголовка — docs/backlog.md
 ОТКРЫТО: —
-ДАЛЬШЕ: гейты verify + review на этой заморозке (база дифа — БАЗА..SHA выше);
-  предел три прогона; при PASS не правится ничего; вердикты — docs/gates/017-*.md
+ДАЛЬШЕ: слово владельца на push; MR оператором (диф b34bcd4..HEAD); приёмка 135 после
+  повторного publish соседей — планирующим чатом; напомнить соседям: ключ mass_fine_g
+  в checksums balances не присылать (иначе 422)
 ГРАБЛИ:
   - LargeBinary(16) без with_variant(mssql.BINARY(16)) компилируется в IMAGE с
-    потерянной длиной — поймано компиляцией под mssql.dialect(), правка в миграции 0011
+    потерянной длиной — поймано компиляцией под mssql.dialect()
   - явное заполнение NULL у balances затирало распарсенный nomenclature_ref (он в
-    COLUMNS_DETAIL_EXTRA) — поймано юнит-тестом, исправлено COLUMNS_DETAIL_ABSENT_IN_BALANCES
+    COLUMNS_DETAIL_EXTRA) — поймано юнит-тестом
   - read-only mssql этого окна смотрит на BI-сервер соседей: боевые числа регистра
-    недоступны из окна (строк balances на бою нет по брифу; миграция без бэкфилла —
-    числа на логику не влияют)
+    недоступны из окна (строк balances на бою нет; миграция без бэкфилла)
 ```
 
-> База инкремента для гейтов: `b34bcd4..HEAD` на момент коммита реализации. Границы и
-> решения — `docs/task-specs/017-capture-balances-grain.task-spec.md`; трассировка —
-> `specs/017-capture-balances-grain/` (spec/plan/research/data-model).
+> База инкремента для MR: `b34bcd4..HEAD`. Трассировка — `specs/017-capture-balances-grain/`;
+> вердикты — `docs/gates/017-verify.md` (PASS), `docs/gates/017-review.md` (PASS).

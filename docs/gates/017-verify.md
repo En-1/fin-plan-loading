@@ -43,7 +43,12 @@ suite: 771 passed / 0 failed / 0 errors / 11 deselected — команда
 
 ## Правки после `PASS`
 
-пусто
+- Контракт-доки и отступы миграционного теста (S1/S2/N2 гейта review, волна после обоих
+  PASS): `capture-read-endpoints.md` (восстановлено разорванное предложение),
+  `capture-csv-format.md` §4 п.4 (фраза восстановлена, замечание о balances отдельно),
+  `tests/test_migration_0011_capture_balances.py` (косметика отступов) — правки
+  документации/формата, поведение не меняют; самотест `pytest -q` после правок — то же
+  число 771 passed / 11 deselected. Подробно — `docs/gates/017-review.md`.
 
 ## Критерии приёмки из спеки
 

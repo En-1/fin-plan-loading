@@ -18,7 +18,7 @@
 
 ## Phase 1: Setup
 
-- [X] T001 Зафиксировать базу: прогнать `pytest -q` в venv (пиннутые версии CI) ДО изменений,
+- [X] T001 Зафиксировать базу: прогнать `pytest -q` в venv (пиннутые версии CI) ДО изменений, Итог: 708 passed / 11 deselected (deselect — маркер slow: test_capture_load_volume ×7, test_capture_purge_volume ×4); read-only mssql окна смотрит на BI-сервер соседей, app_fin_plan_db недоступна — боевые числа не сняты, строк balances на бою нет по брифу.
       записать число зелёных и поимённые `skip` с условием — база для «было N + M новых»
       (заморозка, вердикты, tasks.md — одно число везде). Заодно снять фактический объём регистра
       read-only `mssql` (`SELECT grain, COUNT(*) FROM capture_row GROUP BY grain` +
@@ -178,7 +178,7 @@
       `capture_write_payload_detail*.json`, `capture_write_payload_unknown.json`,
       `capture_purge_plan.json` зелёные БЕЗ правок ожиданий (SC-004) — если эталон покраснел,
       это дефект реализации, а не повод править эталон.
-- [X] T022 Полный прогон: `pytest -q` — записать число (база T001 + новые), поимённые `skip` с
+- [X] T022 Полный прогон: `pytest -q` — записать число (база T001 + новые), поимённые `skip` с Итог: 771 passed / 11 deselected (708 базы + 63 новых), ruff check src tests чист.
       условием; `ruff check src tests` чист. Число идёт одинаковым в `tasks.md` (этот пункт),
       `docs/handoff/017-freeze.md` и вердикты гейтов.
 - [X] T023 Заморозка `docs/handoff/017-freeze.md`: все поля по шаблону

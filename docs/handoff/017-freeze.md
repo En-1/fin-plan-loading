@@ -4,7 +4,7 @@
 БАЗА: b34bcd468d08e1f7a50f2eb03f8f22c951d7131c
 ФАЗА: реализация, завершена (полный SDD: specify → clarify → plan → tasks → implement);
       гейты не проводились
-SHA: <заполняется коммитом реализации — см. git log>
+SHA: 85258f4eec54b2613b7530fba811a953ecf6c87b (коммит реализации)
 ТЕСТЫ: .venv\Scripts\python.exe -m pytest -q -> 771 passed / 11 deselected
   SKIP: 11 deselect — маркер slow (нагрузочные test_capture_load_volume ×7,
         test_capture_purge_volume ×4); вне прогона по умолчанию (pyproject: addopts

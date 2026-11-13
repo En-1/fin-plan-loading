@@ -65,7 +65,7 @@ log = logging.getLogger("fin_plan.capture")
 
 router = APIRouter()
 
-GrainParam = Query(None, description="Гранулярность: summary или detail")
+GrainParam = Query(None, description="Гранулярность: summary, detail или balances")
 
 #: Предел части `meta`. Она читается в память целиком (в отличие от `rows`), поэтому предел
 #: обязателен; по контракту это несколько килобайт JSON, здесь запас на порядки.
@@ -329,6 +329,7 @@ class RetentionRequest(BaseModel):
     # `validate_purge_params` до этого не доходит: приведение случается раньше неё.
     summary_limit: StrictInt | None = None
     detail_limit: StrictInt | None = None
+    balances_limit: StrictInt | None = None
     chunk_rows: StrictInt | None = None
     confirm: StrictBool = False
 
@@ -356,6 +357,7 @@ def _outcome_to_jsonable(outcome: PurgeOutcome) -> dict[str, Any]:
         body["limits"] = {
             "summary": outcome.summary_limit,
             "detail": outcome.detail_limit,
+            "balances": outcome.balances_limit,
         }
     return body
 
@@ -424,6 +426,9 @@ async def run_retention(
             detail_limit=params.detail_limit
             if params.detail_limit is not None
             else settings.capture_retention_detail_limit,
+            balances_limit=params.balances_limit
+            if params.balances_limit is not None
+            else settings.capture_retention_balances_limit,
             chunk_rows=params.chunk_rows
             if params.chunk_rows is not None
             else settings.capture_purge_chunk_rows,

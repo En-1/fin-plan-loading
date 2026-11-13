@@ -24,20 +24,36 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateTable
 
 from app.capture.csv_reader import CaptureRowReader
-from app.capture.models import GRAIN_DETAIL, GRAIN_SUMMARY
+from app.capture.models import GRAIN_BALANCES, GRAIN_DETAIL, GRAIN_SUMMARY
 from db.models import CaptureBatch, CaptureRow, LoadBatch
 from tests.fixtures_capture import gzip_bytes, make_rows, rows_to_csv
 
 SHARED_NOT_NULL = (
     "period",
-    "channel",
-    "analytic_group_code",
-    "analytic_group_name",
     "source_code",
     "contract_type_d",
     "use_flag",
     "qty_pcs",
     "mass_g",
+)
+
+#: Колонки измерений, обязательные у `summary`/`detail` и NULL у `balances` (F17): измерений
+#: нет на гранулярности (контракт владельца §4.4). Nullability снимает миграция 0011,
+#: заполненность у прежних зерн держит расширенная ветвь CHECK-инварианта.
+ANALYTIC_COLUMNS_NULLABLE = (
+    "channel",
+    "analytic_group_code",
+    "analytic_group_name",
+)
+
+#: Колонки зерна `balances` (F17): nullable в таблице (строк других зерн они не касаются),
+#: форма balances-строки — NULL/NOT NULL по CHECK.
+BALANCES_COLUMNS = (
+    "series_ref",
+    "warehouse_ref",
+    "warehouse_rest_ref",
+    "wh_type",
+    "wh_type_rest",
 )
 
 DETAIL_NULLABLE = (
@@ -135,12 +151,18 @@ def test_capture_row_has_no_foreign_key_to_analytic_group_mirror() -> None:
 
 
 def test_shared_columns_are_mandatory_and_detail_columns_are_not() -> None:
-    """Одна форма строки на обе гранулярности (решение clarify)."""
+    """Одна форма строки на все гранулярности (решение clarify F8.1; F17 — три колонки
+    измерений стали nullable: у `balances` их нет на гранулярности, а заполненность у
+    `summary`/`detail` держит CHECK-инвариант, а не NOT NULL колонок)."""
     columns = CaptureRow.__table__.c
     for name in SHARED_NOT_NULL:
-        assert not columns[name].nullable, f"{name} обязателен для обеих гранулярностей"
+        assert not columns[name].nullable, f"{name} обязателен для всех гранулярностей"
     for name in DETAIL_NULLABLE:
         assert columns[name].nullable, f"{name} есть только у недельной гранулярности"
+    for name in ANALYTIC_COLUMNS_NULLABLE:
+        assert columns[name].nullable, f"{name} nullable с F17 (balances: измерения нет)"
+    for name in BALANCES_COLUMNS:
+        assert columns[name].nullable, f"{name} — колонка зерна balances, NULL у других зерн"
 
 
 def test_grain_is_denormalized_into_rows_and_protected_by_composite_fk() -> None:
@@ -386,6 +408,46 @@ def _detail_ref_values() -> dict:
     }
 
 
+def _balances_row_values(**overrides) -> dict:
+    """Корректная форма строки `balances` (F17): измерений нет, ссылки и `wh_type` заполнены.
+
+    `wh_type_rest` опущен — NULL законен по построению источника («Пути» без получателя).
+    """
+    values = {
+        "period": date(2026, 11, 12),
+        "channel": None,
+        "analytic_group_code": None,
+        "analytic_group_name": None,
+        "source_code": "Ост",
+        "contract_type_d": False,
+        "use_flag": True,
+        "qty_pcs": Decimal("2.000"),
+        "mass_g": Decimal("0.000"),
+        "mass_fine_g": None,
+        "request_ref": None,
+        "request_name": None,
+        "plan_ref": None,
+        "plan_name": None,
+        "cw_ref": None,
+        "cw_name": None,
+        "nomenclature_ref": bytes.fromhex("83e100155d04190f11ebbe2fd29746c5"),
+        "plan_type_name": None,
+        "series_ref": bytes.fromhex("83e100155d04190f11ebca0b50e4fa03"),
+        "warehouse_ref": bytes.fromhex("98c83cecef5d465211f14619095e34d8"),
+        "warehouse_rest_ref": bytes(16),
+        "wh_type": "Оптовое подразделение",
+    }
+    values.update(overrides)
+    return values
+
+
+async def _seed_balances_version(db_sessionmaker) -> int:
+    async with db_sessionmaker() as session:
+        await session.execute(insert(CaptureBatch), _batch_values(grain=GRAIN_BALANCES))
+        await session.commit()
+        return await session.scalar(select(CaptureBatch.capture_id))
+
+
 async def test_summary_row_with_filled_reference_is_rejected(db_sessionmaker) -> None:
     """REQ-2/FR-006: `summary`-строка с заполненной ссылкой отклоняется CHECK-ограничением.
 
@@ -458,6 +520,105 @@ async def test_row_grain_diverging_from_its_version_is_rejected(db_sessionmaker)
                 _row_values(capture_id, grain="detail", **_detail_ref_values()),
             )
             await session.commit()
+
+
+# --- инвариант формы balances (F17) ------------------------------------------------------
+
+
+async def test_well_formed_balances_row_is_accepted(db_sessionmaker) -> None:
+    """Штатная форма balances проходит: измерения NULL, ссылки и `wh_type` заполнены."""
+    capture_id = await _seed_balances_version(db_sessionmaker)
+    async with db_sessionmaker() as session:
+        await session.execute(
+            insert(CaptureRow),
+            _row_values(capture_id, grain=GRAIN_BALANCES, **_balances_row_values()),
+        )
+        await session.commit()
+        total = await session.scalar(select(func.count()).select_from(CaptureRow))
+    assert total == 1
+
+
+async def test_balances_row_with_filled_channel_is_rejected(db_sessionmaker) -> None:
+    """`channel` у balances — NULL, а не сентинел: измерения нет на гранулярности (§4.4);
+    заполненное значение — битое содержимое источника (§6.2 ТЗ), CHECK его отвергает."""
+    capture_id = await _seed_balances_version(db_sessionmaker)
+    async with db_sessionmaker() as session:
+        with pytest.raises(IntegrityError):
+            await session.execute(
+                insert(CaptureRow),
+                _row_values(
+                    capture_id, grain=GRAIN_BALANCES, **_balances_row_values(channel="Розница")
+                ),
+            )
+            await session.commit()
+
+
+async def test_balances_row_with_filled_measure_is_rejected(db_sessionmaker) -> None:
+    """Мера `mass_fine_g` на зерне не объявлена: НЕ-NULL — бито у источника (находка §7.3 ТЗ)."""
+    capture_id = await _seed_balances_version(db_sessionmaker)
+    async with db_sessionmaker() as session:
+        with pytest.raises(IntegrityError):
+            await session.execute(
+                insert(CaptureRow),
+                _row_values(
+                    capture_id,
+                    grain=GRAIN_BALANCES,
+                    **_balances_row_values(mass_fine_g=Decimal("1.000")),
+                ),
+            )
+            await session.commit()
+
+
+async def test_balances_row_without_wh_type_is_rejected(db_sessionmaker) -> None:
+    """`wh_type` обязателен у balances (REQ-1) — и на приёме, и формой CHECK."""
+    capture_id = await _seed_balances_version(db_sessionmaker)
+    async with db_sessionmaker() as session:
+        with pytest.raises(IntegrityError):
+            await session.execute(
+                insert(CaptureRow),
+                _row_values(capture_id, grain=GRAIN_BALANCES, **_balances_row_values(wh_type=None)),
+            )
+            await session.commit()
+
+
+async def test_balances_row_with_null_reference_is_rejected(db_sessionmaker) -> None:
+    """Ссылки зерна — NOT NULL: пустая ссылка это сентинел 16 нулей, а не NULL (§4.2.2).
+    Симметрия с detail-ветвью, где тот же тест делает `_detail_row_with_empty_reference...`."""
+    capture_id = await _seed_balances_version(db_sessionmaker)
+    async with db_sessionmaker() as session:
+        with pytest.raises(IntegrityError):
+            await session.execute(
+                insert(CaptureRow),
+                _row_values(
+                    capture_id, grain=GRAIN_BALANCES, **_balances_row_values(series_ref=None)
+                ),
+            )
+            await session.commit()
+
+
+async def test_balances_row_with_detail_fields_is_rejected(db_sessionmaker) -> None:
+    """Detail-поля у balances — NULL: заполенные значения чужой гранулярности — битые."""
+    capture_id = await _seed_balances_version(db_sessionmaker)
+    async with db_sessionmaker() as session:
+        with pytest.raises(IntegrityError):
+            await session.execute(
+                insert(CaptureRow),
+                _row_values(
+                    capture_id,
+                    grain=GRAIN_BALANCES,
+                    **_balances_row_values(request_ref=bytes(16), request_name="Заявка 1"),
+                ),
+            )
+            await session.commit()
+
+
+def test_balances_columns_types_on_mssql() -> None:
+    """Три ссылки — `BINARY(16)` (не IMAGE), классификации — `NVARCHAR(30)` как `channel`."""
+    ddl = _mssql_ddl(CaptureRow.__table__)
+    for column in ("series_ref", "warehouse_ref", "warehouse_rest_ref"):
+        assert f"{column} BINARY(16)" in ddl
+    for column in ("wh_type", "wh_type_rest"):
+        assert f"{column} NVARCHAR(30)" in ddl
 
 
 # --- журнал удалений и признак очистки (F8.2) -------------------------------------------

@@ -16,8 +16,8 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from app.capture.csv_reader import COLUMNS_BY_GRAIN
-from app.capture.models import GRAIN_DETAIL, GRAIN_SUMMARY, STATUS_ACCEPTED
+from app.capture.csv_reader import COLUMNS_BALANCES, COLUMNS_BY_GRAIN
+from app.capture.models import GRAIN_BALANCES, GRAIN_DETAIL, GRAIN_SUMMARY, STATUS_ACCEPTED
 
 EMPTY_REF = "0" * 32
 
@@ -47,6 +47,10 @@ SOURCE_CODES = (
 #: Коды зеркала `dict_analytic_group` (seed миграции 0002).
 KNOWN_GROUP_CODES = tuple(f"{i:05d}" for i in range(1, 11))
 
+#: Три источника и две классификации зерна `balances` (контракт владельца §4.6, F17).
+BALANCES_SOURCE_CODES = ("Ост", "Пути", "Резерв")
+WH_TYPES = ("Оптовое подразделение", "Розничное подразделение", "Резервный склад")
+
 DEFAULT_AS_OF = datetime(2026, 8, 14, 9, 0, 42, 123456)
 DEFAULT_FINGERPRINT = "3f8a" + "0" * 60
 
@@ -62,6 +66,28 @@ def make_row(
     это выбор вызывающего теста.
     """
     month = (row_no % 12) + 1
+    if grain == GRAIN_BALANCES:
+        # Зерно balances (F17): 13 колонок провода; `mass_fine_g` ПУСТАЯ всегда — мера на
+        # зерне не объявлена. «Пути» (row_no % 3 == 1) идут без получателя: `warehouse_
+        # rest_ref` — сентинел, `wh_type_rest` — пустая ячейка (NULL). Прочие пустые ссылки —
+        # сентинел у каждой второй строки.
+        values: dict[str, str] = {
+            "period": f"2026-{month:02d}-01",
+            "source_code": BALANCES_SOURCE_CODES[row_no % 3],
+            "series_ref": EMPTY_REF if row_no % 2 == 0 else f"{row_no:032x}",
+            "nomenclature_ref": f"{row_no + 3:032x}",
+            "warehouse_ref": f"{row_no + 5:032x}",
+            "warehouse_rest_ref": EMPTY_REF if row_no % 3 == 1 else f"{row_no + 7:032x}",
+            "wh_type": WH_TYPES[row_no % 3],
+            "wh_type_rest": "" if row_no % 3 == 1 else WH_TYPES[(row_no + 1) % 3],
+            "contract_type_d": "1" if row_no % 5 == 0 else "0",
+            "use_flag": "1",
+            "qty_pcs": f"{row_no % 97 + 1}.000",
+            "mass_g": "0.000" if row_no % 4 == 0 else f"{(row_no % 89 + 1)}.{row_no % 1000:03d}",
+            "mass_fine_g": "",
+        }
+        values.update(overrides)
+        return values
     values: dict[str, str] = {
         "period": f"2026-{month:02d}-01",
         "channel": CHANNELS[row_no % len(CHANNELS)],
@@ -195,17 +221,22 @@ def make_capture(
     from app.capture.csv_reader import COLUMNS_DETAIL_EXTENDED, COLUMNS_SUMMARY_EXTENDED
 
     rows = make_rows(count, grain, mass_fine=mass_fine)
+    # У balances (F17) мера не объявлена вовсе: meta не несёт ключа, заголовок всегда
+    # фиксированный 13-колоночный — аргумент `mass_fine` для этого зерна не действует.
+    effective_mass_fine = mass_fine and grain != GRAIN_BALANCES
     meta = make_meta(
         rows,
         grain,
         as_of=as_of,
         fingerprint=fingerprint,
         source_diagnostics=source_diagnostics,
-        mass_fine=mass_fine,
+        mass_fine=effective_mass_fine,
         **(meta_overrides or {}),
     )
     header = None
-    if mass_fine:
+    if grain == GRAIN_BALANCES:
+        header = list(COLUMNS_BALANCES)
+    elif mass_fine:
         header = list(
             COLUMNS_SUMMARY_EXTENDED if grain == GRAIN_SUMMARY else COLUMNS_DETAIL_EXTENDED
         )
@@ -280,16 +311,7 @@ async def seed_versions(
                     row_no=row_no,
                     grain=grain,
                     period=date(2026, (row_no % 12) + 1, 1),
-                    channel=CHANNELS[row_no % len(CHANNELS)],
-                    analytic_group_code=KNOWN_GROUP_CODES[row_no % len(KNOWN_GROUP_CODES)],
-                    analytic_group_name="Группа",
-                    source_code=SOURCE_CODES[row_no % len(SOURCE_CODES)],
-                    contract_type_d=False,
-                    use_flag=True,
-                    qty_pcs=Decimal("1.000"),
-                    mass_g=Decimal("2.500"),
-                    mass_fine_g=mass_fine_g_each,
-                    **_detail_row_values(grain),
+                    **_seeded_row_values(grain, row_no, mass_fine_g_each),
                 )
             )
         created.append(batch.capture_id)
@@ -311,6 +333,40 @@ def _detail_row_values(grain: str) -> dict[str, Any]:
         "cw_name": "",
         "nomenclature_ref": empty,
         "plan_type_name": "",
+    }
+
+
+def _seeded_row_values(grain: str, row_no: int, mass_fine_g: Decimal | None) -> dict[str, Any]:
+    """Поля строки посева по зерну (F17: у balances — своя форма, мера не объявлена)."""
+    if grain == GRAIN_BALANCES:
+        return {
+            "channel": None,
+            "analytic_group_code": None,
+            "analytic_group_name": None,
+            "source_code": BALANCES_SOURCE_CODES[row_no % 3],
+            "contract_type_d": False,
+            "use_flag": True,
+            "qty_pcs": Decimal("1.000"),
+            "mass_g": Decimal("2.500"),
+            "mass_fine_g": None,
+            "series_ref": bytes(16),
+            "nomenclature_ref": bytes.fromhex(f"{row_no + 3:032x}"),
+            "warehouse_ref": bytes.fromhex(f"{row_no + 5:032x}"),
+            "warehouse_rest_ref": bytes(16),
+            "wh_type": WH_TYPES[row_no % 3],
+            "wh_type_rest": None if row_no % 3 == 1 else WH_TYPES[(row_no + 1) % 3],
+        }
+    return {
+        "channel": CHANNELS[row_no % len(CHANNELS)],
+        "analytic_group_code": KNOWN_GROUP_CODES[row_no % len(KNOWN_GROUP_CODES)],
+        "analytic_group_name": "Группа",
+        "source_code": SOURCE_CODES[row_no % len(SOURCE_CODES)],
+        "contract_type_d": False,
+        "use_flag": True,
+        "qty_pcs": Decimal("1.000"),
+        "mass_g": Decimal("2.500"),
+        "mass_fine_g": mass_fine_g,
+        **_detail_row_values(grain),
     }
 
 

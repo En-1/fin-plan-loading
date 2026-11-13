@@ -18,9 +18,30 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.capture.csv_reader import COLUMNS_DETAIL_EXTRA, COLUMNS_SUMMARY_EXTENDED
-from app.capture.models import GRAIN_DETAIL, STATUSES_WITHOUT_ROWS, decode_unknown_codes
+from app.capture.csv_reader import (
+    COLUMNS_BALANCES,
+    COLUMNS_DETAIL_EXTENDED,
+    COLUMNS_SUMMARY_EXTENDED,
+)
+from app.capture.models import (
+    GRAIN_BALANCES,
+    GRAIN_DETAIL,
+    GRAIN_SUMMARY,
+    STATUSES_WITHOUT_ROWS,
+    decode_unknown_codes,
+)
 from db.models import CaptureBatch, CaptureRow
+
+#: Колонки ответа чтения по зерну (F17): один кодовый путь для всех гранулярностей —
+#: различие только в наборе колонок. Для `summary`/`detail` кортежи те же, что до F17
+#: (в том же порядке), поэтому форма их ответов не меняется; у `balances` — 13 колонок
+#: зерна. Колонок, которых нет на гранулярности, в ответе нет ВООБЩЕ — не `null`
+#: (та же семантика, что detail-полей у суточной выборки).
+RESPONSE_COLUMNS_BY_GRAIN: dict[str, tuple[str, ...]] = {
+    GRAIN_SUMMARY: COLUMNS_SUMMARY_EXTENDED,
+    GRAIN_DETAIL: COLUMNS_DETAIL_EXTENDED,
+    GRAIN_BALANCES: COLUMNS_BALANCES,
+}
 
 
 @dataclass(eq=False)
@@ -208,17 +229,13 @@ def row_to_jsonable(row: CaptureRow, grain: str) -> dict[str, Any]:
     """Строка версии. Форма СЛЕДУЕТ гранулярности: у суточной полей `detail` нет вовсе.
 
     Не `null`, а отсутствие ключа: `null` потребитель прочитал бы как «поле есть, значение
-    пустое», а у суточной выборки этих полей не существует в принципе.
+    пустое», а у суточной выборки этих полей не существует в принципе. Один кодовый путь
+    по зерну (F17): набор колонок берётся из `RESPONSE_COLUMNS_BY_GRAIN`, отдельной ветки
+    логики под конкретное зерно нет — критерий 3 приёмки соседей.
     """
     item: dict[str, Any] = {"row_no": row.row_no}
-    # F8.4: COLUMNS_SUMMARY_EXTENDED (не COLUMNS_SUMMARY) — колонка `mass_fine_g` в БД
-    # существует у каждой строки независимо от того, каким из двух заголовков её приняли
-    # (research.md §8 фичи 016); `_scalar` уже отдаёт `None` как `null`.
-    for column in COLUMNS_SUMMARY_EXTENDED:
+    for column in RESPONSE_COLUMNS_BY_GRAIN[grain]:
         item[column] = _scalar(getattr(row, column))
-    if grain == GRAIN_DETAIL:
-        for column in COLUMNS_DETAIL_EXTRA:
-            item[column] = _scalar(getattr(row, column))
     return item
 
 

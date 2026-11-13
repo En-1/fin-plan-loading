@@ -317,6 +317,7 @@ async def execute_plan(
         items=tuple(results),
         summary_limit=plan.summary_limit,
         detail_limit=plan.detail_limit,
+        balances_limit=plan.balances_limit,
     )
     log.info(
         "Прогон удаления %s: операция=%s, режим=%s, версий=%s, пропущено=%s, строк=%s",

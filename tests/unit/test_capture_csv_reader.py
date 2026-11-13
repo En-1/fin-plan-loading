@@ -22,6 +22,7 @@ from app.capture.csv_reader import (
     CaptureRowReader,
 )
 from app.capture.models import (
+    GRAIN_BALANCES,
     GRAIN_DETAIL,
     GRAIN_SUMMARY,
     CaptureRejectedError,
@@ -499,3 +500,137 @@ def test_non_utf8_meta_reports_encoding_not_broken_json() -> None:
         parse_capture_meta(document.encode("cp1251"))
     assert exc.value.code == "meta_invalid"
     assert "UTF-8" in exc.value.message
+
+
+# --- зерно balances (F17) ------------------------------------------------------------------
+
+
+def test_balances_fixed_header_is_accepted() -> None:
+    """Единственный допустимый заголовок зерна — фиксированные 13 колонок образца соседей."""
+    reader, rows = _read(_csv(make_rows(3, GRAIN_BALANCES), GRAIN_BALANCES), GRAIN_BALANCES)
+    assert len(rows) == 3
+    assert reader.row_count == 3
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        # лишняя колонка чужого измерения
+        ["period", "source_code", "channel", "series_ref", "nomenclature_ref",
+         "warehouse_ref", "warehouse_rest_ref", "wh_type", "wh_type_rest",
+         "contract_type_d", "use_flag", "qty_pcs", "mass_g", "mass_fine_g"],
+        # перестановка
+        ["source_code", "period", "series_ref", "nomenclature_ref", "warehouse_ref",
+         "warehouse_rest_ref", "wh_type", "wh_type_rest", "contract_type_d", "use_flag",
+         "qty_pcs", "mass_g", "mass_fine_g"],
+        # недостающая колонка
+        ["period", "source_code", "series_ref", "nomenclature_ref", "warehouse_ref",
+         "warehouse_rest_ref", "wh_type", "wh_type_rest", "contract_type_d", "use_flag",
+         "qty_pcs", "mass_g"],
+    ],
+)
+def test_balances_rejects_any_other_header(header: list[str]) -> None:
+    rows = make_rows(1, GRAIN_BALANCES)
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_BALANCES, header=header), GRAIN_BALANCES)
+    assert exc.value.code == "header_mismatch"
+
+
+def test_balances_measure_not_declared_column_present_cells_empty() -> None:
+    """REQ-5 (находка §7.3 ТЗ): колонка `mass_fine_g` в заголовке ЕСТЬ, ячейки пустые, ключа
+    в checksums нет — аккумулятор не стартует, контрольная сумма версии «мера не объявлена».
+
+    Без правки F17 аккумулятор стартовал бы от наличия колонки и первый publish соседей
+    ловил бы `checksum_mismatch` (0.000 против отсутствующего ключа).
+    """
+    rows = make_rows(4, GRAIN_BALANCES)
+    assert all(row["mass_fine_g"] == "" for row in rows)
+    reader, parsed = _read(_csv(rows, GRAIN_BALANCES), GRAIN_BALANCES)
+    assert reader.checksum_mass_fine_g is None
+    assert all(row["mass_fine_g"] is None for row in parsed)
+
+
+def test_balances_non_empty_measure_cell_is_rejected() -> None:
+    """Провод соседей ДО их правки (`0.000` в каждой строке) — бито у источника (§6.2 ТЗ):
+    детерминированный 422 с координатами, а не TypeError аккумулятора и не 500 от CHECK."""
+    rows = make_rows(2, GRAIN_BALANCES)
+    rows[1]["mass_fine_g"] = "1.500"
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_BALANCES), GRAIN_BALANCES)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.row == 2
+    assert exc.value.column == "mass_fine_g"
+
+
+def test_balances_rows_carry_nulls_for_absent_dimensions() -> None:
+    """Измерений нет на гранулярности: парсер кладёт явные NULL, единообразно с суточной
+    гранулярностью; счётчик неизвестных групп версии не заполняется."""
+    reader, parsed = _read(_csv(make_rows(3, GRAIN_BALANCES), GRAIN_BALANCES), GRAIN_BALANCES)
+    for row in parsed:
+        assert row["channel"] is None
+        assert row["analytic_group_code"] is None
+        assert row["analytic_group_name"] is None
+        for column in COLUMNS_DETAIL:
+            if column in ("period", "source_code", "contract_type_d", "use_flag",
+                          "qty_pcs", "mass_g", "nomenclature_ref"):
+                continue
+            assert row[column] is None, f"{column} у balances — NULL"
+    assert reader.unknown_analytic_group_codes == ()
+
+
+def test_balances_wh_type_rest_empty_cell_is_null_not_empty_string() -> None:
+    """«Пути» без получателя: пустая ячейка — NULL по построению источника, а не `''`."""
+    rows = make_rows(4, GRAIN_BALANCES)
+    rows[0]["wh_type_rest"] = ""
+    reader, parsed = _read(_csv(rows, GRAIN_BALANCES), GRAIN_BALANCES)
+    assert parsed[0]["wh_type_rest"] is None
+    filled = [row for row in parsed if row["wh_type_rest"] is not None]
+    assert filled, "фикстура обязана давать и заполненные значения"
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [("wh_type", ""), ("wh_type", "Оптовое подразделение с очень длинным названием склада")],
+)
+def test_balances_wh_type_must_be_present_and_short(column: str, value: str) -> None:
+    rows = make_rows(1, GRAIN_BALANCES)
+    rows[0][column] = value
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_BALANCES), GRAIN_BALANCES)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.column == column
+
+
+def test_balances_wh_type_rest_over_limit_is_rejected() -> None:
+    rows = make_rows(1, GRAIN_BALANCES)
+    rows[0]["wh_type_rest"] = "Р" * 31
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_BALANCES), GRAIN_BALANCES)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.column == "wh_type_rest"
+
+
+@pytest.mark.parametrize("column", ["series_ref", "nomenclature_ref", "warehouse_ref", "warehouse_rest_ref"])
+def test_balances_references_are_32_hex_sentinel_or_value(column: str) -> None:
+    """Сентинел 32 нуля — законная пустая ссылка; мусор и пустая ячейка — отказ (§4.2.2)."""
+    rows = make_rows(1, GRAIN_BALANCES)
+    rows[0][column] = "0" * 32
+    _, parsed = _read(_csv(rows, GRAIN_BALANCES), GRAIN_BALANCES)
+    assert parsed[0][column] == bytes(16)
+
+    rows[0][column] = "zz"
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_BALANCES), GRAIN_BALANCES)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.column == column
+
+
+def test_balances_sums_only_declared_measures() -> None:
+    """Контрольные суммы шт и массы считаются как у существующих зерн; третья — нет."""
+    rows = make_rows(5, GRAIN_BALANCES)
+    reader, _ = _read(_csv(rows, GRAIN_BALANCES), GRAIN_BALANCES)
+    qty = sum((Decimal(row["qty_pcs"]) for row in rows), Decimal(0))
+    mass = sum((Decimal(row["mass_g"]) for row in rows), Decimal(0))
+    assert reader.checksum_qty_pcs == qty
+    assert reader.checksum_mass_g == mass
+    assert reader.checksum_mass_fine_g is None

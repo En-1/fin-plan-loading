@@ -24,6 +24,7 @@ from app.capture.models import (
     ACTION_CANDIDATE,
     ACTION_ROWS_PURGED,
     ACTION_SKIPPED,
+    GRAIN_BALANCES,
     GRAIN_DETAIL,
     GRAIN_SUMMARY,
     MODE_REAL,
@@ -478,3 +479,74 @@ async def test_retention_report_carries_mass_fine_checksum_in_items(
     assert report["items"], "фикстура обязана порождать хотя бы одну очищенную версию"
     for item in report["items"]:
         assert item["checksums"]["mass_fine_g"] == "3.000"  # 4 * 0.750
+
+# --- зерно balances: третий пер-гранулярный лимит (F17) ------------------------------------
+
+
+async def test_balances_limit_is_counted_independently(
+    planning_client, auth_headers, session
+) -> None:
+    """SC-007: дефолтный лимит balances = 6 (конфиг, факт 346 516 строк); переполнение
+    balances НЕ трогает другие гранулярности — изоляция по построению, третья пара."""
+    daily = await seed_versions(session, 3, GRAIN_SUMMARY, rows_each=4)
+    balances = await seed_versions(
+        session, 8, GRAIN_BALANCES, rows_each=5, first_as_of=datetime(2026, 3, 1, 3, 0)
+    )
+    daily_rows_before = {
+        cid: count for cid, count in (await _rows_by_version(session)).items() if cid in daily
+    }
+
+    report = await _run(planning_client, auth_headers, confirm=True)
+
+    assert report["limits"] == {"summary": 60, "detail": 6, "balances": 6}
+    assert {item["grain"] for item in report["items"]} == {GRAIN_BALANCES}
+    assert report["versions_purged"] == 2  # 8 версий − лимит 6
+    rows_after = await _rows_by_version(session)
+    assert {cid: rows_after[cid] for cid in daily} == daily_rows_before
+    kept = [cid for cid in balances if rows_after.get(cid)]
+    assert len(kept) == 6, "свежие 6 версий balances остаются со строками"
+
+
+async def test_balances_limit_override_in_request(
+    planning_client, auth_headers, session
+) -> None:
+    """Лимит balances перекрывается телом запроса; применённое значение — в отчёте."""
+    await seed_versions(
+        session, 8, GRAIN_BALANCES, rows_each=5, first_as_of=datetime(2026, 3, 1, 3, 0)
+    )
+
+    report = await _run(planning_client, auth_headers, confirm=True, balances_limit=7)
+
+    assert report["limits"]["balances"] == 7
+    assert report["versions_purged"] == 1
+
+
+async def test_balances_limit_below_one_is_rejected(
+    planning_client, auth_headers, session
+) -> None:
+    """Правило, оставляющее ноль версий, ретенцией не является — тот же отказ, что у
+    существующих лимитов."""
+    await seed_versions(session, 2, GRAIN_BALANCES, rows_each=3)
+
+    response = await planning_client.post(
+        RETENTION_URL, headers=auth_headers, json={"balances_limit": 0}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "purge_params_invalid"
+
+
+async def test_balances_deep_history_survives_when_within_limit(
+    planning_client, auth_headers, session
+) -> None:
+    """6 версий balances при лимите 6 — прогон ничего не удаляет (идемпотентность покоя)."""
+    await seed_versions(
+        session, 6, GRAIN_BALANCES, rows_each=5, first_as_of=datetime(2026, 3, 1, 3, 0)
+    )
+    rows_before = await _rows_by_version(session)
+
+    report = await _run(planning_client, auth_headers, confirm=True)
+
+    assert report["versions_purged"] == 0
+    assert report["items"] == []
+    assert await _rows_by_version(session) == rows_before

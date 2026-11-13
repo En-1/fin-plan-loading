@@ -17,7 +17,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import func, select
 
-from app.capture.models import GRAIN_DETAIL, GRAIN_SUMMARY
+from app.capture.models import GRAIN_BALANCES, GRAIN_DETAIL, GRAIN_SUMMARY
 from db.models import CaptureBatch, CaptureRow
 from tests.conftest import make_token
 from tests.fixtures_capture import (
@@ -730,4 +730,200 @@ async def test_meta_in_wrong_encoding_names_the_real_cause(
 
     assert response.status_code == 422
     assert "UTF-8" in response.json()["detail"]["message"]
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+# --- зерно balances (F17) ------------------------------------------------------------------
+
+
+async def test_balances_capture_is_published(planning_client, auth_headers) -> None:
+    """SC-001: полный путь публикации balances — та же механика, что у существующих зерн;
+    контрольная сумма не-объявленной меры — NULL, а не ноль (§8.2 ТЗ)."""
+    meta_json, rows_gz, rows = make_capture(7, GRAIN_BALANCES)
+
+    response = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["created"] is True
+    assert body["grain"] == GRAIN_BALANCES
+    assert body["status"] == "accepted"
+    assert body["row_count"] == 7
+    assert body["checksums"]["mass_fine_g"] is None
+    assert Decimal(body["checksums"]["qty_pcs"]) == sum(Decimal(r["qty_pcs"]) for r in rows)
+    assert Decimal(body["checksums"]["mass_g"]) == sum(Decimal(r["mass_g"]) for r in rows)
+    assert body["unknown_analytic_group_codes"] == []
+
+
+async def test_balances_repeat_is_idempotent(planning_client, auth_headers) -> None:
+    meta_json, rows_gz, _ = make_capture(5, GRAIN_BALANCES)
+    first = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+    assert first.status_code == 201
+
+    repeat = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert repeat.status_code == 200
+    body = repeat.json()
+    assert body["created"] is False
+    assert body["capture_id"] == first.json()["capture_id"]
+
+
+async def test_balances_other_fingerprint_on_same_moment_is_a_conflict(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    meta_json, rows_gz, _ = make_capture(4, GRAIN_BALANCES)
+    await _publish(planning_client, auth_headers, meta_json, rows_gz)
+    before = await _registry_state(planning_sessionmaker)
+
+    other = make_capture(4, GRAIN_BALANCES, fingerprint="b" * 64)
+    response = await _publish(planning_client, auth_headers, *other[:2])
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["error"] == "fingerprint_conflict"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_balances_same_fingerprint_other_characteristics_is_a_conflict(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    meta_json, rows_gz, _ = make_capture(4, GRAIN_BALANCES)
+    await _publish(planning_client, auth_headers, meta_json, rows_gz)
+    before = await _registry_state(planning_sessionmaker)
+
+    other_meta, other_rows, _ = make_capture(5, GRAIN_BALANCES)
+    response = await _publish(planning_client, auth_headers, other_meta, other_rows)
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["error"] == "checksum_conflict"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_balances_rejects_header_with_extra_channel(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Измерения balances отсутствуют в проводе: попытка прислать их — чужой заголовок."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3, GRAIN_BALANCES)
+    meta = make_meta(rows, GRAIN_BALANCES)
+    header = ["period", "source_code", "channel"] + [
+        c for c in rows_to_csv(rows, GRAIN_BALANCES).splitlines()[0].split(",")
+        if c not in ("period", "source_code")
+    ]
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_BALANCES, header=header)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "header_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_balances_non_empty_measure_cell_is_rejected(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Провод соседей ДО их правки (`0.000`): 422 с координатами, регистр нетронут."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3, GRAIN_BALANCES)
+    rows[2]["mass_fine_g"] = "0.000"
+    meta = make_meta(rows, GRAIN_BALANCES)
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_BALANCES)),
+    )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["error"] == "row_invalid"
+    assert detail["row"] == 3
+    assert detail["column"] == "mass_fine_g"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_balances_row_removed_keeps_declared_count_is_a_defect(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Мутация эталона (T015): строка убрана, meta не тронута — 422 row_count_mismatch."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(6, GRAIN_BALANCES)
+    meta = make_meta(rows, GRAIN_BALANCES)
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows[:-1], GRAIN_BALANCES)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "row_count_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_balances_measure_mutation_is_a_checksum_defect(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Мутация эталона (T015): одна ячейка массы изменена на 1 — суммы расходятся."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(6, GRAIN_BALANCES)
+    meta = make_meta(rows, GRAIN_BALANCES)
+    rows[0]["mass_g"] = str(Decimal(rows[0]["mass_g"]) + Decimal(1))
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_BALANCES)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "checksum_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_balances_declared_measure_key_is_a_checksum_defect(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Мутация эталона (T015): ключ массы в чистости ЗАЯВЛЕН при не-объявленной мере —
+    структурная сверка обязана поймать (None против заявленного числа)."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3, GRAIN_BALANCES)
+    meta = make_meta(rows, GRAIN_BALANCES)
+    meta["checksums"]["mass_fine_g"] = "0.000"
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_BALANCES)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "checksum_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_balances_grain_literal_is_case_sensitive(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3, GRAIN_BALANCES)
+    meta = make_meta(rows, GRAIN_BALANCES)
+    meta["grain"] = "Balances"
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_BALANCES)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "meta_invalid"
     assert await _registry_state(planning_sessionmaker) == before

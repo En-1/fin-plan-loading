@@ -689,10 +689,13 @@ class CaptureRow(Base):
     grain: Mapped[str] = mapped_column(Unicode(10), nullable=False)
 
     # --- поля обеих гранулярностей (контракт владельца §4.1) ------------------------
+    #: Три колонки измерений nullable с F17: у `balances` этих измерений нет на
+    #: гранулярности (контракт владельца §4.4) — там они NULL; у `summary`/`detail`
+    #: заполняются парсером всегда, форму держит CHECK-инвариант (миграция 0011).
     period: Mapped[date] = mapped_column(Date, nullable=False)
-    channel: Mapped[str] = mapped_column(Unicode(30), nullable=False)
-    analytic_group_code: Mapped[str] = mapped_column(Unicode(5), nullable=False)
-    analytic_group_name: Mapped[str] = mapped_column(Unicode(150), nullable=False)
+    channel: Mapped[str | None] = mapped_column(Unicode(30), nullable=True)
+    analytic_group_code: Mapped[str | None] = mapped_column(Unicode(5), nullable=True)
+    analytic_group_name: Mapped[str | None] = mapped_column(Unicode(150), nullable=True)
     source_code: Mapped[str] = mapped_column(Unicode(20), nullable=False)
     contract_type_d: Mapped[bool] = mapped_column(Boolean, nullable=False)
     use_flag: Mapped[bool] = mapped_column(Boolean, nullable=False)
@@ -702,6 +705,17 @@ class CaptureRow(Base):
     #: (ADR-0006). NULL означает «версия принята до расширения контракта» ИЛИ «чистота этой
     #: строки не была известна на момент публикации» — не то же самое, что ноль.
     mass_fine_g: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
+
+    # --- только `balances` (контракт владельца §4.6, F17) ----------------------------
+    # Пустые ссылки — сентинел 16 нулевых байт, как у detail-ссылок; NULL означает
+    # «строка другого зерна» (колонок не существовало до F17 — то же правило, что у
+    # mass_fine_g у версий до F8.4). `wh_type_rest` — NULL допустим и у строк balances
+    # («Пути» без получателя: значение отсутствует по построению источника).
+    series_ref: Mapped[bytes | None] = mapped_column(_ref_type(), nullable=True)
+    warehouse_ref: Mapped[bytes | None] = mapped_column(_ref_type(), nullable=True)
+    warehouse_rest_ref: Mapped[bytes | None] = mapped_column(_ref_type(), nullable=True)
+    wh_type: Mapped[str | None] = mapped_column(Unicode(30), nullable=True)
+    wh_type_rest: Mapped[str | None] = mapped_column(Unicode(30), nullable=True)
 
     # --- только `detail` (контракт владельца §4.2) ----------------------------------
     # Пустая ссылка приходит как 16 НУЛЕВЫХ БАЙТ, а не как отсутствие значения
@@ -738,7 +752,15 @@ class CaptureRow(Base):
             "(grain = 'summary' AND request_ref IS NULL AND plan_ref IS NULL"
             " AND cw_ref IS NULL AND nomenclature_ref IS NULL)"
             " OR (grain = 'detail' AND request_ref IS NOT NULL AND plan_ref IS NOT NULL"
-            " AND cw_ref IS NOT NULL AND nomenclature_ref IS NOT NULL)",
+            " AND cw_ref IS NOT NULL AND nomenclature_ref IS NOT NULL)"
+            " OR (grain = 'balances'"
+            " AND channel IS NULL AND analytic_group_code IS NULL"
+            " AND analytic_group_name IS NULL AND mass_fine_g IS NULL"
+            " AND request_ref IS NULL AND request_name IS NULL AND plan_ref IS NULL"
+            " AND plan_name IS NULL AND cw_ref IS NULL AND cw_name IS NULL"
+            " AND plan_type_name IS NULL AND nomenclature_ref IS NOT NULL"
+            " AND series_ref IS NOT NULL AND warehouse_ref IS NOT NULL"
+            " AND warehouse_rest_ref IS NOT NULL AND wh_type IS NOT NULL)",
             name="ck_capture_row_grain_matches_references",
         ),
     )

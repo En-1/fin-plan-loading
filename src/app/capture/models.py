@@ -28,10 +28,12 @@ from typing import Any
 log = logging.getLogger("fin_plan.capture.models")
 
 #: Гранулярности захвата. `summary` — суточная (~900 строк), `detail` — недельная
-#: (50–150 тыс. строк), она же несёт строки с `use_flag = 0`.
+#: (50–150 тыс. строк), она же несёт строки с `use_flag = 0`. `balances` — товарные
+#: остатки этапа 4 ФинПлана (F17; факт тела 346 516 строк, растёт от слепков по расписанию).
 GRAIN_SUMMARY = "summary"
 GRAIN_DETAIL = "detail"
-GRAINS: tuple[str, ...] = (GRAIN_SUMMARY, GRAIN_DETAIL)
+GRAIN_BALANCES = "balances"
+GRAINS: tuple[str, ...] = (GRAIN_SUMMARY, GRAIN_DETAIL, GRAIN_BALANCES)
 
 #: Единственный статус, попадающий в регистр ПРИ ПУБЛИКАЦИИ: неуспешная публикация записи
 #: не создаёт (критерий приёмки «после отказа — ноль записей» понимается буквально).
@@ -341,6 +343,7 @@ class PurgePlan:
     chunk_rows: int
     summary_limit: int | None = None
     detail_limit: int | None = None
+    balances_limit: int | None = None
 
     @property
     def actionable(self) -> tuple[PurgeCandidate, ...]:
@@ -382,6 +385,7 @@ class PurgeOutcome:
     items: tuple[PurgeItemResult, ...]
     summary_limit: int | None = None
     detail_limit: int | None = None
+    balances_limit: int | None = None
 
     @property
     def versions_purged(self) -> int:
@@ -406,7 +410,11 @@ class PurgeOutcome:
 
 
 def validate_purge_params(
-    *, chunk_rows: int, summary_limit: int | None = None, detail_limit: int | None = None
+    *,
+    chunk_rows: int,
+    summary_limit: int | None = None,
+    detail_limit: int | None = None,
+    balances_limit: int | None = None,
 ) -> None:
     """Проверить параметры прогона. Лимит меньше единицы — дефект запроса, а не «удалить всё».
 
@@ -427,6 +435,7 @@ def validate_purge_params(
         ("chunk_rows", chunk_rows),
         ("summary_limit", summary_limit),
         ("detail_limit", detail_limit),
+        ("balances_limit", balances_limit),
     ):
         if value is None:
             continue

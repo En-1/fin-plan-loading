@@ -17,7 +17,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import func, select
 
-from app.capture.models import GRAIN_DETAIL, GRAIN_SUMMARY
+from app.capture.models import GRAIN_BALANCES, GRAIN_DETAIL, GRAIN_SUMMARY
 from db.models import CaptureBatch, CaptureRow
 from tests.fixtures_capture import make_capture, upload_files
 
@@ -444,3 +444,125 @@ async def test_reading_never_changes_the_registry(
     await planning_client.get(f"{ROWS_URL}?capture_id=9999", headers=auth_headers)
 
     assert await _state(planning_sessionmaker) == before
+
+# --- зерно balances (F17) ------------------------------------------------------------------
+
+
+@pytest.fixture
+async def balances_registry(planning_client, auth_headers):
+    """Версия balances свежеe всех версий регистра — фильтр «последняя по зерну» различает."""
+    daily, _ = await _publish(
+        planning_client,
+        auth_headers,
+        5,
+        GRAIN_SUMMARY,
+        as_of=datetime(2026, 8, 14, 9, 0, 42, 100000),
+        fingerprint="a" * 64,
+    )
+    balances, rows = await _publish(
+        planning_client,
+        auth_headers,
+        6,
+        GRAIN_BALANCES,
+        as_of=datetime(2026, 11, 12, 6, 1, 17, 300000),
+        fingerprint="c" * 64,
+    )
+    return {"daily": daily, "balances": balances, "rows": rows}
+
+
+async def test_balances_rows_carry_only_grain_columns(
+    planning_client, auth_headers, balances_registry
+) -> None:
+    """SC-006: 13 колонок зерна + row_no; отсутствующие на гранулярности ключи ОТСУТСТВУЮТ."""
+    response = await planning_client.get(
+        f"{ROWS_URL}?capture_id={balances_registry['balances']}", headers=auth_headers
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["grain"] == GRAIN_BALANCES
+    assert body["total"] == 6
+
+    expected_columns = {
+        "row_no", "period", "source_code", "series_ref", "nomenclature_ref",
+        "warehouse_ref", "warehouse_rest_ref", "wh_type", "wh_type_rest",
+        "contract_type_d", "use_flag", "qty_pcs", "mass_g", "mass_fine_g",
+    }
+    for item in body["items"]:
+        assert set(item) == expected_columns
+        assert item["mass_fine_g"] is None  # мера не объявлена — null, не ноль
+        for column in ("series_ref", "nomenclature_ref", "warehouse_ref", "warehouse_rest_ref"):
+            assert item[column]  # ссылки всегда 32 hex (сентинел — тоже значение)
+
+
+async def test_balances_row_with_null_wh_type_rest_is_distinguishable(
+    planning_client, auth_headers, balances_registry
+) -> None:
+    """«Пути» без получателя: `wh_type_rest: null` — отличается и от значения, и от `''`."""
+    rows = balances_registry["rows"]
+    response = await planning_client.get(
+        f"{ROWS_URL}?capture_id={balances_registry['balances']}", headers=auth_headers
+    )
+    items = response.json()["items"]
+    # Фикстура: «Пути» (row_no % 3 == 1) идут без получателя — NULL, прочие несут значение.
+    for row, item in zip(rows, items, strict=True):
+        if row["wh_type_rest"] == "":
+            assert item["wh_type_rest"] is None
+        else:
+            assert item["wh_type_rest"] == row["wh_type_rest"]
+
+
+async def test_balances_latest_of_grain_filter(
+    planning_client, auth_headers, balances_registry
+) -> None:
+    """«Последняя версия заданной гранулярности» — обязательная операция выбора (§8 контракта):
+    balances свежее суточной, но фильтр по зерну возвращает именно версию balances."""
+    response = await planning_client.get(
+        f"{ROWS_URL}?grain={GRAIN_BALANCES}&limit=1", headers=auth_headers
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["capture_id"] == balances_registry["balances"]
+    assert len(body["items"]) == 1
+
+    listing = await planning_client.get(
+        f"{BATCHES_URL}?grain={GRAIN_BALANCES}", headers=auth_headers
+    )
+    assert listing.status_code == 200
+    listed = listing.json()["items"]
+    assert [item["capture_id"] for item in listed] == [balances_registry["balances"]]
+    assert listed[0]["checksums"]["mass_fine_g"] is None
+
+
+async def test_balances_rows_keep_published_order(
+    planning_client, auth_headers, balances_registry
+) -> None:
+    """Та же гарантия построчного порядка, что у существующих зерн: страницы == отправленный
+    набор по порядку row_no (критерий приёмки соседей — сверка построчно)."""
+    all_items = []
+    offset = 0
+    while True:
+        response = await planning_client.get(
+            f"{ROWS_URL}?capture_id={balances_registry['balances']}&limit=4&offset={offset}",
+            headers=auth_headers,
+        )
+        body = response.json()
+        all_items.extend(body["items"])
+        offset += body["limit"]
+        if offset >= body["total"]:
+            break
+    rows = balances_registry["rows"]
+    assert [item["row_no"] for item in all_items] == list(range(1, len(rows) + 1))
+    assert [Decimal(item["mass_g"]) for item in all_items] == [
+        Decimal(row["mass_g"]) for row in rows
+    ]
+
+
+async def test_read_of_other_grain_version_rejects_balances_filter(
+    planning_client, auth_headers, balances_registry
+) -> None:
+    """Запрос чужой версии с фильтром balances — 422, а не тихая подмена (SC-006)."""
+    response = await planning_client.get(
+        f"{ROWS_URL}?capture_id={balances_registry['daily']}&grain={GRAIN_BALANCES}",
+        headers=auth_headers,
+    )
+    assert response.status_code == 422

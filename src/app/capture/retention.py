@@ -28,6 +28,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.capture.models import (
+    GRAIN_BALANCES,
     GRAIN_DETAIL,
     GRAIN_SUMMARY,
     OPERATION_DELETE_VERSION,
@@ -252,22 +253,31 @@ async def plan_retention(
     *,
     summary_limit: int,
     detail_limit: int,
+    balances_limit: int,
     chunk_rows: int,
 ) -> PurgePlan:
     """План прогона ретенции. Единственная точка отбора — её вызывают оба режима.
 
     Гранулярности обрабатываются по отдельности и складываются: `plan_for_grain` не
     получает ни второй гранулярности, ни второго лимита, поэтому переполнение одной не
-    может затронуть другую (FR-002, SC-002).
+    может затронуть другую (FR-002, SC-002). С F17 гранулярностей три — по одной паре
+    `(grain, limit)` на каждую, тем же правилом.
 
     Raises:
         CaptureRejectedError: лимит или размер порции меньше 1 (HTTP 422).
     """
     validate_purge_params(
-        chunk_rows=chunk_rows, summary_limit=summary_limit, detail_limit=detail_limit
+        chunk_rows=chunk_rows,
+        summary_limit=summary_limit,
+        detail_limit=detail_limit,
+        balances_limit=balances_limit,
     )
     candidates: list[PurgeCandidate] = []
-    for grain, limit in ((GRAIN_SUMMARY, summary_limit), (GRAIN_DETAIL, detail_limit)):
+    for grain, limit in (
+        (GRAIN_SUMMARY, summary_limit),
+        (GRAIN_DETAIL, detail_limit),
+        (GRAIN_BALANCES, balances_limit),
+    ):
         versions = await load_version_snapshots(session, grain)
         candidates.extend(plan_for_grain(versions, limit))
 
@@ -277,14 +287,16 @@ async def plan_retention(
         chunk_rows=chunk_rows,
         summary_limit=summary_limit,
         detail_limit=detail_limit,
+        balances_limit=balances_limit,
     )
     log.info(
-        "План ретенции: к очистке %s версий (%s строк), пропущено %s, лимиты %s/%s",
+        "План ретенции: к очистке %s версий (%s строк), пропущено %s, лимиты %s/%s/%s",
         len(plan.actionable),
         plan.rows_planned,
         len(plan.skipped),
         summary_limit,
         detail_limit,
+        balances_limit,
     )
     return plan
 

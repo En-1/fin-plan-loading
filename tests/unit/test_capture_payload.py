@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 
 from app.capture.csv_reader import CaptureRowReader
-from app.capture.models import GRAIN_DETAIL, GRAIN_SUMMARY, parse_capture_meta
+from app.capture.models import GRAIN_BALANCES, GRAIN_DETAIL, GRAIN_SUMMARY, parse_capture_meta
 from app.capture.writer import build_capture_payload, payload_to_jsonable
 from tests.fixtures_capture import (
     KNOWN_GROUP_CODES,
@@ -103,6 +103,85 @@ def test_unknown_codes_write_payload_matches_golden() -> None:
         "capture_write_payload_unknown.json"
     )
 
+
+# --- зерно balances (F17) ----------------------------------------------------
+
+BALANCES_SAMPLE_ROWS = [
+    # Образец соседей `ФинПлан/docs/drafts/balances-rows-sample.csv` с ПУСТЫМИ `mass_fine_g`
+    # (после их правки до первого publish): «Ост» с сентинелом `warehouse_rest_ref`, «Пути»
+    # с пустым `wh_type_rest`, «шт > 0, масса = 0».
+    {
+        "period": "2026-11-12",
+        "source_code": "Ост",
+        "series_ref": "83e100155d04190f11ebca0b50e4fa03",
+        "nomenclature_ref": "83e100155d04190f11ebbe2fd29746c5",
+        "warehouse_ref": "98c83cecef5d465211f14619095e34d8",
+        "warehouse_rest_ref": "0" * 32,
+        "wh_type": "Оптовое подразделение",
+        "wh_type_rest": "",
+        "contract_type_d": "0",
+        "use_flag": "1",
+        "qty_pcs": "2.000",
+        "mass_g": "0.000",
+        "mass_fine_g": "",
+    },
+    {
+        "period": "2026-11-12",
+        "source_code": "Пути",
+        "series_ref": "80900015176c443711e0c83492f49f30",
+        "nomenclature_ref": "888b00093d11bb5a11dd467f2d8e5a8e",
+        "warehouse_ref": "0" * 32,
+        "warehouse_rest_ref": "0" * 32,
+        "wh_type": "Розничное подразделение",
+        "wh_type_rest": "",
+        "contract_type_d": "0",
+        "use_flag": "1",
+        "qty_pcs": "1.000",
+        "mass_g": "1.110",
+        "mass_fine_g": "",
+    },
+    {
+        "period": "2026-11-12",
+        "source_code": "Пути",
+        "series_ref": "83e100155d04190f11ebca0b50e4fa03",
+        "nomenclature_ref": "83e100155d04190f11ebbe2fd29746c5",
+        "warehouse_ref": "98c83cecef5d465211f14619095e34d8",
+        "warehouse_rest_ref": "0" * 32,
+        "wh_type": "Оптовое подразделение",
+        "wh_type_rest": "",
+        "contract_type_d": "0",
+        "use_flag": "1",
+        "qty_pcs": "1.000",
+        "mass_g": "6.600",
+        "mass_fine_g": "",
+    },
+]
+
+
+def _build_balances() -> dict:
+    rows = BALANCES_SAMPLE_ROWS
+    meta = parse_capture_meta(
+        json.dumps(make_meta(rows, GRAIN_BALANCES, source_diagnostics=DIAGNOSTICS))
+    )
+    reader = CaptureRowReader(
+        io.BytesIO(gzip_bytes(rows_to_csv(rows, GRAIN_BALANCES))),
+        GRAIN_BALANCES,
+        known_group_codes=frozenset(KNOWN_GROUP_CODES),
+    )
+    parsed = [row for chunk in reader.chunks() for row in chunk]
+    payload = build_capture_payload(
+        meta,
+        parsed,
+        loaded_by=LOADED_BY,
+        unknown_group_codes=reader.unknown_analytic_group_codes,
+    )
+    return payload_to_jsonable(payload)
+
+
+def test_balances_write_payload_matches_golden() -> None:
+    """F17: эталон по образцу соседей — NULL измерений, сентинелы, NULL `wh_type_rest`,
+    «мера не объявлена» (`checksum_mass_fine_g` = None), суммы двух мер."""
+    assert _build_balances() == _golden("capture_write_payload_balances.json")
 
 # --- свойства нагрузки, которые эталон один не удержит ----------------------
 

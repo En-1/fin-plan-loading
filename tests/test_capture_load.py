@@ -755,6 +755,56 @@ async def test_balances_capture_is_published(planning_client, auth_headers) -> N
     assert body["unknown_analytic_group_codes"] == []
 
 
+async def test_balances_rows_with_empty_wh_type_are_published_as_null(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """F17.1 (ТЗ §12/§13): пустая ячейка `wh_type` — NULL по построению источника,
+    симметрично `wh_type_rest`: 201/accepted, NULL в `capture_row`, чтение отдаёт `null`.
+    Прежний негатив «пустой `wh_type` → 422» (рецензия §6.1) переквалифицирован в приём."""
+    rows = make_rows(6, GRAIN_BALANCES)
+    empty = (0, 3)  # профиль живого отказа: «Пути»-получатели без типа склада
+    for index in empty:
+        rows[index]["wh_type"] = ""
+    meta = make_meta(rows, GRAIN_BALANCES)
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_BALANCES)),
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["status"] == "accepted"
+    assert body["row_count"] == 6
+    capture_id = body["capture_id"]
+
+    async with planning_sessionmaker() as session:
+        stored = (
+            await session.execute(
+                select(CaptureRow.wh_type)
+                .where(CaptureRow.capture_id == capture_id)
+                .order_by(CaptureRow.row_no)
+            )
+        ).scalars().all()
+    for index, wh_type in enumerate(stored):
+        if index in empty:
+            assert wh_type is None
+        else:
+            assert wh_type == rows[index]["wh_type"]
+
+    read = await planning_client.get(
+        f"{ROWS_URL}?capture_id={capture_id}", headers=auth_headers
+    )
+    assert read.status_code == 200
+    for index, item in enumerate(read.json()["items"]):
+        if index in empty:
+            assert item["wh_type"] is None
+        else:
+            assert item["wh_type"] == rows[index]["wh_type"]
+
+
 async def test_balances_repeat_is_idempotent(planning_client, auth_headers) -> None:
     meta_json, rows_gz, _ = make_capture(5, GRAIN_BALANCES)
     first = await _publish(planning_client, auth_headers, meta_json, rows_gz)

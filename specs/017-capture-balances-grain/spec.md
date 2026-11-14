@@ -184,9 +184,11 @@ F8.2 (`specs/009-retenciya-registra-zahvata` — пер-гранулярные �
   (снимается NOT NULL), а доверенный CHECK-инвариант формы строки MUST быть расширен той же
   миграцией ветвью `balances`: `{channel, analytic_group_code, analytic_group_name, mass_fine_g}`
   и семь detail-полей (кроме `nomenclature_ref`) — NULL; `nomenclature_ref`,
-  `series_ref`/`warehouse_ref`/`warehouse_rest_ref`, `wh_type` — NOT NULL; `wh_type_rest` —
+  `series_ref`/`warehouse_ref`/`warehouse_rest_ref` — NOT NULL; `wh_type_rest` —
   свободна. Ветви `summary`/`detail` MUST остаться с прежними условиями без изменений; гарантии
-  существующих строк MUST не измениться.
+  существующих строк MUST не измениться. **Поправка F17.1 (2026-11-14, ТЗ соседей §13):**
+  `wh_type` тоже свободна — NULL по построению источника; ветка balances в CHECK перестаёт
+  требовать `wh_type IS NOT NULL` (миграция 0012), прочие условия ветки — без изменений.
 - **FR-003**: Миграция MUST быть обратимой (`upgrade → downgrade → upgrade` автотестом); откат
   MUST отказывать (детерминированной ошибкой, до изменения схемы), если в регистре есть версии
   `balances` или заполненные значения новых колонок, — вместо тихой потери боевых данных.
@@ -201,10 +203,12 @@ F8.2 (`specs/009-retenciya-registra-zahvata` — пер-гранулярные �
   nomenclature_ref, warehouse_ref, warehouse_rest_ref, wh_type, wh_type_rest, contract_type_d,
   use_flag, qty_pcs, mass_g, mass_fine_g`. Любой другой заголовок MUST давать `422
   header_mismatch`.
-- **FR-006**: Обязательные поля строки `balances`: `period`, `source_code`, `wh_type`, четыре
+- **FR-006**: Обязательные поля строки `balances`: `period`, `source_code`, четыре
   ссылки (пустая ссылка — сентинел из 32 нулей, а не пустая ячейка), `use_flag`, `qty_pcs`,
   `mass_g`; `wh_type_rest` MAY быть пустой (NULL); длины `wh_type`/`wh_type_rest` — не больше
   лимита колонок таблицы. Типы и меры — те же правила, что у существующих зерн.
+  **Поправка F17.1 (2026-11-14, ТЗ соседей §12/§13):** `wh_type` тоже MAY быть пустой — NULL
+  по построению источника, симметрично `wh_type_rest`; непустое значение — ≤30 как прежде.
 - **FR-007**: Колонка `mass_fine_g` в проводе `balances` (мера не объявлена на зерне): пустая
   ячейка MUST приниматься как NULL строки; НЕ-пустая ячейка MUST отклоняться `422 row_invalid` с
   координатами.
@@ -252,6 +256,10 @@ F8.2 (`specs/009-retenciya-registra-zahvata` — пер-гранулярные �
 - **SC-002**: Негативные публикации дают детерминированные отказы с кодами причин: чужой
   заголовок — `header_mismatch`, НЕ-пустая `mass_fine_g` у balances — `row_invalid`, пустые
   обязательные поля и битые ссылки — `row_invalid`; после любого отказа регистр не меняется.
+  **Поправка F17.1 (2026-11-14, ТЗ соседей §12/§13):** пустой `wh_type` у balances — ПРИЁМ как
+  NULL (значение отсутствует по построению источника, симметрично `wh_type_rest`), а не отказ;
+  `wh_type` длиннее 30 символов — по-прежнему `row_invalid`. Контрактная правка по §13, не
+  ослабление негатив-набора.
 - **SC-003**: `alembic upgrade → downgrade → upgrade` проходит автотестом на непустых таблицах;
   расширенный CHECK принимает корректные формы всех трёх зерн и отвергает некорректные
   (`balances` с NOT NULL-нарушениями, `summary`/`detail` — прежние правила); откат с данными

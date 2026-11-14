@@ -109,7 +109,9 @@ def test_unknown_codes_write_payload_matches_golden() -> None:
 BALANCES_SAMPLE_ROWS = [
     # Образец соседей `ФинПлан/docs/drafts/balances-rows-sample.csv` с ПУСТЫМИ `mass_fine_g`
     # (после их правки до первого publish): «Ост» с сентинелом `warehouse_rest_ref`, «Пути»
-    # с пустым `wh_type_rest`, «шт > 0, масса = 0».
+    # с пустым `wh_type_rest`, «шт > 0, масса = 0». Четвёртая строка — кейс F17.1 (ТЗ
+    # соседей §12/§13): «Пути»-получатель БЕЗ типа склада — пустой `wh_type` → NULL
+    # (2 999 строк из 326 197 живого publish), симметрично `wh_type_rest`.
     {
         "period": "2026-11-12",
         "source_code": "Ост",
@@ -155,6 +157,21 @@ BALANCES_SAMPLE_ROWS = [
         "mass_g": "6.600",
         "mass_fine_g": "",
     },
+    {
+        "period": "2026-11-12",
+        "source_code": "Пути",
+        "series_ref": "80900015176c443711e0c83492f49f30",
+        "nomenclature_ref": "888b00093d11bb5a11dd467f2d8e5a8e",
+        "warehouse_ref": "0" * 32,
+        "warehouse_rest_ref": "0" * 32,
+        "wh_type": "",
+        "wh_type_rest": "",
+        "contract_type_d": "0",
+        "use_flag": "1",
+        "qty_pcs": "5.000",
+        "mass_g": "0.780",
+        "mass_fine_g": "",
+    },
 ]
 
 
@@ -180,7 +197,8 @@ def _build_balances() -> dict:
 
 def test_balances_write_payload_matches_golden() -> None:
     """F17: эталон по образцу соседей — NULL измерений, сентинелы, NULL `wh_type_rest`,
-    «мера не объявлена» (`checksum_mass_fine_g` = None), суммы двух мер."""
+    «мера не объявлена» (`checksum_mass_fine_g` = None), суммы двух мер; F17.1 — кейс
+    пустого `wh_type` (NULL по построению источника)."""
     assert _build_balances() == _golden("capture_write_payload_balances.json")
 
 # --- свойства нагрузки, которые эталон один не удержит ----------------------

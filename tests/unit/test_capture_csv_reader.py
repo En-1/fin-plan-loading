@@ -588,26 +588,27 @@ def test_balances_wh_type_rest_empty_cell_is_null_not_empty_string() -> None:
     assert filled, "фикстура обязана давать и заполненные значения"
 
 
-@pytest.mark.parametrize(
-    ("column", "value"),
-    [("wh_type", ""), ("wh_type", "Оптовое подразделение с очень длинным названием склада")],
-)
-def test_balances_wh_type_must_be_present_and_short(column: str, value: str) -> None:
+def test_balances_wh_type_empty_cell_is_null_not_empty_string() -> None:
+    """F17.1 (ТЗ §12/§13): пустая ячейка `wh_type` — NULL по построению источника
+    («Пути»-получатели без типа склада, 2 999 строк из 326 197), симметрично
+    `wh_type_rest`; прежний негатив «пусто → 422» переквалифицирован в приём."""
+    rows = make_rows(4, GRAIN_BALANCES)
+    rows[0]["wh_type"] = ""
+    reader, parsed = _read(_csv(rows, GRAIN_BALANCES), GRAIN_BALANCES)
+    assert parsed[0]["wh_type"] is None
+    filled = [row for row in parsed if row["wh_type"] is not None]
+    assert filled, "фикстура обязана давать и заполненные значения"
+
+
+@pytest.mark.parametrize("column", ["wh_type", "wh_type_rest"])
+def test_balances_wh_type_over_limit_is_rejected(column: str) -> None:
+    """Непустое значение — прежняя проверка: не длиннее 30 символов (TEXT_LIMITS)."""
     rows = make_rows(1, GRAIN_BALANCES)
-    rows[0][column] = value
+    rows[0][column] = "Р" * 31
     with pytest.raises(CaptureRejectedError) as exc:
         _read(_csv(rows, GRAIN_BALANCES), GRAIN_BALANCES)
     assert exc.value.code == "row_invalid"
     assert exc.value.column == column
-
-
-def test_balances_wh_type_rest_over_limit_is_rejected() -> None:
-    rows = make_rows(1, GRAIN_BALANCES)
-    rows[0]["wh_type_rest"] = "Р" * 31
-    with pytest.raises(CaptureRejectedError) as exc:
-        _read(_csv(rows, GRAIN_BALANCES), GRAIN_BALANCES)
-    assert exc.value.code == "row_invalid"
-    assert exc.value.column == "wh_type_rest"
 
 
 @pytest.mark.parametrize("column", ["series_ref", "nomenclature_ref", "warehouse_ref", "warehouse_rest_ref"])

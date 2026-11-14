@@ -409,9 +409,10 @@ def _detail_ref_values() -> dict:
 
 
 def _balances_row_values(**overrides) -> dict:
-    """Корректная форма строки `balances` (F17): измерений нет, ссылки и `wh_type` заполнены.
+    """Корректная форма строки `balances` (F17): измерений нет, ссылки заполнены.
 
-    `wh_type_rest` опущен — NULL законен по построению источника («Пути» без получателя).
+    `wh_type_rest` опущен — NULL законен по построению источника («Пути» без получателя);
+    `wh_type` может быть опущен тем же образом с F17.1 (ТЗ §13).
     """
     values = {
         "period": date(2026, 11, 12),
@@ -569,16 +570,20 @@ async def test_balances_row_with_filled_measure_is_rejected(db_sessionmaker) -> 
             await session.commit()
 
 
-async def test_balances_row_without_wh_type_is_rejected(db_sessionmaker) -> None:
-    """`wh_type` обязателен у balances (REQ-1) — и на приёме, и формой CHECK."""
+async def test_balances_row_without_wh_type_is_accepted(db_sessionmaker) -> None:
+    """F17.1 (ТЗ соседей §12/§13): `wh_type` у balances — NULL по построению источника,
+    симметрично `wh_type_rest`; CHECK больше не требует NOT NULL. Прежний негатив
+    (обязательность из рецензии §6.1) переквалифицирован — это контрактная правка §13,
+    не ослабление инварианта."""
     capture_id = await _seed_balances_version(db_sessionmaker)
     async with db_sessionmaker() as session:
-        with pytest.raises(IntegrityError):
-            await session.execute(
-                insert(CaptureRow),
-                _row_values(capture_id, grain=GRAIN_BALANCES, **_balances_row_values(wh_type=None)),
-            )
-            await session.commit()
+        await session.execute(
+            insert(CaptureRow),
+            _row_values(capture_id, grain=GRAIN_BALANCES, **_balances_row_values(wh_type=None)),
+        )
+        await session.commit()
+        total = await session.scalar(select(func.count()).select_from(CaptureRow))
+    assert total == 1
 
 
 async def test_balances_row_with_null_reference_is_rejected(db_sessionmaker) -> None:

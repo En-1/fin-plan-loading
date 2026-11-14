@@ -709,8 +709,8 @@ class CaptureRow(Base):
     # --- только `balances` (контракт владельца §4.6, F17) ----------------------------
     # Пустые ссылки — сентинел 16 нулевых байт, как у detail-ссылок; NULL означает
     # «строка другого зерна» (колонок не существовало до F17 — то же правило, что у
-    # mass_fine_g у версий до F8.4). `wh_type_rest` — NULL допустим и у строк balances
-    # («Пути» без получателя: значение отсутствует по построению источника).
+    # mass_fine_g у версий до F8.4). `wh_type`/`wh_type_rest` — NULL допустим и у строк
+    # balances: значение отсутствует по построению источника (`wh_type` — с F17.1, ТЗ §13).
     series_ref: Mapped[bytes | None] = mapped_column(_ref_type(), nullable=True)
     warehouse_ref: Mapped[bytes | None] = mapped_column(_ref_type(), nullable=True)
     warehouse_rest_ref: Mapped[bytes | None] = mapped_column(_ref_type(), nullable=True)
@@ -748,6 +748,8 @@ class CaptureRow(Base):
         # пусты, у detail — все четыре заполнены. Наименования (request_name и т.д.)
         # СОЗНАТЕЛЬНО не входят — у них собственная, более слабая конвенция NULL
         # (постановка §4.4). WITH CHECK на MS SQL валидирует и уже лежащие строки.
+        # F17.1: у balances `wh_type` больше НЕ обязателен — NULL по построению источника
+        # (ТЗ соседей §13); текст синхронен миграции 0012 (тест сведения литералов).
         CheckConstraint(
             "(grain = 'summary' AND request_ref IS NULL AND plan_ref IS NULL"
             " AND cw_ref IS NULL AND nomenclature_ref IS NULL)"
@@ -760,7 +762,7 @@ class CaptureRow(Base):
             " AND plan_name IS NULL AND cw_ref IS NULL AND cw_name IS NULL"
             " AND plan_type_name IS NULL AND nomenclature_ref IS NOT NULL"
             " AND series_ref IS NOT NULL AND warehouse_ref IS NOT NULL"
-            " AND warehouse_rest_ref IS NOT NULL AND wh_type IS NOT NULL)",
+            " AND warehouse_rest_ref IS NOT NULL)",
             name="ck_capture_row_grain_matches_references",
         ),
     )

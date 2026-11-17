@@ -3,7 +3,8 @@
 ```text
 БАЗА: a0b4c6379f5f6824e087542be44c1fb6b1da655b (записана первым действием, коммит c69d725)
 ФАЗА: реализация, завершена (гейты не прогонялись — их запускает следующее окно по этой заморозке)
-SHA: <заполняется коммитом финализации — см. СОСТАВ КОММИТА ниже; диапазон инкремента a0b4c63..<SHA>>
+SHA: ac0d176feddf584a3d0eb1c897ec51667551a495 (код) + финализация доков после;
+     диапазон инкремента для гейтов — a0b4c63..ac0d176
 ТЕСТЫ: .venv\Scripts\python.exe -m pytest -q -> 828 passed / 0 skipped, 11 deselected
   SKIP: скипов нет; DESELECT — маркер slow, поимённо: test_capture_load_volume ×7
         (parsing_throughput, weekly_capture_is_published_whole, all_rows_are_readable_back_in_order,

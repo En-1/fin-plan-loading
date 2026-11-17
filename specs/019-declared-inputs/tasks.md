@@ -67,30 +67,30 @@ US4 (откат) — самостоятельные ветки write-повед�
 детерминированы, регистр при отказе нетронут. Независимая проверка: сценарий US-1 спеки
 руками по quickstart §1–2.
 
-- [ ] T007 Домен `src/app/declared_inputs/__init__.py`, `models.py`: константы
+- [X] T007 Домен `src/app/declared_inputs/__init__.py`, `models.py`: константы
       (`ORIGIN_*`, `ORIGINS`, `STATUS_ACCEPTED`, `LOADED_BY_MAX`, `CLIENT_REF_MAX`,
       `EXTERNAL_REF_MAX`), доменные ошибки (`DeclaredRejectedError`, `DeclaredStaleBasisError`
       с полями свежих операндов, `DeclaredClientRefConflictError`, `DeclaredNotFoundError`),
       парсеры тела (масса ≥ 0 с 3 знаками, периоды — первый день месяца, `origin`, длины
       строк, `reverts_batch_id ≥ 1`) — research.md §6, data-model.md §4.
-- [ ] T008 `src/app/declared_inputs/writer.py`: ЧИСТАЯ `build_declared_payload(body, *,
+- [X] T008 `src/app/declared_inputs/writer.py`: ЧИСТАЯ `build_declared_payload(body, *,
       loaded_by)` → датакласс `DeclaredWritePayload` (`batch` dict + `rows` list[dict] +
       `audit` list[dict]; `old_mass_g` в аудит — из переданной карты текущих значений) и
       `payload_to_jsonable` (Decimal→str с сохранением масштаба — канон capture) — вход
       golden; без БД и времени.
-- [ ] T009 `src/app/declared_inputs/writer.py`: `publish_declared(session, body, *,
+- [X] T009 `src/app/declared_inputs/writer.py`: `publish_declared(session, body, *,
       loaded_by)` — порядок из data-model §5: идемпотентность `client_ref` ДО разбора тела →
       валидации → stale-проверки обеих ссылок (research.md §2) → `current_value` по полным
       ключам пачки → вставка batch → flush → строки → аудит → commit; `IntegrityError` по
       `client_ref` (гонка) → перечитывание и идемпотентный ответ, по полному ключу — 422;
       любой отказ — rollback, регистр нетронут.
-- [ ] T010 `src/app/declared_inputs/queries.py`: `current_value(session, period,
+- [X] T010 `src/app/declared_inputs/queries.py`: `current_value(session, period,
       request_period, direction_code, analytic_group_code)` — max `batch_id` по полному
       ключу (одна функция для аудита и read-API, research.md §3).
-- [ ] T011 Роутер `src/app/routers/declared_inputs.py` + включение в `src/app/main.py`:
+- [X] T011 Роутер `src/app/routers/declared_inputs.py` + включение в `src/app/main.py`:
       `POST /declared-inputs/load` (`RequiredUser`), Pydantic-форма тела, доменные ошибки →
       422/409/404 по контракту; `loaded_by` из токена (обрезка). Тонкий адаптер.
-- [ ] T012 Тесты `tests/test_declared_inputs_write.py` (US1-часть): приём корректировки —
+- [X] T012 Тесты `tests/test_declared_inputs_write.py` (US1-часть): приём корректировки —
       200 `created: true`, в БД версия+строка+аудит (`old_mass_g IS NULL`); идемпотентный
       повтор тем же `client_ref` — `created: false`, ноль новых записей; повтор ключа с другим
       телом — 409; вторая правка ключа — `old_mass_g` = первой массе; негативные 422 по
@@ -98,7 +98,7 @@ US4 (откат) — самостоятельные ветки write-повед�
       отрицательная масса, точность >3, период не первым днём, `origin` вне множества,
       `reverts_batch_id` фиктивный); после каждого отказа — «в регистре ноль новых записей»
       (канон SC-002/017).
-- [ ] T013 Golden `tests/test_declared_inputs_golden.py` + эталон
+- [X] T013 Golden `tests/test_declared_inputs_golden.py` + эталон
       `tests/golden/declared_inputs_write_payload_correction.json`: `build_declared_payload`
       для корректировки (оси равны, первая правка) — канон `capture_write_payload_*`; в эталон
       входит и аудит с `old_mass_g: null`.
@@ -110,10 +110,10 @@ US4 (откат) — самостоятельные ветки write-повед�
 **Goal**: перенос (оси различны) принимается и читается тем же путём; сосуществует с
 корректировкой того же кортежа. Независимая проверка: US-2 спеки.
 
-- [ ] T014 Тесты в `tests/test_declared_inputs_write.py` (US2): перенос принят, вторая ось
+- [X] T014 Тесты в `tests/test_declared_inputs_write.py` (US2): перенос принят, вторая ось
       хранится; корректировка и перенос одного кортежа — обе строки действующие (различие
       полным ключом); дубль полного ключа в пачке отклонён, а кортеж+другая ось — принят.
-- [ ] T015 [P] Golden-кейс `tests/golden/declared_inputs_write_payload_transfer.json`:
+- [X] T015 [P] Golden-кейс `tests/golden/declared_inputs_write_payload_transfer.json`:
       перенос с `period ≠ request_period` в той же пачке с корректировкой.
 
 ## Phase 5: User Story 3 — Stale basis: 409 со свежими операндами (Priority: P2)
@@ -122,7 +122,7 @@ US4 (откат) — самостоятельные ветки write-повед�
 `stale_basis` + тело свежих операндов, регистр нетронут; одинаковые актуальные операнды у
 двух операторов — обе правки живут, действующая последняя. Независимая проверка: US-3 спеки.
 
-- [ ] T016 Тесты в `tests/test_declared_inputs_write.py` (US3): свежий `capture` того же
+- [X] T016 Тесты в `tests/test_declared_inputs_write.py` (US3): свежий `capture` того же
       зерна → 409 с `fresh_operands.capture`; свежий `load_batch` той же оси → 409 с
       `fresh_operands.load_batch`; план другой оси — НЕ stale; слепок другого зерна — НЕ
       stale; скрытый (`rows_purged_at IS NOT NULL`) присланный слепок → 422 (не 409);
@@ -134,7 +134,7 @@ US4 (откат) — самостоятельные ветки write-повед�
 **Goal**: откат — новая версия, возвращающая прежний абсолют, `reverts_batch_id` в аудите;
 удаления и перезаписи нет. Независимая проверка: US-4 спеки.
 
-- [ ] T017 Тесты в `tests/test_declared_inputs_write.py` (US4): откат возвращает
+- [X] T017 Тесты в `tests/test_declared_inputs_write.py` (US4): откат возвращает
       действующее значение; аудит — пара записей с `reverts_batch_id`; исходная строка не
       изменена (сравнение до/после).
 
@@ -143,21 +143,21 @@ US4 (откат) — самостоятельные ветки write-повед�
 **Goal**: четыре read-эндпоинта из контракта отдают всё для экрана Э2; пагинация
 limit/offset; меры строкой с масштабом. Независимая проверка: US-5 спеки, quickstart §3.
 
-- [ ] T018 `src/app/declared_inputs/queries.py`: `list_batches` (свежие первыми, total),
+- [X] T018 `src/app/declared_inputs/queries.py`: `list_batches` (свежие первыми, total),
       `fetch_rows` (по `batch_id`, порядок `row_no`, total), `fetch_current` (последняя правка
       полного ключа, фильтры опциональны, total), `fetch_audit` (цепочка по полному ключу и/или
       `batch_id`, свежие первыми, total) — по образцу `capture/queries.py`.
-- [ ] T019 Роутер: `GET /batches`, `GET /batches/rows`, `GET /current`, `GET /audit` —
+- [X] T019 Роутер: `GET /batches`, `GET /batches/rows`, `GET /current`, `GET /audit` —
       параметры и тела по contracts/declared-inputs-api.md; `limit`/`offset` с границами
       канона (batches 1..50, прочие 1..1000); 404 у несуществующей версии.
-- [ ] T020 Тесты `tests/test_declared_inputs_read.py`: формы ответов всех четырёх
+- [X] T020 Тесты `tests/test_declared_inputs_read.py`: формы ответов всех четырёх
       эндпоинтов (поля, порядок, пагинация, total, меры строкой `"1500.000"`, `old_mass_g`
       null/значение, `reverts_batch_id`), 404, пустой результат пустых фильтров, гард —
       без токена 401.
 
 ## Phase 8: Polish — сборка, self-checks, заморозка
 
-- [ ] T021 Прогон полного набора: `pytest -q` — записать число (база T001 + новые; deselect
+- [X] T021 Прогон полного набора: `pytest -q` — записать число (база T001 + новые; deselect
       поимённо, условие неизменно), `ruff check src tests` чист; расхождение числа — объяснить
       состав.
 - [ ] T022 Мутационное зондирование ключевых инвариантов (задача реализации, не гейта):

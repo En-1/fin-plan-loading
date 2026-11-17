@@ -1,0 +1,33 @@
+{
+  "batch": {
+    "client_ref": "golden-correction",
+    "row_count": 1,
+    "status": "accepted",
+    "loaded_by": "op@karatov.co"
+  },
+  "rows": [
+    {
+      "row_no": 1,
+      "period": "2026-12-01",
+      "request_period": "2026-12-01",
+      "direction_code": "Розница",
+      "analytic_group_code": "00001",
+      "mass_g": "1500.000",
+      "origin": "manual",
+      "capture_id": 43,
+      "load_batch_id": 12
+    }
+  ],
+  "audit": [
+    {
+      "period": "2026-12-01",
+      "request_period": "2026-12-01",
+      "direction_code": "Розница",
+      "analytic_group_code": "00001",
+      "old_mass_g": null,
+      "new_mass_g": "1500.000",
+      "external_ref": "письмо №58",
+      "reverts_batch_id": null
+    }
+  ]
+}

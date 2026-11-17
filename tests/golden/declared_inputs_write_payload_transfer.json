@@ -1,0 +1,54 @@
+{
+  "batch": {
+    "client_ref": "golden-transfer",
+    "row_count": 2,
+    "status": "accepted",
+    "loaded_by": "op@karatov.co"
+  },
+  "rows": [
+    {
+      "row_no": 1,
+      "period": "2026-12-01",
+      "request_period": "2026-12-01",
+      "direction_code": "Розница",
+      "analytic_group_code": "00001",
+      "mass_g": "700.000",
+      "origin": "manual",
+      "capture_id": 43,
+      "load_batch_id": 12
+    },
+    {
+      "row_no": 2,
+      "period": "2026-12-01",
+      "request_period": "2026-11-01",
+      "direction_code": "Е-ком",
+      "analytic_group_code": "00002",
+      "mass_g": "300.000",
+      "origin": "calculated",
+      "capture_id": 44,
+      "load_batch_id": 13
+    }
+  ],
+  "audit": [
+    {
+      "period": "2026-12-01",
+      "request_period": "2026-12-01",
+      "direction_code": "Розница",
+      "analytic_group_code": "00001",
+      "old_mass_g": "1500.000",
+      "new_mass_g": "700.000",
+      "external_ref": "письмо №61",
+      "reverts_batch_id": 3
+    },
+    {
+      "period": "2026-12-01",
+      "request_period": "2026-11-01",
+      "direction_code": "Е-ком",
+      "analytic_group_code": "00002",
+      "old_mass_g": null,
+      "new_mass_g": "300.000",
+      "external_ref": "перенос по звонку 17.11",
+      "reverts_batch_id": 3
+    }
+  ]
+}

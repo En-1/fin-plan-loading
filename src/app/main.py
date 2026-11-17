@@ -15,7 +15,14 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from app.auth import current_user
 from app.config import get_settings
-from app.routers import auth_proxy, capture, dictionaries, health, plan_output
+from app.routers import (
+    auth_proxy,
+    capture,
+    declared_inputs,
+    dictionaries,
+    health,
+    plan_output,
+)
 
 logger = logging.getLogger("fin_plan.app")
 
@@ -67,6 +74,16 @@ app.include_router(
     capture.router,
     prefix=f"{API_PREFIX}/capture",
     tags=["capture"],
+    dependencies=[Depends(current_user)],
+)
+
+# Регистр объявленных входов (Ш6.1): редактируемые оператором величины, входящие в
+# расчёт (корректировки/переносы). Ручной ввод живёт здесь и только здесь (конституция
+# v1.3.0); гард на роутере — путь записи не открывается по забывчивости (П5).
+app.include_router(
+    declared_inputs.router,
+    prefix=f"{API_PREFIX}/declared-inputs",
+    tags=["declared-inputs"],
     dependencies=[Depends(current_user)],
 )
 

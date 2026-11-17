@@ -161,6 +161,43 @@ async def test_template_operational_with_new_indicator_rejected(planning_client,
     assert r.status_code == 400
 
 
+# ------------------------------------------- F18: метка батча-основы (PR-BASIS) --------
+
+
+async def test_template_with_capture_id_carries_label_row(planning_client, auth_headers):
+    """REQ-1: параметр capture_id -> служебная строка «Батч-основа: N» первой строкой листа;
+    шапка смещается, round-trip через парсер возвращает метку."""
+    r = await planning_client.get(
+        f"{TEMPLATE_URL}?plan_kind=Годовой&year=2026&capture_id=42", headers=auth_headers
+    )
+    assert r.status_code == 200
+    workbook = load_workbook(BytesIO(r.content))
+    sheet = workbook.active
+    assert sheet["A1"].value == "Батч-основа: 42"
+    assert sheet["A2"].value == "Период"
+
+    filled = 0
+    for row in sheet.iter_rows(min_row=3):
+        if row[1].value in DIRECTION_NAMES and row[0].value.month == 1:
+            row[4].value = 10.5
+            filled += 1
+    buffer = BytesIO()
+    workbook.save(buffer)
+    rows, meta = parse_plan_output(
+        buffer.getvalue(), plan_kind="Годовой", year=2026, source_file="shablon-basis.xlsx"
+    )
+    assert len(rows) == filled
+    assert meta.capture_id == 42
+
+
+async def test_template_without_capture_id_has_no_label_row(planning_client, auth_headers):
+    """Регресс: без параметра первой строкой — шапка (живой поток и старые вызовы)."""
+    r = await planning_client.get(f"{TEMPLATE_URL}?plan_kind=Годовой&year=2026", headers=auth_headers)
+    assert r.status_code == 200
+    sheet = load_workbook(BytesIO(r.content)).active
+    assert sheet["A1"].value == "Период"
+
+
 async def test_template_requires_auth(planning_client):
     r = await planning_client.get(f"{TEMPLATE_URL}?plan_kind=Годовой")
     assert r.status_code == 401

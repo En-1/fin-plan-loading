@@ -5,6 +5,7 @@
     "param_year": 2026,
     "param_plan_kind": "Оперативный",
     "as_of": "2026-07-21",
+    "capture_id": null,
     "row_count": 3,
     "status": "succeeded"
   },

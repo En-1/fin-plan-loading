@@ -53,6 +53,25 @@ def test_sheet_title_and_header_reflect_arguments() -> None:
     assert header[-2:] == ["Вид договора", "Масса, г"]
 
 
+def test_basis_column_sits_next_to_version_and_carries_capture_id() -> None:
+    """F18/REQ-2: столбец «Батч-основа» — сразу после «Версия»; значение из `row["capture_id"]`;
+    версии без связи (NULL) — пустая ячейка, не 0 (NULL-семантика проекта)."""
+    measure_columns = [{"code": "mass_g", "name": "Масса, г"}]
+    with_basis = {**_BASE_ROW, "capture_id": 7}
+    without_basis = dict(_BASE_ROW)  # capture_id отсутствует -> .get -> пустая ячейка
+
+    content = build_batches_workbook(
+        [with_basis, without_basis], measure_columns, sheet_title="План выпуска"
+    )
+
+    sheet = load_workbook(BytesIO(content)).active
+    header = [cell.value for cell in sheet[1]]
+    assert header[:3] == ["Версия", "Батч-основа", "Дата загрузки"]
+    rows = list(sheet.iter_rows(min_row=2, max_row=3, values_only=True))
+    assert rows[0][1] == 7
+    assert rows[1][1] is None
+
+
 def test_empty_rows_produce_header_only() -> None:
     content = build_batches_workbook([], [], sheet_title="Планы")
     sheet = load_workbook(BytesIO(content)).active

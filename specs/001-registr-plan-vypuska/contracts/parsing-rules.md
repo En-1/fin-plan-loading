@@ -88,3 +88,10 @@
 [`specs/014-mass-fine-measure/contracts/parsing-rules-flat-mass-fine.md`](../../014-mass-fine-measure/contracts/parsing-rules-flat-mass-fine.md).
 Старые блочные годовые файлы «Плана выпуска» отклоняются детерминированно — принятая
 односторонняя дверь, не новый код ошибки.
+
+## 9. Дополнение F18 — метка батча-основы в файле
+
+Правило `PR-BASIS` — опциональная служебная строка `Батч-основа: <capture_id>` над шапкой/первым
+блоком, во всех раскладках; не более одной на файл; существование слепка проверяет приём
+`/load` до первой записи (несуществующий — `422`) — зафиксировано документом:
+[`specs/011-raskladki-po-pokazatelyu/contracts/parsing-rules-multi-indicator.md`](../../011-raskladki-po-pokazatelyu/contracts/parsing-rules-multi-indicator.md), §7.

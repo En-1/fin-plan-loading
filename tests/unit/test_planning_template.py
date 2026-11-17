@@ -140,6 +140,7 @@ def test_filled_template_round_trips_through_parser(indicator: str) -> None:
 
     assert rows
     assert meta.skipped_preamble == ()
+    assert meta.capture_id is None  # F18: без метки — NULL (переходность)
     assert all(row.indicator_code == indicator for row in rows)
 
 
@@ -165,3 +166,102 @@ def test_operational_output_template_round_trips_without_direction_column() -> N
     assert len(rows) == 1
     assert rows[0].direction_code == "Итого"
     assert meta.as_of is None
+
+
+# ------------------------------------------- F18: метка батча-основы (PR-BASIS) --------
+CAPTURE_ID = 42
+
+
+@pytest.mark.parametrize(
+    "indicator", ["План выпуска", "План остатков", "План оборачиваемости", "План продаж"]
+)
+def test_template_with_basis_label_round_trips_through_parser(indicator: str) -> None:
+    """REQ-1: шаблон с меткой -> заполнение -> парсер возвращает метку (годовые раскладки)."""
+    content = build_plan_template(
+        "Годовой",
+        indicator=indicator,
+        directions=_DIRECTIONS,
+        analytic_groups=_GROUPS,
+        year=YEAR,
+        capture_id=CAPTURE_ID,
+    )
+    workbook = _open(content)
+    sheet = workbook.active
+
+    if indicator == "План продаж":
+        sheet.append([date(YEAR, 1, 15), "ВЭД", "С покупателем", "Бриллианты", 100, 250, 25])
+    elif indicator == "План выпуска":
+        sheet["E3"] = 111.11
+        sheet["F3"] = 95.00
+    else:
+        sheet["B3"] = 111.11
+
+    rows, meta = parse_plan_output(
+        _save(workbook),
+        plan_kind="Годовой",
+        year=YEAR,
+        source_file="template-basis.xlsx",
+        indicator=indicator,
+    )
+    assert rows
+    assert meta.capture_id == CAPTURE_ID
+
+
+def test_operational_template_with_basis_label_round_trips() -> None:
+    content = build_plan_template(
+        "Оперативный",
+        indicator="План выпуска",
+        directions=[],
+        analytic_groups=_GROUPS,
+        year=YEAR,
+        capture_id=CAPTURE_ID,
+    )
+    workbook = _open(content)
+    sheet = workbook.active
+    sheet["C3"] = 111.11
+    rows, meta = parse_plan_output(
+        _save(workbook),
+        plan_kind="Оперативный",
+        year=YEAR,
+        source_file="template-basis-operational.xlsx",
+    )
+    assert len(rows) == 1
+    assert meta.capture_id == CAPTURE_ID
+
+
+@pytest.mark.parametrize(
+    "indicator, cell",
+    [
+        ("План остатков", "B1"),  # блочная: столбец A пуст, метка в B (как титульная строка)
+        ("План оборачиваемости", "B1"),
+        ("План выпуска", "A1"),
+        ("План продаж", "A1"),
+    ],
+)
+def test_basis_label_position_per_layout(indicator: str, cell: str) -> None:
+    """Структура: метка — первая строка листа; в блочной раскладке обязательно в столбце B —
+    строка с заполненным столбцом A парсер разбирает как заголовок блока и откажет."""
+    content = build_plan_template(
+        "Годовой",
+        indicator=indicator,
+        directions=_DIRECTIONS,
+        analytic_groups=_GROUPS,
+        year=YEAR,
+        capture_id=CAPTURE_ID,
+    )
+    sheet = _open(content).active
+    assert sheet[cell].value == f"Батч-основа: {CAPTURE_ID}"
+    if cell == "B1":
+        assert sheet["A1"].value is None
+
+
+def test_template_without_capture_id_has_no_label_row() -> None:
+    """Регресс: без параметра первой строкой остаётся шапка/блок — служебной строки нет."""
+    for plan_kind, indicator in [("Годовой", "План выпуска"), ("Оперативный", "План выпуска")]:
+        content = build_plan_template(
+            plan_kind, indicator=indicator, directions=_DIRECTIONS,
+            analytic_groups=_GROUPS, year=YEAR,
+        )
+        sheet = _open(content).active
+        first_row = [c.value for c in next(sheet.iter_rows(min_row=1, max_row=1))]
+        assert all("Батч-основа" not in str(v) for v in first_row if v is not None)

@@ -43,6 +43,7 @@ from tests.fixtures_planning import (
     flat_output_annual_fixture_fineness_without_mass_cells,
     flat_output_operational_fixture_cells,
     operational_fixture_cells,
+    with_basis_label,
     workbook_bytes,
 )
 
@@ -123,6 +124,26 @@ def test_write_payload_operational_matches_golden() -> None:
         source_file="ФинПланОпер_21.07.xlsx",
     )
     assert payload_to_jsonable(payload) == _golden("write_payload_operational.json")
+
+
+# --- F18: метка батча-основы в batch-dict (REQ-4) -----------------------------
+
+
+def test_write_payload_carries_capture_id_from_label() -> None:
+    """Файл со служебной строкой «Батч-основа: N»: метка проходит разбор -> `BatchMeta` ->
+    batch-dict (пишется в `load_batch.capture_id`). Golden выше проверяет NULL-ветку."""
+    rows, meta = parse_plan_output(
+        workbook_bytes(with_basis_label(flat_output_annual_fixture_cells(), capture_id=42)),
+        plan_kind="Годовой",
+        year=2026,
+        source_file="ФинПланГод26.xlsx",
+    )
+    payload = build_write_payload(rows, meta, loaded_by=LOADED_BY, dimensions=DIMENSIONS)
+    assert payload.batch["capture_id"] == 42
+    # и ничего другого в нагрузке не меняется — тот же эталон, что и без метки
+    jsonable = payload_to_jsonable(payload)
+    jsonable["batch"]["capture_id"] = None
+    assert jsonable == _golden("write_payload_annual.json")
 
 
 # --- трансляция «имя → код» (FR-006…FR-009) ---------------------------------

@@ -38,6 +38,7 @@ from tests.fixtures_planning import (
     sales_fixture_reordered_header_cells,
     sales_fixture_row_without_measures_cells,
     sales_fixture_year_mismatch_cells,
+    with_basis_label,
     workbook_bytes,
 )
 
@@ -656,6 +657,108 @@ class TestSalesLayout:
         оперативной раскладки в столбце «Направление» не может быть листовым фактом продаж."""
         with pytest.raises(ParsingError, match="Строка-итог"):
             self._rows(sales_fixture_itog_row_cells())
+
+
+# ------------------------------------------- F18: метка батча-основы (PR-BASIS) --------
+class TestBatchBasisLabel:
+    """Служебная строка «Батч-основа: N» над шапкой/блоком — опциональный атрибут файла,
+    переходно (весь живой поток оператора метки не несёт). Распознаётся во ВСЕХ раскладках;
+    существование слепка здесь не проверяется — парсер чистая функция (см. `/load`-тесты)."""
+
+    def test_block_layout_consumes_label_not_preamble(self):
+        """Блочная: метка — строка преамбулы со столбцом A пустым (в B, как титульная строка);
+        потребляется в `BatchMeta.capture_id`, НЕ попадая в `skipped_preamble` (это данные
+        происхождения, а не пропущенный шум)."""
+        cells = with_basis_label(
+            block_fixture_with_preamble_cells(), capture_id=42, label_cell="B1"
+        )
+        # титульная строка «Остатки» была в B1 — после сдвига она в B2, метка над ней
+        rows, meta = parse_plan_output(
+            workbook_bytes(cells), plan_kind="Годовой", year=YEAR,
+            source_file="b.xlsx", indicator="План остатков",
+        )
+        assert meta.capture_id == 42
+        assert meta.skipped_preamble == ("Остатки",)
+
+    def test_flat_annual_reads_label(self):
+        cells = with_basis_label(flat_output_annual_fixture_cells(), capture_id=7)
+        rows, meta = parse_plan_output(
+            workbook_bytes(cells), plan_kind="Годовой", year=YEAR, source_file="b.xlsx"
+        )
+        assert meta.capture_id == 7
+        assert len(rows) == 9  # строки данных не задеты сдвигом
+
+    def test_flat_operational_reads_label_with_as_of(self):
+        """Метка и «На ДД.ММ» в одном файле — обе служебные строки потребляются; как_of
+        сохраняет прежнюю семантику (год из параметра)."""
+        cells = with_basis_label(flat_output_operational_fixture_cells(), capture_id=7)
+        rows, meta = parse_plan_output(
+            workbook_bytes(cells), plan_kind="Оперативный", year=YEAR, source_file="b.xlsx"
+        )
+        assert meta.capture_id == 7
+        assert meta.as_of == date(YEAR, 7, 21)
+
+    def test_label_without_number_is_not_a_service_row(self):
+        """«Батч-основа:» без числа под паттерн не попадает — посторонняя строка до шапки
+        плоской раскладки, отказ (строгое расширение синтаксиса, открытый вопрос №2 брифа)."""
+        cells = with_basis_label(flat_output_annual_fixture_cells(), capture_id=7)
+        cells["A1"] = "Батч-основа:"
+        with pytest.raises(ParsingError):
+            parse_plan_output(
+                workbook_bytes(cells), plan_kind="Годовой", year=YEAR, source_file="b.xlsx"
+            )
+
+    def test_foreign_row_before_flat_header_is_rejected(self):
+        """Произвольная строка до шапки плоской годовой — отказ, не молчаливый пропуск
+        (молчаливый пропуск расшатывал бы обнаружение ошибок шапки)."""
+        cells = with_basis_label(flat_output_annual_fixture_cells(), capture_id=7)
+        cells["A1"] = "Прочая шапка"
+        with pytest.raises(ParsingError):
+            parse_plan_output(
+                workbook_bytes(cells), plan_kind="Годовой", year=YEAR, source_file="b.xlsx"
+            )
+
+    def test_duplicated_label_is_rejected(self):
+        """Две метки батча-основы — неоднозначное происхождение, отказ (не «последняя
+        выиграла»): метка определяет ссылку `load_batch.capture_id`, которая закрепляет
+        слепок от ретенции — молчаливый выбор здесь стоил бы оператору удаления слепка."""
+        cells = with_basis_label(flat_output_annual_fixture_cells(), capture_id=7)
+        # A1 = метка 7, шапка на строке 2; вторая метка — между ними не вставить разрежённой
+        # картой, поэтому строим честный дубль двумя сдвигами:
+        doubled = with_basis_label(cells, capture_id=8)  # A1 = метка 8, A2 = метка 7
+        with pytest.raises(ParsingError, match="дважды"):
+            parse_plan_output(
+                workbook_bytes(doubled), plan_kind="Годовой", year=YEAR, source_file="b.xlsx"
+            )
+
+    def test_duplicated_as_of_is_rejected(self):
+        """Строгость распространяется и на «На ДД.ММ»: две строки версии — неоднозначность,
+        раньше невозможная (читалась ровно одна), теперь цикл служебных строк обязан ловить."""
+        cells = {
+            "A1": "На 22.07",
+            "A2": "На 21.07",
+            "A3": "Период", "B3": "Аналитическая группа", "C3": "Масса",
+            "A4": date(YEAR, 7, 1), "B4": "Бриллианты", "C4": 100,
+        }
+        with pytest.raises(ParsingError, match="дважды"):
+            parse_plan_output(
+                workbook_bytes(cells), plan_kind="Оперативный", year=YEAR, source_file="b.xlsx"
+            )
+
+    @pytest.mark.parametrize(
+        "cells_factory, plan_kind",
+        [
+            (flat_output_annual_fixture_cells, "Годовой"),
+            (flat_output_operational_fixture_cells, "Оперативный"),
+        ],
+    )
+    def test_no_label_keeps_capture_none(self, cells_factory, plan_kind):
+        """Регресс переходности: файл без метки (живой поток оператора) — capture_id None."""
+        rows, meta = parse_plan_output(
+            workbook_bytes(cells_factory()), plan_kind=plan_kind, year=YEAR, source_file="b.xlsx"
+        )
+        assert meta.capture_id is None
+        assert rows
 
 
 # --------------------------------------------------------------------------------- Polish

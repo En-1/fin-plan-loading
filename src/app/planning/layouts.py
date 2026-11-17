@@ -49,6 +49,29 @@ ANNUAL_AGGREGATE_DIRECTION = "ИТОГ"
 
 _AS_OF_PATTERN = re.compile(r"[Нн]а\s+(\d{1,2})\.(\d{1,2})")
 
+#: F18: служебная строка батча-основы над шапкой/блоком — «Батч-основа: <capture_id>».
+#: Один источник формата для шаблона (пишет) и парсера (читает) — как `_AS_OF_PATTERN`
+#: для «На ДД.ММ». Число — только `\d+`: подпись без числа («Батч-основа:») под паттерн
+#: НЕ попадает и остаётся посторонней строкой до шапки — отказом, а не пустой меткой.
+BASIS_LABEL_PREFIX = "Батч-основа"
+
+_BASIS_PATTERN = re.compile(r"[Бб]атч-основа:\s*(\d+)")
+
+
+def format_basis_label(capture_id: int) -> str:
+    """Служебная строка батча-основы для файла: «Батч-основа: <capture_id>» (PR-BASIS)."""
+    return f"{BASIS_LABEL_PREFIX}: {capture_id}"
+
+
+def parse_basis_label(label: str) -> int | None:
+    """«Батч-основа: N» → N; None, если метка не подходит под формат (PR-BASIS).
+
+    Существование слепка здесь НЕ проверяется — парсер чистая функция без БД; валидация
+    ссылки на `capture_batch` идёт на приёме загрузки, до записи.
+    """
+    match = _BASIS_PATTERN.search(label)
+    return int(match.group(1)) if match else None
+
 
 def round_mass(value: object) -> Decimal:
     """Округление массы до 2 знаков (PR-ROUND) — гасит float-шум Excel-арифметики."""

@@ -46,6 +46,27 @@ def workbook_bytes(cells: dict[str, object], sheet_name: str = "Лист1") -> b
     return buffer.getvalue()
 
 
+def with_basis_label(
+    cells: dict[str, object], *, capture_id: int, label_cell: str = "A1"
+) -> dict[str, object]:
+    """F18: сдвинуть все строки карты на одну вниз и вписать служебную метку батча-основы.
+
+    Метка — `label_cell` (по умолчанию A1 плоских раскладок; для блочной передавайте "B1" —
+    столбец A там обязан быть пуст, иначе строка станет заголовком блока). Сдвиг нужен потому,
+    что `workbook_bytes` строит файл РАЗРЕЖЕННОЙ картой координат — вставить строку «сверху»
+    без перенумерации нельзя. Значения ячеек не меняются.
+    """
+    from app.planning.layouts import format_basis_label
+
+    shifted: dict[str, object] = {}
+    for coordinate, value in cells.items():
+        letters = "".join(ch for ch in coordinate if ch.isalpha())
+        digits = "".join(ch for ch in coordinate if ch.isdigit())
+        shifted[f"{letters}{int(digits) + 1}"] = value
+    shifted[label_cell] = format_basis_label(capture_id)
+    return shifted
+
+
 def annual_fixture_cells() -> dict[str, object]:
     """Годовая раскладка: блок ВЭД + блок «ИТОГ» (агрегат) + блок Розница.
 

@@ -136,6 +136,8 @@ class LoadResult:
     param_year: int
     param_plan_kind: str
     as_of: date | None
+    # F18: метка батча-основы, записанная в `load_batch.capture_id`; None — файл метки не нёс.
+    capture_id: int | None
     row_count: int
     #: F9.3: донести факт до ТЕЛА ответа `/load` (аудит в лог уже есть — этот же счётчик, см.
     #: `WritePayload.negative_margin_rows`). Дефолт — существующие вызовы (если появятся) не ломаются.
@@ -418,6 +420,10 @@ def build_write_payload(
         "param_plan_kind": meta.param_plan_kind,
         # Явный параметр перекрывает дату из файла «На ДД.ММ» (Clarifications Q4).
         "as_of": as_of_override if as_of_override is not None else meta.as_of,
+        # F18: метка батча-основы из служебной строки файла; None (метки нет) пишется как NULL —
+        # не ноль и не сентинел. Существование слепка проверяет приём ДО этой функции
+        # (routers/plan_output), здесь значение уже доверенное.
+        "capture_id": meta.capture_id,
         "row_count": len(facts),
         "status": STATUS_SUCCEEDED,
     }
@@ -567,6 +573,7 @@ async def write_plan_version(
         param_year=payload.batch["param_year"],
         param_plan_kind=payload.batch["param_plan_kind"],
         as_of=payload.batch["as_of"],
+        capture_id=payload.batch["capture_id"],
         row_count=payload.batch["row_count"],
         negative_margin_rows=payload.negative_margin_rows,
     )

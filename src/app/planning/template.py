@@ -17,7 +17,7 @@ from typing import Literal
 from openpyxl import Workbook
 
 from app.planning import indicators, measures
-from app.planning.layouts import INDICATOR_CODE, MONTHS
+from app.planning.layouts import INDICATOR_CODE, MONTHS, format_basis_label
 from app.planning.models import ParsingError
 
 PlanKind = Literal["Годовой", "Оперативный"]
@@ -40,12 +40,25 @@ def _write_month_header(sheet, row_idx: int, *, start_col: int = 2) -> None:
         sheet.cell(row=row_idx, column=start_col + offset, value=month_name)
 
 
-def _build_annual(indicator: str, directions: list[str], analytic_groups: list[str]) -> Workbook:
+def _build_annual(
+    indicator: str,
+    directions: list[str],
+    analytic_groups: list[str],
+    *,
+    capture_id: int | None = None,
+) -> Workbook:
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = indicator
 
     row_idx = 1
+    if capture_id is not None:
+        # F18: служебная строка над первым блоком — в столбце B (титульная метка показателя
+        # живёт там же): столбец A парсер читает как заголовок блока и отказал бы на ней как
+        # на нераспознанной шапке. Строка с пустым A — преамбула (PR-PREAMBLE), из которой
+        # метка батча-основы и потребляется (PR-BASIS).
+        sheet.cell(row=row_idx, column=2, value=format_basis_label(capture_id))
+        row_idx += 1
     for direction in directions:
         sheet.cell(row=row_idx, column=1, value=direction)
         _write_month_header(sheet, row_idx)
@@ -67,7 +80,12 @@ def _flat_annual_headers(indicator: str) -> tuple[str, ...]:
 
 
 def _build_flat_annual(
-    indicator: str, directions: list[str], analytic_groups: list[str], *, year: int | None
+    indicator: str,
+    directions: list[str],
+    analytic_groups: list[str],
+    *,
+    year: int | None,
+    capture_id: int | None = None,
 ) -> Workbook:
     """Годовая плоская раскладка (F9.2 «План продаж»; F11.1 обобщена на «План выпуска»).
 
@@ -83,6 +101,8 @@ def _build_flat_annual(
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = indicator
+    if capture_id is not None:
+        sheet.append([format_basis_label(capture_id)])  # F18: PR-BASIS, над шапкой
     sheet.append(_flat_annual_headers(indicator))
     if indicator == INDICATOR_CODE:
         target_year = year if year is not None else date.today().year
@@ -93,7 +113,9 @@ def _build_flat_annual(
     return workbook
 
 
-def _build_flat_operational(analytic_groups: list[str], *, year: int | None) -> Workbook:
+def _build_flat_operational(
+    analytic_groups: list[str], *, year: int | None, capture_id: int | None = None
+) -> Workbook:
     """Оперативная плоская раскладка «Плана выпуска» (F11.1, research.md R3/R7) — БЕЗ колонки
     «Направление»: сентинел «Итого» («без разбивки», действующий контракт) программный, не из
     файла, гранулярность регистра не меняется. Ключевые колонки предзаполняются (группа × месяц),
@@ -103,6 +125,8 @@ def _build_flat_operational(analytic_groups: list[str], *, year: int | None) -> 
     sheet = workbook.active
     sheet.title = INDICATOR_CODE
     measure_codes = indicators.FLAT_LAYOUT_MEASURES[INDICATOR_CODE]
+    if capture_id is not None:
+        sheet.append([format_basis_label(capture_id)])  # F18: PR-BASIS, над строкой «На ДД.ММ»/шапкой
     sheet.append(("Период", "Аналитическая группа", *(measures.MEASURE_LABEL[c] for c in measure_codes)))
     target_year = year if year is not None else date.today().year
     for group in analytic_groups:
@@ -118,6 +142,7 @@ def build_plan_template(
     analytic_groups: list[str],
     indicator: str = INDICATOR_CODE,
     year: int | None = None,
+    capture_id: int | None = None,
 ) -> bytes:
     """Собрать пустой `.xlsx`-шаблон под раскладку, которую несёт (`plan_kind`, `indicator`).
 
@@ -134,6 +159,13 @@ def build_plan_template(
     параметр `/plan-output/load`, здесь год лишь населяет ячейки периода. Для «Плана продаж» и
     блочных показателей `year` не используется — их шаблон периодов не предзаполняет.
 
+    `capture_id` (F18) — метка батча-основы: НЕБОЛЬШОЙ опциональный параметр; при `None` шаблон
+    служебной строки не несёт вовсе (переходная опциональность PR-BASIS — весь живой поток
+    оператора до этой фичи). Заданное значение попадает в первую строку листа строкой
+    «Батч-основа: <N>» (блочная раскладка — в столбец B, столбец A обязан быть пуст) и читается
+    обратно парсером (`round-trip`), а затем пишется в `load_batch.capture_id`. Существование
+    слепка шаблон НЕ проверяет — единственная точка валидации приём `/load`, до записи.
+
     Raises:
         ParsingError: комбинация (`plan_kind`, `indicator`) без объявленной раскладки —
             `«Оперативный»` объявлен только для «Плана выпуска» (см. `indicators.LAYOUT_BY_INDICATOR`
@@ -146,15 +178,19 @@ def build_plan_template(
     if plan_kind == "Оперативный":
         if indicator != INDICATOR_CODE:
             raise ParsingError(f"Раскладка шаблона не объявлена для (Оперативный, {indicator!r})")
-        workbook = _build_flat_operational(analytic_groups, year=year)
+        workbook = _build_flat_operational(analytic_groups, year=year, capture_id=capture_id)
     elif plan_kind == "Годовой":
         layout = indicators.LAYOUT_BY_INDICATOR.get(indicator)
         if layout == "flat":
-            workbook = _build_flat_annual(indicator, directions, analytic_groups, year=year)
+            workbook = _build_flat_annual(
+                indicator, directions, analytic_groups, year=year, capture_id=capture_id
+            )
         elif layout == "block":
             excluded = indicators.TEMPLATE_DIRECTIONS_EXCLUDED.get(indicator, frozenset())
             filtered_directions = [d for d in directions if d not in excluded]
-            workbook = _build_annual(indicator, filtered_directions, analytic_groups)
+            workbook = _build_annual(
+                indicator, filtered_directions, analytic_groups, capture_id=capture_id
+            )
         else:
             raise ParsingError(f"Раскладка шаблона не объявлена для (Годовой, {indicator!r})")
     else:

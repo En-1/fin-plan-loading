@@ -23,6 +23,10 @@ from openpyxl import Workbook
 #: как у `plan_kind_code`/`direction_code`).
 _FIXED_HEADERS = (
     "Версия",
+    # F18: метка батча-основы версии — рядом с «Версия» (REQ-2): происхождение версии — батч
+    # слепка, из которого файл сформирован (`load_batch.capture_id`); NULL (версия без связи)
+    # остаётся пустой ячейкой, не нулём.
+    "Батч-основа",
     "Дата загрузки",
     "Период",
     "Показатель",
@@ -34,7 +38,7 @@ _FIXED_HEADERS = (
 )
 
 #: 1-based номер колонки «Дата загрузки» в `_FIXED_HEADERS` — для явного `number_format` (см. ниже).
-_LOADED_AT_COLUMN = 2
+_LOADED_AT_COLUMN = 3
 
 #: Числовой формат ячеек мер (F9.3, research.md R8) — включая уже существующую массу: ячейка была
 #: числовой (не текстовой) с F7.1 специально ради возможности считать сумму в Excel, явный формат
@@ -113,6 +117,7 @@ def build_batches_workbook(
         sheet.append(
             [
                 _cell_value(row, "load_batch_id"),
+                _cell_value(row, "capture_id"),
                 row["loaded_at"].date(),
                 _cell_value(row, "period"),
                 _cell_value(row, "indicator_name"),

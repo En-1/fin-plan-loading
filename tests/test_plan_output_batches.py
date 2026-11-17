@@ -287,6 +287,7 @@ async def test_export_returns_full_set_regardless_of_pagination(planning_client,
     # показателю «План выпуска» (F11.1: масса и масса в чистоте), Р2/FR-006.
     assert header == [
         "Версия",
+        "Батч-основа",  # F18
         "Дата загрузки",
         "Период",
         "Показатель",
@@ -320,7 +321,7 @@ async def test_export_loaded_at_is_date_only_with_explicit_format(planning_clien
 
     workbook = load_workbook(BytesIO(r.content))
     sheet = workbook.active
-    loaded_at_cell = sheet.cell(row=2, column=2)  # первая строка данных, колонка «Дата загрузки»
+    loaded_at_cell = sheet.cell(row=2, column=3)  # первая строка данных, колонка «Дата загрузки» (F18: после «Батч-основы»)
     assert loaded_at_cell.number_format == "yyyy-mm-dd"
     assert loaded_at_cell.value.time() == dt.time(0, 0, 0)
 
@@ -337,7 +338,7 @@ async def test_export_filters_match_rows_endpoint(planning_client, auth_headers)
     sheet = workbook.active
     data_rows = list(sheet.iter_rows(min_row=2, values_only=True))
     assert len(data_rows) == 18  # только b1+b3 (Годовой), b2 (Оперативный) исключён
-    plan_kind_col = 4  # Версия(0), Дата загрузки(1), Период(2), Показатель(3), Вид плана(4)
+    plan_kind_col = 5  # Версия(0), Батч-основа(1), Дата загрузки(2), Период(3), Показатель(4), Вид плана(5)
     assert all(row[plan_kind_col] == "Годовой" for row in data_rows)
 
 
@@ -555,7 +556,7 @@ async def test_export_mixed_indicators_gets_all_five_measure_columns(
     # оборачиваемость (Р6, не 0). Первая по сортировке (период/направление/группа) — ВЭД/
     # Бриллианты/январь, та же строка, что несёт mass_fine_g=95.00 (flat_output_annual_fixture_
     # cells) — найдено /speckit-verify Н1: значение обязано доехать, не только пустая ячейка.
-    vypusk_row = next(row for row in data_rows if row[3] == "План выпуска")
+    vypusk_row = next(row for row in data_rows if row[4] == "План выпуска")  # F18: +1 колонка
     assert vypusk_row[-4] is None and vypusk_row[-3] is None and vypusk_row[-2] is None
     assert vypusk_row[-1] == 95.0
 

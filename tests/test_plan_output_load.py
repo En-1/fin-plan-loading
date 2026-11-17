@@ -16,12 +16,14 @@ from unittest import mock
 import pytest
 from sqlalchemy import func, select, update
 
+from app.capture.models import SKIP_REASON_PINNED
+from app.capture.retention import load_version_snapshots, pinned_references, plan_for_grain
 from app.planning import writer
 from app.planning.models import BatchMeta, PlanOutputRow
 from app.planning.parser import parse_plan_output
 from app.planning.queries import current_plan_statement
 from app.planning.writer import LoadRejectedError, load_dimension_index
-from db.models import LoadBatch, PlanOutputFact
+from db.models import CaptureBatch, LoadBatch, PlanOutputFact
 from tests.conftest import make_token
 from tests.fixtures_planning import (
     annual_fixture_aggregates_only_cells,
@@ -41,6 +43,7 @@ from tests.fixtures_planning import (
     operational_fixture_cells,
     operational_fixture_invalid_as_of_cells,
     sales_fixture_cells,
+    with_basis_label,
     workbook_bytes,
 )
 
@@ -867,3 +870,123 @@ async def test_current_plan_keeps_both_contract_types(planning_sessionmaker) -> 
         current = (await session.execute(current_plan_statement())).all()
     assert len(current) == 2
     assert {row.contract_type_code for row in current} == {"С покупателем", "С давальцем"}
+
+
+# --- F18: метка батча-основы — приём, валидация слепка, пиннинг (REQ-3/REQ-5) --
+
+CAPTURE_ID = 77
+
+
+async def _seed_capture(sessionmaker, capture_id: int = CAPTURE_ID) -> None:
+    """Живой слепок детального зерна — цель метки. Поля как у `_seed_operands` 019."""
+    async with sessionmaker() as session:
+        session.add(
+            CaptureBatch(
+                capture_id=capture_id,
+                as_of=datetime(2026, 11, 16, 6, 0, 0),
+                grain="detail",
+                fingerprint="cd" * 32,
+                row_count=1,
+                checksum_qty_pcs=Decimal("1.000"),
+                checksum_mass_g=Decimal("1.000"),
+                status="accepted",
+                loaded_by="finplan-job@karatov.co",
+            )
+        )
+        await session.commit()
+
+
+async def test_load_with_basis_label_writes_capture_id(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Позитив: метка «Батч-основа: 77» проходит разбор -> `load_batch.capture_id` -> тело."""
+    await _seed_capture(planning_sessionmaker)
+
+    response = await planning_client.post(
+        URL,
+        files=_upload(with_basis_label(flat_output_annual_fixture_cells(), capture_id=CAPTURE_ID)),
+        data={"year": "2026", "plan_kind": "Годовой"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["capture_id"] == CAPTURE_ID
+    assert body["row_count"] == 9  # метка — над шапкой, данные не задеты
+
+    async with planning_sessionmaker() as session:
+        batch = await session.get(LoadBatch, body["load_batch_id"])
+    assert batch.capture_id == CAPTURE_ID
+
+
+async def test_load_without_label_writes_null_capture_id(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Регресс переходности: файл без метки (живой поток оператора) — NULL, не 0."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(flat_output_annual_fixture_cells()),
+        data={"year": "2026", "plan_kind": "Годовой"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["capture_id"] is None
+
+    async with planning_sessionmaker() as session:
+        batch = (await session.execute(select(LoadBatch))).scalars().one()
+    assert batch.capture_id is None
+
+
+async def test_load_with_unknown_capture_label_rejected_and_register_untouched(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Метка ссылается на несуществующий слепок -> 422 ДО записи, регистр нетронут (SC-002
+    спеки 017: отказ целиком, без частичной записи — «нет следа» доказано счётчиками)."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(with_basis_label(flat_output_annual_fixture_cells(), capture_id=999)),
+        data={"year": "2026", "plan_kind": "Годовой"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 422
+    assert "999" in response.json()["detail"]
+    assert await _counts(planning_sessionmaker) == (0, 0)
+
+
+async def test_loaded_version_pins_capture_snapshot_for_retention(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """REQ-5: записанная версия с меткой закрепляет слепок — `pinned_references` видит
+    ссылку, а `plan_for_grain` (правило ретенции) МОЛЧАНИЕМ её не удаляет: закреплённая
+    версия попадает в план с причиной пропуска, не выбрасывается (FR-007).
+    До загрузки плана слепок за лимитом удалялся бы — тест доказывает именно изменение."""
+    await _seed_capture(planning_sessionmaker)
+
+    async with planning_sessionmaker() as session:
+        assert await pinned_references(session, [CAPTURE_ID]) == {}  # ещё не закреплён
+
+    response = await planning_client.post(
+        URL,
+        files=_upload(with_basis_label(flat_output_annual_fixture_cells(), capture_id=CAPTURE_ID)),
+        data={"year": "2026", "plan_kind": "Годовой"},
+        headers=auth_headers,
+    )
+    assert response.status_code == 201, response.text
+    load_batch_id = response.json()["load_batch_id"]
+
+    async with planning_sessionmaker() as session:
+        references = await pinned_references(session, [CAPTURE_ID])
+        assert references == {CAPTURE_ID: (load_batch_id,)}
+
+        # Правило ретенции: лимит 0 «не хранить ничего» — закреплённый слепок не кандидат
+        # на удаление, а строка плана с skip_reason (snapshot через load_version_snapshots,
+        # чтобы прошла ветка `_with_pinning`, как в реальном прогоне).
+        snapshots = await load_version_snapshots(session, "detail")
+        candidates = plan_for_grain(snapshots, limit=0)
+        assert len(candidates) == 1
+        assert candidates[0].version.capture_id == CAPTURE_ID
+        assert candidates[0].skip_reason == SKIP_REASON_PINNED
+        assert not candidates[0].resumed

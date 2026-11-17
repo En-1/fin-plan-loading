@@ -21,6 +21,7 @@ from app.planning import measures
 from db.models import (
     AnalyticGroup,
     Base,
+    CaptureBatch,
     LoadBatch,
     PlanContractType,
     PlanDirection,
@@ -288,6 +289,22 @@ async def validate_batch_ids(session: AsyncSession, batch_ids: list[int]) -> Non
         raise BatchNotFoundError(f"Версия загрузки с id={missing[0]} не найдена")
 
 
+async def capture_exists(session: AsyncSession, capture_id: int) -> bool:
+    """Существует ли слепок `capture_batch.capture_id` — валидация метки батча-основы (F18).
+
+    Единственная точка проверки ДО записи версии плана: парсер метку только читает (чистая
+    функция), FK `fk_load_batch_capture` — страховка на случай гонки между этой проверкой и
+    INSERT, а не механизм понятного отказа. Читает capture-таблицу через ту же сессию — код
+    `src/app/capture/` этим окном не трогается (read-only).
+    """
+    found = (
+        await session.execute(
+            select(CaptureBatch.capture_id).where(CaptureBatch.capture_id == capture_id)
+        )
+    ).scalar_one_or_none()
+    return found is not None
+
+
 async def purged_batches(session: AsyncSession, batch_ids: list[int]) -> list[dict[str, Any]]:
     """Какие из запрошенных версий очищены — ЯВНО, а не молчанием (F10, FR-016/FR-018).
 
@@ -342,6 +359,9 @@ def _batch_rows_statement(
     stmt = (
         select(
             PlanOutputFact.load_batch_id,
+            # F18: метка батча-основы — свойство ВЕРСИИ (load_batch), не строки; берётся из
+            # join'а, уже существующего ради rows_purged_at (REQ-2).
+            LoadBatch.capture_id,
             LoadBatch.loaded_at,
             PlanOutputFact.period,
             PlanOutputFact.indicator_code,
@@ -437,6 +457,7 @@ async def fetch_batch_rows(
     return [
         {
             "load_batch_id": r.load_batch_id,
+            "capture_id": r.capture_id,
             "loaded_at": r.loaded_at,
             "period": r.period,
             "indicator_code": r.indicator_code,

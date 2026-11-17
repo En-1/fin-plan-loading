@@ -37,6 +37,7 @@ from app.planning.queries import (
     batch_indicators,
     batch_row_to_jsonable,
     batch_summary_to_jsonable,
+    capture_exists,
     count_batch_rows,
     fetch_batch_rows,
     latest_load_batches,
@@ -113,6 +114,14 @@ async def get_plan_output_template(
             "блочных показателей."
         ),
     ),
+    capture_id: int | None = Query(
+        default=None,
+        description=(
+            "Метка батча-основы (F18): идентификатор слепка захвата, из которого файл "
+            "формируется — попадает служебной строкой «Батч-основа: N» в первую строку "
+            "листа и читается обратно при загрузке. Без параметра строки нет."
+        ),
+    ),
     _user: CurrentUser = RequiredUser,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
@@ -138,6 +147,7 @@ async def get_plan_output_template(
             directions=directions,
             analytic_groups=analytic_groups,
             year=year,
+            capture_id=capture_id,
         )
     except ParsingError as exc:
         # FR-020 применяется и к шаблону, не только к разбору: «Оперативный» объявлен только для
@@ -197,6 +207,33 @@ async def load_plan_output(
             source_file=file.filename or "",
             indicator=indicator,
         )
+    except ParsingError as exc:
+        log.warning(
+            "Загрузка плана отклонена: файл=%r, год=%s, вид=%s, показатель=%s, причина=%s",
+            file.filename,
+            year,
+            plan_kind,
+            indicator,
+            exc,
+        )
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+    if meta.capture_id is not None and not await capture_exists(session, meta.capture_id):
+        # F18: метка ссылается на несуществующий слепок — отказ ДО первой записи, регистр
+        # нетронут (образец SC-002 спеки 017). 422, а не 400: файл разобран, непригодна
+        # ссылка — конфликт с состоянием БД, тем же кодом, что и битые batch_ids формы.
+        log.warning(
+            "Загрузка плана отклонена: файл=%r, несуществующий слепок батча-основы %s",
+            file.filename,
+            meta.capture_id,
+        )
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"Слепок батча-основы {meta.capture_id} не найден (capture_batch) — загрузка "
+            "отклонена целиком",
+        )
+
+    try:
         result = await write_plan_version(
             session,
             rows,
@@ -204,7 +241,7 @@ async def load_plan_output(
             loaded_by=_loaded_by(user),
             as_of_override=as_of,
         )
-    except (ParsingError, LoadRejectedError) as exc:
+    except LoadRejectedError as exc:
         log.warning(
             "Загрузка плана отклонена: файл=%r, год=%s, вид=%s, показатель=%s, причина=%s",
             file.filename,
@@ -236,6 +273,9 @@ async def load_plan_output(
         "load_batch_id": result.load_batch_id,
         "row_count": result.row_count,
         "as_of": result.as_of,
+        # F18: факт применения метки виден оператору в теле, не только в БД — тем же
+        # приёмом, что skipped_preamble ниже («не молча»). None = файл метки не нёс.
+        "capture_id": result.capture_id,
         "param_year": result.param_year,
         "param_plan_kind": result.param_plan_kind,
         "loaded_at": result.loaded_at,

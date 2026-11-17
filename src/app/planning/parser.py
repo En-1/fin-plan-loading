@@ -32,6 +32,7 @@ from app.planning.layouts import (
     is_mass_representable,
     is_number,
     parse_as_of_label,
+    parse_basis_label,
     round_mass,
 )
 from app.planning.models import (
@@ -70,6 +71,7 @@ def parse_plan_output(
     """
     worksheet = _load_worksheet(file_bytes)
     skipped_preamble: tuple[str, ...] = ()
+    capture_id: int | None = None
 
     if plan_kind == "Оперативный":
         if indicator != INDICATOR_CODE:
@@ -77,18 +79,18 @@ def parse_plan_output(
                 f"Раскладка не объявлена для (Оперативный, {indicator!r}) — оперативные планы "
                 "новых показателей вне объёма"
             )
-        rows, as_of = _parse_flat_operational(
+        rows, as_of, capture_id = _parse_flat_operational(
             worksheet, year=year, plan_kind=plan_kind, indicator=indicator
         )
     elif plan_kind == "Годовой":
         layout = indicators.LAYOUT_BY_INDICATOR.get(indicator)
         if layout == "block":
-            rows, skipped_preamble = _parse_annual(
+            rows, skipped_preamble, capture_id = _parse_annual(
                 worksheet, year=year, plan_kind=plan_kind, indicator=indicator
             )
             as_of = None
         elif layout == "flat":
-            rows = _parse_flat_annual(
+            rows, capture_id = _parse_flat_annual(
                 worksheet, year=year, plan_kind=plan_kind, indicator=indicator
             )
             as_of = None
@@ -103,6 +105,7 @@ def parse_plan_output(
         source_file=source_file,
         row_count=len(rows),
         as_of=as_of,
+        capture_id=capture_id,
         skipped_preamble=skipped_preamble,
     )
     return rows, meta
@@ -203,14 +206,20 @@ def _check_preamble_indicator(
 
 def _parse_annual(
     worksheet: Worksheet, *, year: int, plan_kind: str, indicator: str
-) -> tuple[list[PlanOutputRow], tuple[str, ...]]:
+) -> tuple[list[PlanOutputRow], tuple[str, ...], int | None]:
     """Блочная раскладка (specs/011/contracts/parsing-rules-multi-indicator.md §§2–4, F9.2):
     значение ячейки идёт в меру `measures.BLOCK_LAYOUT_MEASURE[indicator]`, а не всегда в массу;
     строки преамбулы перед первой шапкой (PR-PREAMBLE) собираются, а не отклоняют файл.
+
+    F18: служебная строка «Батч-основа: N» (PR-BASIS) — тоже строка преамбулы (столбец A
+    пуст, метка в B, как титульная строка показателя); распознанная метка потребляется в
+    метаданные `capture_id` и НЕ попадает в `skipped_preamble` — это осмысленные данные
+    происхождения, а не пропущенный шум.
     """
     rows_out: list[PlanOutputRow] = []
     seen_keys: set[tuple] = set()
     skipped: list[str] = []
+    capture_id: int | None = None
     measure_field = measures.BLOCK_LAYOUT_MEASURE[indicator]
 
     expecting_header = True
@@ -237,6 +246,16 @@ def _parse_annual(
             # была ли уже преамбула.
             if not any_header_found and cells.get(1) is None:
                 label = _preamble_label(cells)
+                basis = parse_basis_label(label)
+                if basis is not None:
+                    if capture_id is not None:
+                        raise ParsingError(
+                            "Метка батча-основы встречается в файле дважды",
+                            sheet=worksheet.title,
+                            row=row_idx,
+                        )
+                    capture_id = basis
+                    continue
                 _check_preamble_indicator(label, indicator, worksheet.title, row_idx)
                 skipped.append(label)
                 continue
@@ -299,7 +318,7 @@ def _parse_annual(
             sheet=worksheet.title,
         )
 
-    return rows_out, tuple(skipped)
+    return rows_out, tuple(skipped), capture_id
 
 
 def _validate_month_cells_numeric(
@@ -481,45 +500,86 @@ def _read_flat_row_measures(
     return measure_values
 
 
-def _detect_optional_as_of(
-    rows_iter, *, year: int, sheet_name: str
-) -> tuple[date | None, tuple[int, dict[int, object]] | None]:
-    """Опциональная строка «На ДД.ММ» перед данными оперативного плана (не съедает первую
-    строку данных, если она не похожа на дату версии) — без изменений поведения, только вынесено
-    из бывшей `_parse_operational` для переиспользования `_parse_flat_operational` (research.md R3).
+def _consume_leading_service_rows(
+    rows_iter,
+    *,
+    year: int,
+    sheet_name: str,
+    allow_as_of: bool,
+) -> tuple[date | None, int | None, tuple[int, dict[int, object]] | None]:
+    """Служебные строки над шапкой ПЛОСКОЙ раскладки (F18, PR-BASIS; обобщение `_detect_
+    optional_as_of` из F11.1, которая читала ровно одну строку «На ДД.ММ»).
+
+    Допускается НЕ БОЛЕЕ ОДНОЙ метки батча-основы «Батч-основа: N» (первая непустая ячейка
+    строки — так метка живёт и в столбце A плоской раскладки, и в столбце B над блочной, где
+    столбец A обязан быть пуст) и — только у оперативной раскладки (`allow_as_of`, прежняя
+    семантика) — не более одной строки версии «На ДД.ММ» (столбец A). Повтор любой из них —
+    детерминированный отказ: неоднозначное происхождение молча не усредняется.
+
+    Первая строка, не распознанная как служебная, — кандидат шапки и возвращается как
+    `pending_row` (дальше её разбирают шапочные проверки); произвольной преамбулы у плоских
+    раскладок по-прежнему нет (бриф F18, открытый вопрос №2 — строгое расширение синтаксиса).
+
+    Пустой файл — `(None, None, None)`: отказ «шапка не найдена» остаётся за вызывающим.
     """
     as_of: date | None = None
+    capture_id: int | None = None
     pending_row: tuple[int, dict[int, object]] | None = None
-    next_row = _first_non_blank_row(rows_iter)
-    if next_row is not None:
+    while True:
+        next_row = _first_non_blank_row(rows_iter)
+        if next_row is None:
+            break
         next_row_idx, next_values = next_row
-        label = next_values.get(1)
-        parsed = parse_as_of_label(label, year) if isinstance(label, str) else None
-        if parsed is not None:
-            day, month = parsed
-            # Регулярка проверяет только форму «На ДД.ММ», но не календарь: «На 32.13»
-            # ей соответствует. Без обёртки date() бросил бы ValueError — необработанное
-            # исключение вместо детерминированного отказа (контракт PR-REJECT, принцип IV).
-            try:
-                as_of = date(year, month, day)
-            except ValueError as exc:
-                raise ParsingError(
-                    f"Некорректная дата версии «{str(label).strip()}»",
-                    sheet=sheet_name,
-                    row=next_row_idx,
-                    column="A",
-                ) from exc
-        else:
-            pending_row = (next_row_idx, next_values)
-    return as_of, pending_row
+        basis_label = next(iter(next_values.values()))
+        if isinstance(basis_label, str):
+            basis = parse_basis_label(basis_label)
+            if basis is not None:
+                if capture_id is not None:
+                    raise ParsingError(
+                        "Метка батча-основы встречается в файле дважды",
+                        sheet=sheet_name,
+                        row=next_row_idx,
+                    )
+                capture_id = basis
+                continue
+        if allow_as_of:
+            as_of_label = next_values.get(1)
+            parsed = parse_as_of_label(as_of_label, year) if isinstance(as_of_label, str) else None
+            if parsed is not None:
+                if as_of is not None:
+                    raise ParsingError(
+                        "Строка версии «На ДД.ММ» встречается в файле дважды",
+                        sheet=sheet_name,
+                        row=next_row_idx,
+                        column="A",
+                    )
+                day, month = parsed
+                # Регулярка проверяет только форму «На ДД.ММ», но не календарь: «На 32.13»
+                # ей соответствует. Без обёртки date() бросил бы ValueError — необработанное
+                # исключение вместо детерминированного отказа (контракт PR-REJECT, принцип IV).
+                try:
+                    as_of = date(year, month, day)
+                except ValueError as exc:
+                    raise ParsingError(
+                        f"Некорректная дата версии «{str(as_of_label).strip()}»",
+                        sheet=sheet_name,
+                        row=next_row_idx,
+                        column="A",
+                    ) from exc
+                continue
+        pending_row = (next_row_idx, next_values)
+        break
+    return as_of, capture_id, pending_row
 
 
 def _parse_flat_operational(
     worksheet: Worksheet, *, year: int, plan_kind: str, indicator: str
-) -> tuple[list[PlanOutputRow], date | None]:
+) -> tuple[list[PlanOutputRow], date | None, int | None]:
     rows_iter = enumerate(worksheet.iter_rows(), start=1)
 
-    as_of, pending_row = _detect_optional_as_of(rows_iter, year=year, sheet_name=worksheet.title)
+    as_of, capture_id, pending_row = _consume_leading_service_rows(
+        rows_iter, year=year, sheet_name=worksheet.title, allow_as_of=True
+    )
 
     header = pending_row if pending_row is not None else _first_non_blank_row(rows_iter)
     if header is None:
@@ -592,7 +652,7 @@ def _parse_flat_operational(
             sheet=worksheet.title,
         )
 
-    return rows_out, as_of
+    return rows_out, as_of, capture_id
 
 
 def _first_non_blank_row(rows_iter) -> tuple[int, dict[int, object]] | None:
@@ -650,9 +710,16 @@ def _cell_period(
 
 def _parse_flat_annual(
     worksheet: Worksheet, *, year: int, plan_kind: str, indicator: str
-) -> list[PlanOutputRow]:
+) -> tuple[list[PlanOutputRow], int | None]:
     rows_iter = enumerate(worksheet.iter_rows(), start=1)
-    header = _first_non_blank_row(rows_iter)
+    # F18: строка метки батча-основы над шапкой — опциональна («На ДД.ММ» годовой плоской
+    # раскладке по-прежнему НЕ принадлежит: не распознанная строка станет шапкой-кандидатом
+    # и будет отклонена шапочными проверками, как и до этой фичи).
+    _as_of, capture_id, pending_row = _consume_leading_service_rows(
+        rows_iter, year=year, sheet_name=worksheet.title, allow_as_of=False
+    )
+
+    header = pending_row if pending_row is not None else _first_non_blank_row(rows_iter)
     if header is None:
         raise ParsingError("Файл плоской раскладки пуст — не найдена шапка", sheet=worksheet.title)
     header_row_idx, header_cells = header
@@ -756,7 +823,7 @@ def _parse_flat_annual(
             sheet=worksheet.title,
         )
 
-    return rows_out
+    return rows_out, capture_id
 
 
 # ---------------------------------------------------------------------------

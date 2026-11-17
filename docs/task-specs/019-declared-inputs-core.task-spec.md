@@ -11,7 +11,7 @@
 **База инкремента:** `HEAD` ветки `main` на старте окна — запиши первым действием (строка `БАЗА:` в
 `docs/handoff/019-freeze.md`, первый коммит окна); от неё считается диф для гейтов.
 
-**Номер окна/фичи:** `019` — артефакты: `specs/019-declared-inputs/`, `docs/handoff/019-freeze.md`,
+**Номер окна:** `019` — артефакты: `specs/019-declared-inputs/`, `docs/handoff/019-freeze.md`,
 `docs/gates/019-{verify,review}.md`.
 
 ## Состав пачки

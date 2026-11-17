@@ -195,6 +195,7 @@ async def test_audit_chain_old_new_and_reverts(with_history) -> None:
     assert middle["new_mass_g"] == "2500.000"
     assert newest["reverts_batch_id"] == 1  # откат указывает на первую версию
     assert newest["new_mass_g"] == "500.000"
+    assert newest["old_mass_g"] == "2500.000"  # откатывает СРЕДНЮЮ правку, не первую
 
     by_batch = await client.get(
         f"{BASE}/audit", headers=headers, params={"batch_id": 2}

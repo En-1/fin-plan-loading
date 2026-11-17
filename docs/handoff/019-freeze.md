@@ -3,17 +3,19 @@
 ```text
 БАЗА: a0b4c6379f5f6824e087542be44c1fb6b1da655b (записана первым действием, коммит c69d725)
 ФАЗА: реализация, завершена (гейты не прогонялись — их запускает следующее окно по этой заморозке)
-SHA: ac0d176feddf584a3d0eb1c897ec51667551a495 (код) + финализация доков после;
-     диапазон инкремента для гейтов — a0b4c63..ac0d176
-ТЕСТЫ: .venv\Scripts\python.exe -m pytest -q -> 828 passed / 0 skipped, 11 deselected
+SHA: 70dbfe2a00f6cc8be7c34bc155aa9131a455cbdd (код; волна правок гейта review Круг 1:
+     M1+S1..S3+N1..N4) + доки после; диапазон инкремента для гейтов — a0b4c63..70dbfe2
+ТЕСТЫ: .venv\Scripts\python.exe -m pytest -q -> 833 passed / 0 skipped, 11 deselected
   SKIP: скипов нет; DESELECT — маркер slow, поимённо: test_capture_load_volume ×7
         (parsing_throughput, weekly_capture_is_published_whole, all_rows_are_readable_back_in_order,
         interrupted_publication_at_volume_leaves_nothing, repeat_of_a_weekly_capture_is_cheap —
         параметризация 50000/150000), test_capture_purge_volume ×4. Условие неизменно с базы.
   LINT: ruff check src tests migrations -> All checks passed
-СОСТАВ ЧИСЛА: было 788 базы + 40 новых = 828.
-  Новые: test_migration_0013 ×7 · test_declared_inputs_write ×24 · test_declared_inputs_golden ×2 ·
-  test_declared_inputs_read ×7 (последний файл +1 assert усилен по мутации (в)).
+СОСТАВ ЧИСЛА: было 788 базы + 45 новых = 833.
+  Новые: test_migration_0013 ×7 · test_declared_inputs_write ×28 · test_declared_inputs_golden ×2 ·
+  test_declared_inputs_read ×8. В волне правок (review Круг 1) добавлено 5: идемпотентность
+  короткой записи массы (M1), NaN/Infinity/-Infinity → 422 (S1, параметризация ×3),
+  read-фильтр середины месяца → 422 (N4).
 СОСТАВ КОММИТА (финализации): docs/handoff/019-freeze.md · docs/roadmap.md · docs/project-profile.md ·
   specs/019-declared-inputs/tasks.md · tests/test_declared_inputs_read.py
 СДЕЛАНО: полный SDD + реализация по мандату 019:
@@ -35,7 +37,8 @@ SHA: ac0d176feddf584a3d0eb1c897ec51667551a495 (код) + финализация 
 НЕ СДЕЛАНО: гейты verify+review — следующее окно (эта заморозка их вход); приёмка на бою —
   планирующий чат (не окно).
 ОТЛОЖЕНО: пусто — should-fix от гейтов пока не поступали.
-ОТКРЫТО: нет.
+ОТКРЫТО: нет (гейт review Круг 1 — FAIL с M1/S1-S3/N1-N4 — закрыт волной правок 70dbfe2;
+  перезапуск гейтов — Круг 2 на новом SHA).
 ДАЛЬШЕ: окно гейтов: /speckit-verify → /speckit-review по этой заморозке, диф a0b4c63..<SHA>;
   вердикты docs/gates/019-{verify,review}.md; предел три прогона; при PASS не правится ничего.
   Модель GLM-5.3 / medium (переключение подтверждено 17.11 15:45).

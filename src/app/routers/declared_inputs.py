@@ -172,6 +172,13 @@ def _parse_month_query(value: str | None, name: str) -> date | None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, f"{name}: не ISO-дата: {value!r}"
         ) from None
+    if parsed.day != 1:
+        # Та же месячная сетка, что и write-путь: иначе `period=2026-12-15` молча
+        # вернул бы пустой результат вместо указания на опечатку (review, Круг 1, N4).
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"{name}: ожидается первый день месяца, получено {value!r}",
+        )
     return parsed
 
 

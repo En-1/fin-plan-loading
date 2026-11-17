@@ -224,3 +224,15 @@ async def test_all_endpoints_require_auth(planning_client, populated) -> None:
         call = getattr(planning_client, method)
         response = await call(url, json=payload) if payload else await call(url)
         assert response.status_code == 401, f"{url} без токена отдал {response.status_code}"
+
+
+async def test_current_filter_mid_month_is_422(with_history) -> None:
+    """N4: read-фильтры периодов — та же месячная сетка (первый день), опечатка
+    получается отказом, а не молчаливо пустым списком."""
+    client, headers = with_history
+    for path in ("/current", "/audit"):
+        response = await client.get(
+            f"{BASE}{path}", headers=headers, params={"period": "2026-12-15"}
+        )
+        assert response.status_code == 422, response.text
+        assert "первый день месяца" in response.json()["detail"]

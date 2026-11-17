@@ -131,7 +131,7 @@ def audit_to_jsonable(audit: DeclaredInputAudit) -> dict[str, Any]:
 
 async def fetch_rows(
     session: AsyncSession, batch_id: int, *, limit: int = 100, offset: int = 0
-) -> tuple[Sequence[Row[tuple[DeclaredInputRow, str]]], int]:
+) -> tuple[Sequence[Row[tuple[DeclaredInputRow, str | None]]], int]:
     """Строки версии по порядку публикации + external_ref из аудита (экрану Э2 хватает
     одного запроса) + общее число."""
     total = await session.scalar(

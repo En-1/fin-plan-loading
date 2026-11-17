@@ -521,3 +521,45 @@ async def test_revert_returns_previous_absolute_and_keeps_history(
             )
         ).scalar_one()
         assert original.mass_g == Decimal("500.000")
+
+
+# --- регресс волны правок (гейт review, Круг 1) ---------------------------------------------
+
+
+async def test_idempotent_repeat_with_short_mass_notation(
+    planning_client, auth_headers, seeded
+) -> None:
+    """M1: масса короче 3 знаков легальна («1500.5», допуск ≤3); побайтно тот же
+    повтор обязан быть идемпотентным ответом, а не ложным 409 — сличение численное
+    (Decimal-равенство игнорирует хвостовые нули: «1500.500» == «1500.5»)."""
+    document = _body("qs-m1", [_row(mass_g="1500.5")])
+    first = await planning_client.post(LOAD_URL, headers=auth_headers, json=document)
+    assert first.status_code == 200, first.text
+    assert first.json()["created"] is True
+
+    second = await planning_client.post(LOAD_URL, headers=auth_headers, json=document)
+    assert second.status_code == 200, second.text
+    assert second.json()["created"] is False
+    assert second.json()["batch_id"] == first.json()["batch_id"]
+    assert await _register_counts(seeded) == (1, 1, 1)
+
+    # А вот ДРУГАЯ масса тем же ключом — по-прежнему конфликт.
+    conflict = await planning_client.post(
+        LOAD_URL, headers=auth_headers, json=_body("qs-m1", [_row(mass_g="700.5")])
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "client_ref_conflict"
+
+
+@pytest.mark.parametrize("bad_mass", ["NaN", "Infinity", "-Infinity"])
+async def test_non_finite_mass_rejected(
+    planning_client, auth_headers, seeded, bad_mass
+) -> None:
+    """S1: не-конечные Decimal — 422, не 500 и не тихое «Infinity» в регистре."""
+    await _assert_rejected(
+        planning_client,
+        auth_headers,
+        seeded,
+        _body("qs-s1", [_row(mass_g=bad_mass)]),
+        fragment="конечное число",
+    )

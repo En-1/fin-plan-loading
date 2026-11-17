@@ -151,6 +151,13 @@ def _parse_mass(value: Any) -> Decimal:
         mass = Decimal(str(value))
     except InvalidOperation:
         raise _reject(f"mass_g: не число: {shortened(str(value))!r}") from None
+    if not mass.is_finite():
+        # NaN/Infinity проходят Decimal(), но не числа меры: NaN ломает сравнение
+        # (< кидает InvalidOperation → 500), Infinity тихо проходит проверки
+        # (гейт review, Круг 1, S1). Отказ обязан остаться 422.
+        raise _reject(
+            f"mass_g: ожидается конечное число, получено {shortened(str(value))!r}"
+        )
     if mass < 0:
         raise _reject(f"mass_g: масса неотрицательна, получено {mass}")
     exponent = mass.as_tuple().exponent

@@ -42,11 +42,13 @@ from app.declared_inputs.models import (
 )
 from app.declared_inputs.queries import current_value, find_batch_by_client_ref
 from db.models import (
+    AnalyticGroup,
     CaptureBatch,
     DeclaredInputAudit,
     DeclaredInputBatch,
     DeclaredInputRow,
     LoadBatch,
+    PlanDirection,
 )
 
 log = logging.getLogger("fin_plan.declared_inputs.writer")
@@ -227,8 +229,6 @@ async def _check_dictionaries(
 ) -> None:
     """Коды направлений и групп существуют (FK): проверка на приёме, чтобы отказ был
     422 с поимённым кодом, а не IntegrityError без причины."""
-    from db.models import AnalyticGroup, PlanDirection
-
     directions = {row.direction_code for row in rows}
     groups = {row.analytic_group_code for row in rows}
 
@@ -281,7 +281,10 @@ async def _resolve_existing(
 
     Сравнение — по строкам и аудиту версии (полные ключи, мера, origin, обе ссылки,
     external_ref): `external_ref` живёт в аудите, поэтому сличение идёт по join
-    row+audit, а не по строкам одним запросом.
+    row+audit, а не по строкам одним запросом. Мера сравнивается ЧИСЛЕННО (Decimal):
+    из БД она возвращается с масштабом колонки (три знака), из тела — как прислано
+    («1500.5» легально при допуске ≤3 знаков), и побайтовое сравнение строк давало
+    ложный 409 на идемпотентном повторе (гейт review, Круг 1, M1).
     """
     rows = (
         await session.execute(
@@ -304,7 +307,7 @@ async def _resolve_existing(
             row.request_period,
             row.direction_code,
             row.analytic_group_code,
-            str(row.mass_g),
+            row.mass_g,
             row.origin,
             row.capture_id,
             row.load_batch_id,
@@ -318,7 +321,7 @@ async def _resolve_existing(
             r.request_period,
             r.direction_code,
             r.analytic_group_code,
-            str(r.mass_g),
+            r.mass_g,
             r.origin,
             r.capture_id,
             r.load_batch_id,
@@ -402,8 +405,13 @@ async def publish_declared(
         winner = await find_batch_by_client_ref(session, body.client_ref)
         if winner is not None:
             return await _resolve_existing(winner, session, body)
+        log.warning(
+            "нарушение целостности при записи declared-inputs (client_ref=%s): %r",
+            body.client_ref,
+            exc.orig,
+        )
         raise DeclaredRejectedError(
-            f"нарушение целостности при записи правки: {exc.orig}"
+            "нарушение целостности при записи правки — повторите с новым ключом отправки"
         ) from exc
 
     log.info(

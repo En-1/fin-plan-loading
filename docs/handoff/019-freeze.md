@@ -9,9 +9,9 @@
 ## СТАТУС
 
 - [x] База зафиксирована, коммит запушен
-- [ ] spec.md
-- [ ] plan.md / research.md
-- [ ] tasks.md
+- [x] spec.md (+ clarify: 7 решений по праву брифа)
+- [x] plan.md / research.md / data-model.md / contracts / quickstart
+- [x] tasks.md
 - [ ] реализация
 - [ ] тесты зелёные
 - [ ] вердикты гейтов

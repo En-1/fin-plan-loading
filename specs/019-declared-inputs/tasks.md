@@ -21,11 +21,11 @@ US4 (откат) — самостоятельные ветки write-повед�
 
 ## Phase 1: Setup
 
-- [ ] T001 Зафиксировать базу: `pytest -q` в venv (пиннутые версии CI) ДО изменений —
+- [X] T001 Зафиксировать базу: `pytest -q` в venv (пиннутые версии CI) ДО изменений —
       записать число зелёных и поимённые deselect с условием (ожидание из брифа: 788 passed /
       11 deselected = slow); `git status --short` пуст, HEAD = коммит tasks.md. Число —
       база для «было N + M новых» (заморозка, вердикты, tasks.md — одно число везде).
-- [ ] T002 [P] Сверить фактические ссылки-операнды для тестов и quickstart: какие зерна
+- [X] T002 [P] Сверить фактические ссылки-операнды для тестов и quickstart: какие зерна
       `capture_batch` и оси `load_batch (param_year, param_plan_kind)` существуют в тестовой
       схеме после 0012 (миграционные фикстуры) — вход для stale-тестов и golden.
 
@@ -33,7 +33,7 @@ US4 (откат) — самостоятельные ветки write-повед�
 
 **⚠️ CRITICAL**: US1…US5 не начинаются до зелёного чекпоинта фазы.
 
-- [ ] T003 Миграция `migrations/versions/0013_declared_inputs.py`
+- [X] T003 Миграция `migrations/versions/0013_declared_inputs.py`
       (`Revises: 0012_capture_balances_wh_type`): три CREATE TABLE по data-model.md §1–3 —
       `declared_input_batch` (UNIQUE `client_ref`, индекс `loaded_at`), `declared_input_row`
       (PK `(batch_id, row_no)`, UNIQUE полного ключа, CHECK `mass_g >= 0` и `origin IN
@@ -43,17 +43,17 @@ US4 (откат) — самостоятельные ветки write-повед�
       порядке с guard-отказом при живых строках регистра ДО любых DDL (канон 0011
       `_assert_no_balances_data`). Докстринг: почему грабля 10635 неприменима (только CREATE,
       research.md §5).
-- [ ] T004 Модели `src/db/models.py`: `DeclaredInputBatch`, `DeclaredInputRow`,
+- [X] T004 Модели `src/db/models.py`: `DeclaredInputBatch`, `DeclaredInputRow`,
       `DeclaredInputAudit` — дословно по data-model.md §1–3, хелперы `_bigint_identity`/
       `_loaded_at_type` переиспользовать; тексты CHECK и составы UNIQUE/индексов — синхронны
       миграции (проверит тест сведения, грабля F8.3).
-- [ ] T005 Автотест миграции `tests/test_migration_0013_declared_inputs.py` (канон
+- [X] T005 Автотест миграции `tests/test_migration_0013_declared_inputs.py` (канон
       `test_migration_0012_capture_balances_wh_type.py`): seed справочников на 0001+ →
       `upgrade`: таблицы/колонки/типы/nullable/FK/индексы соответствуют data-model; CHECK
       отвергает `mass_g < 0` и `origin` вне множества; UNIQUE полного ключа работает →
       `downgrade` чистый → `upgrade` снова; откат отказывает ДО DDL при вставленной строке
       регистра; DDL обеих сторон и тексты CHECK компилируются под `mssql.dialect()`.
-- [ ] T006 Тест суждения моделей↔миграция (в `tests/test_migration_0013_declared_inputs.py`
+- [X] T006 Тест суждения моделей↔миграция (в `tests/test_migration_0013_declared_inputs.py`
       или рядом по канону 0012): литералы CHECK `origin`/`mass_g`, составы UNIQUE и индексов
       из `db.models` совпадают с миграцией до имени.
 

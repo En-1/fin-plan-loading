@@ -887,3 +887,194 @@ class CapturePurgeItem(Base):
         # а не документом.
         Index("ix_capture_purge_item_capture", "capture_id", "run_id"),
     )
+
+
+# ---------------------------------------------------------------------------
+# Регистр объявленных входов (Ш6.1, ADR-0005, фича 019) — редактируемые
+# оператором величины, входящие в расчёт: заголовок версии + строки + аудит.
+# Append-only: правка = новая версия; «действующая» версия определяется
+# потребителем (max id / ссылкой расчёта), флага утверждения нет (FR-030).
+# ---------------------------------------------------------------------------
+
+
+class DeclaredInputBatch(Base):
+    """Заголовок версии объявленных входов (append-only, образец `CaptureBatch`).
+
+    Одна запись = одна партия правок оператора. Идемпотентность несёт `client_ref`
+    (ключ отправки, UNIQUE): повтор того же ключа — идемпотентный ответ существующей
+    версией; того же ключа с другим телом — конфликт 409, не тихая замена. Отпечаток
+    содержимого ключом НЕ является: откат-повтор даёт то же содержимое при другой
+    сделке, и естественный источник уникальности — только клиент (сеанс сохранения).
+    """
+
+    __tablename__ = "declared_input_batch"
+
+    id: Mapped[int] = mapped_column(
+        _bigint_identity(), primary_key=True, autoincrement=True
+    )
+    #: Ключ отправки (сеанс сохранения UI): идемпотентность write-пути.
+    client_ref: Mapped[str] = mapped_column(Unicode(64), nullable=False)
+    #: Сверено с фактически вставленными строками (принцип IV).
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: Де-факто всегда `accepted`: неуспешная публикация записи не создаёт. Поле аудита
+    #: (принцип III) и точка расширения жизненного цикла.
+    status: Mapped[str] = mapped_column(Unicode(20), nullable=False)
+    loaded_at: Mapped[datetime] = mapped_column(
+        _loaded_at_type(), server_default=func.now(), nullable=False
+    )
+    loaded_by: Mapped[str] = mapped_column(Unicode(255), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("client_ref", name="uq_declared_input_batch_client_ref"),
+        Index("ix_declared_input_batch_loaded_at", "loaded_at"),
+    )
+
+
+class DeclaredInputRow(Base):
+    """Строка объявленного входа: согласованный АБСОЛЮТ на полном ключе (immutable).
+
+    Полный ключ = `period × request_period × direction × analytic_group` В РАМКАХ версии.
+    Вторая ось Р-8 (`request_period` — период ПОЛУЧЕНИЯ заявки против периода выпуска
+    `period`) входит в уникальность: иначе перенос (оси различны) не отличим от
+    корректировки остатка (оси равны) — это единственное прочтение, при котором оба
+    механизма живут на одном регистре (Р-1) без коллизии. Новых СПРАВОЧНЫХ измерений
+    нет: направление и группа — те же, что у плана выпуска (Р-8).
+
+    Хранится АБСОЛЮТ согласованного (Р-5): дельта — производная чтения; итоговое число
+    плана не хранится (Р-4). Обе ссылки Р-3 — здесь и ТОЛЬКО здесь: `load_batch` базис
+    не дублирует (решение владельца 2026-11-17 по F18).
+    """
+
+    __tablename__ = "declared_input_row"
+
+    #: FK-часть кластерного PK `(batch_id, row_no)` — по образцу `CaptureRow`: локальность
+    #: «одна версия постранично по порядку» и детерминированная пагинация чтения.
+    batch_id: Mapped[int] = mapped_column(
+        _bigint_identity(),
+        ForeignKey("declared_input_batch.id", name="fk_declared_input_row_batch"),
+        primary_key=True,
+        autoincrement=False,
+    )
+    #: Порядковый номер в ОПУБЛИКОВАННОЙ пачке, с 1.
+    row_no: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    #: Период ВЫПУСКА (первый день месяца — валидация приёма, не CHECK).
+    period: Mapped[date] = mapped_column(Date, nullable=False)
+    #: Вторая ось Р-8: период ПОЛУЧЕНИЯ заявки. NOT NULL всегда: ось явная, «неартикулированной
+    #: в коде она не остаётся»; равенство `period` — корректировка, различие — перенос.
+    request_period: Mapped[date] = mapped_column(Date, nullable=False)
+    direction_code: Mapped[str] = mapped_column(
+        Unicode(50),
+        ForeignKey("dict_plan_direction.code", name="fk_declared_input_row_direction"),
+        nullable=False,
+    )
+    analytic_group_code: Mapped[str] = mapped_column(
+        Unicode(5),
+        ForeignKey(
+            "dict_analytic_group.code", name="fk_declared_input_row_analytic_group"
+        ),
+        nullable=False,
+    )
+    #: АБСОЛЮТ согласованного, грамм, 3 знака — шкала мер захвата (не план-выпуск с его
+    #: 2 знаками): вход и захват описывают одно число одинаково. 0 = «пустой остаток»
+    #: (легален); NULL нет — NULL ≠ 0 живёт в аудите (`old_mass_g`).
+    mass_g: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
+    #: Р-1: `manual` — согласовано человеком; `calculated` — точка расширения (Ш6.1
+    #: пишет только `manual`).
+    origin: Mapped[str] = mapped_column(Unicode(10), nullable=False)
+    #: Р-3 (1/2): слепок витрины факта заявок ЦЕЛИКОМ (какой grain — данные витрины).
+    capture_id: Mapped[int] = mapped_column(
+        _bigint_identity(),
+        ForeignKey("capture_batch.capture_id", name="fk_declared_input_row_capture"),
+        nullable=False,
+    )
+    #: Р-3 (2/2): версия плана-базиса, от которой считался расчётный остаток.
+    load_batch_id: Mapped[int] = mapped_column(
+        _bigint_identity(),
+        ForeignKey("load_batch.id", name="fk_declared_input_row_load_batch"),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        # Нет дублей полного ключа в версии (вторая ось — часть различия строк).
+        UniqueConstraint(
+            "batch_id",
+            "period",
+            "request_period",
+            "direction_code",
+            "analytic_group_code",
+            name="uq_declared_input_row_key",
+        ),
+        # Access-path действующего значения и чтения по кортежу: max(batch_id) по
+        # полному ключу — единственный горячий путь чтения (current_value).
+        Index(
+            "ix_declared_input_row_key",
+            "period",
+            "request_period",
+            "direction_code",
+            "analytic_group_code",
+            "batch_id",
+        ),
+        # Явный путь истории по версии — по образцу ix_plan_output_fact_load_batch.
+        Index("ix_declared_input_row_batch", "batch_id"),
+        CheckConstraint("mass_g >= 0", name="ck_declared_input_row_mass_non_negative"),
+        CheckConstraint(
+            "origin IN ('manual', 'calculated')", name="ck_declared_input_row_origin"
+        ),
+    )
+
+
+class DeclaredInputAudit(Base):
+    """Аудит правки — самодостаточное свидетельство (Р-7), переживает всё.
+
+    Одна запись = одна строка-правка. Согласование живёт ВНЕ системы (решение
+    владельца), поэтому запись несёт ССЫЛКУ на внешнее основание (`external_ref`:
+    письмо/чат/документ), а не делает вид, что основание внутри. `old_mass_g`
+    вычисляет СЕРВЕР до вставки (`current_value`); NULL = «правки не было» (первая
+    правка ключа) — не ноль. Кто/когда — снимками из версии: аудит читается без
+    join-ов и остаётся валиден при любом будущем жизненном цикле заголовка.
+
+    `reverts_batch_id` БЕЗ FK (паттерн `CapturePurgeItem.capture_id`): аудит —
+    свидетельство, связей со строками не тянет.
+    """
+
+    __tablename__ = "declared_input_audit"
+
+    id: Mapped[int] = mapped_column(
+        _bigint_identity(), primary_key=True, autoincrement=True
+    )
+    batch_id: Mapped[int] = mapped_column(
+        _bigint_identity(),
+        ForeignKey("declared_input_batch.id", name="fk_declared_input_audit_batch"),
+        nullable=False,
+    )
+    # --- снимок полного ключа правки ----------------------------------------------------
+    period: Mapped[date] = mapped_column(Date, nullable=False)
+    request_period: Mapped[date] = mapped_column(Date, nullable=False)
+    direction_code: Mapped[str] = mapped_column(Unicode(50), nullable=False)
+    analytic_group_code: Mapped[str] = mapped_column(Unicode(5), nullable=False)
+    #: NULL — правки не было (первая); NULL ≠ 0: ноль — согласованный «пустой остаток».
+    old_mass_g: Mapped[Decimal | None] = mapped_column(Numeric(18, 3), nullable=True)
+    #: = строке версии (снимок на момент правки).
+    new_mass_g: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
+    #: Р-7: ссылка на ВНЕШНЕЕ согласование.
+    external_ref: Mapped[str] = mapped_column(Unicode(400), nullable=False)
+    #: Откат: версия, чья правка возвращается. NULL у обычной правки.
+    reverts_batch_id: Mapped[int | None] = mapped_column(_bigint_identity(), nullable=True)
+    loaded_at: Mapped[datetime] = mapped_column(
+        _loaded_at_type(), server_default=func.now(), nullable=False
+    )
+    loaded_by: Mapped[str] = mapped_column(Unicode(255), nullable=False)
+
+    __table_args__ = (
+        # Цепочка правок по полному ключу — главный запрос разбора расхождений
+        # («почему план 1,5» — Р-4): свежие первыми по (batch_id).
+        Index(
+            "ix_declared_input_audit_key",
+            "period",
+            "request_period",
+            "direction_code",
+            "analytic_group_code",
+            "batch_id",
+        ),
+        Index("ix_declared_input_audit_batch", "batch_id"),
+    )

@@ -3,7 +3,8 @@
 ```text
 БАЗА: c218e59 (записана первым действием окна; инкремент для гейтов — c218e59..HEAD)
 ФАЗА: реализация, завершена
-SHA: <заполняется после коммита; см. СОСТАВ КОММИТА — коммит один>
+SHA: 0cc56fd — коммит реализации (инкремент для гейтов — c218e59..HEAD; за ним идёт
+     технический коммит удаления случайного файла .git-commit-msg.txt, в диф не входит по существу)
 ТЕСТЫ: .venv\Scripts\python.exe -m pytest -q -m "not slow" -> 860 passed / 0 skipped, 11 deselected
   SKIP: скипов нет. DESELECT — маркер slow, неизменен с 019: test_capture_load_volume ×7
         (parsing_throughput, weekly_capture_is_published_whole, all_rows_are_readable_back_in_order,

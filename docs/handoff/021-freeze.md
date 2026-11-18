@@ -20,7 +20,7 @@ SHA РЕАЛИЗАЦИИ: c7eba63 (feat-коммит кода+тестов; ди
   (`src/db/models.py`), пишется в `_open_run` из `plan.balances_limit`
   (`src/app/capture/purge.py`); `delete_version`-прогон — NULL; бэкфилла нет; роутер и
   `PurgeOutcome` не тронуты (лимит уже несли), точка чтения журнала через API не заводилась.
-- **REQ-4** миграция `0014_capture_purge_run_balances_limit`: ADD COLUMN nullable,
+- **REQ-4** миграция `0014_purge_run_balances_limit` (первоначальный id был длиннее — см. «ГРАБЛИ — волна после PASS»): ADD COLUMN nullable,
   обратимая, guard отката ДО DDL при живых значениях (канон 0011/0013), литералы
   `TABLE_NAME`/`COLUMN_NAME` сверены с моделью тестом (тройная сверка состав/тип/nullable
   + компиляция типа под `mssql.dialect()`).
@@ -72,7 +72,7 @@ test_migration_and_models_describe_the_same_journal` (исключение `bala
 ## СОСТАВ КОММИТА
 
 `src/app/capture/{retention,models,purge}.py`, `src/db/models.py`,
-`migrations/versions/0014_capture_purge_run_balances_limit.py`,
+`migrations/versions/0014_purge_run_balances_limit.py`,
 `tests/fixtures_capture.py` (+`pin_by_declared_input`), `tests/test_capture_retention.py`,
 `tests/test_capture_purge_delete.py`, `tests/test_capture_purge_audit.py`,
 `tests/test_migration_0014_purge_run_balances_limit.py`,
@@ -122,3 +122,35 @@ test_migration_and_models_describe_the_same_journal` (исключение `bala
 - `[Δ]`-малое: миграция 0014 + запись в БД + поведение ретенции → `verify + review` оба.
 - Мутационное зондирование/adversarial — задачи реализации из tasks.md 019 не для этого
   окна (в брифе 021 их нет).
+
+## ГРАБЛИ — волна после PASS (деплой-отказ 18.11.2026)
+
+**Факт.** Живой деплой миграции 0014 упал: revision id
+`0014_capture_purge_run_balances_limit` (38 симв.) длиннее боевой колонки
+`alembic_version.version_num` VARCHAR(32) — MS SQL ошибка 2628 (усечение) на
+UPDATE версии, транзакция миграции откатилась целиком. Контур остался на
+`0013_declared_inputs`, колонки `balances_limit` в `capture_purge_run` в бою нет
+(проверено запросом). SQLite длину VARCHAR не форсирует — потому юнит-тесты были
+зелёными и оба гейта дали PASS круг 1 (код `c7eba63`): дефект класса «длина
+идентификатора», на встраиваемой БД невидимый.
+
+**Состав волны (правка после PASS; перезапуск гейтов — за планирующим чатом):**
+
+1. Миграция 0014: revision id `0014_capture_purge_run_balances_limit` →
+   `0014_purge_run_balances_limit` (29 симв. ≤ 32), файл переименован
+   соответственно (id = имя файла, стиль проекта); `down_revision` не тронут
+   (`0013_declared_inputs`); других ссылок на старое имя в коде нет (поиск по
+   репо; упоминания в вердиктах `docs/gates/021-*.md` — история на SHA `c7eba63`,
+   не правились).
+2. `tests/test_migration_0014_purge_run_balances_limit.py` — загрузчик `_load`
+   переведён на новое имя файла (строка 43); имя файла теста не менялось.
+3. Регресс-тест класса `test_all_revision_ids_fit_alembic_version_column`: все
+   `revision` и `down_revision` во всех файлах `migrations/versions/*.py` ≤ 32
+   симв. (граница боевой `version_num`), assert называет файл-нарушитель.
+
+**Число зелёных после волны:** 872 = 871 (база, см. «Состав числа» выше) + 1
+новый тест длины; 11 deselected — прежние slow (окно 019), 0 skipped.
+`ruff check src tests migrations` — чисто.
+
+**SHA волны:** d142043 (`fix(021)`; диф волны `c7eba63..d142043` — только миграция 0014
+и её тесты).

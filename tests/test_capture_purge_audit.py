@@ -88,20 +88,38 @@ async def test_run_with_nothing_to_delete_is_still_recorded(
     assert runs[0].mode == MODE_REAL
     assert runs[0].finished_at is not None, "завершённый прогон обязан быть закрыт"
     assert (runs[0].versions_purged, runs[0].versions_skipped, runs[0].rows_deleted) == (0, 0, 0)
+    # Ш6.2: применённый лимит balances фиксируется и при запросе без явных лимитов —
+    # значение взято из настроек, но в журнале лежит ЗНАЧЕНИЕ, а не ссылка на них.
+    assert runs[0].balances_limit == 6
 
 
 async def test_run_records_applied_rule_by_value(planning_client, auth_headers, session) -> None:
-    """Применённые лимиты хранятся ЗНАЧЕНИЯМИ: через полгода настройка будет уже другой."""
+    """Применённые лимиты хранятся ЗНАЧЕНИЯМИ: через полгода настройка будет уже другой.
+
+    `balances_limit` — с Ш6.2 (бэклог 017): журнал отвечает «каким правилом сработал
+    прогон» и для третьей гранулярности, а не только в HTTP-ответе момента.
+    """
     await seed_versions(session, 4, GRAIN_SUMMARY, rows_each=4)
 
     await planning_client.post(
         RETENTION_URL,
         headers=auth_headers,
-        json={"summary_limit": 2, "detail_limit": 1, "chunk_rows": 7, "confirm": True},
+        json={
+            "summary_limit": 2,
+            "detail_limit": 1,
+            "balances_limit": 4,
+            "chunk_rows": 7,
+            "confirm": True,
+        },
     )
 
     run = (await _runs(session))[0]
-    assert (run.summary_limit, run.detail_limit, run.chunk_rows) == (2, 1, 7)
+    assert (run.summary_limit, run.detail_limit, run.balances_limit, run.chunk_rows) == (
+        2,
+        1,
+        4,
+        7,
+    )
     assert run.requested_by == "user@karatov.co", "автор — из токена, не из запроса"
 
 

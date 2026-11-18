@@ -803,9 +803,12 @@ class CapturePurgeRun(Base):
     #: Из токена; клиент задать не может (принцип III, аудируемость).
     requested_by: Mapped[str] = mapped_column(Unicode(255), nullable=False)
     #: Фактически применённые лимиты. NULL для `delete_version`: там правила нет, есть
-    #: решение человека по конкретному идентификатору.
+    #: решение человека по конкретному идентификатору. `balances_limit` появился позже
+    #: остальных (миграция 0014): NULL у прогонов до Ш6.2 — это «правило balances ещё
+    #: не фиксировалось», а не «фиксировалось пустым».
     summary_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     detail_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    balances_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     chunk_rows: Mapped[int] = mapped_column(Integer, nullable=False)
     #: Итоги. NULL до финализации — вместе с `finished_at`.
     versions_purged: Mapped[int | None] = mapped_column(Integer, nullable=True)

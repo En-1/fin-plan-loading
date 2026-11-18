@@ -128,6 +128,7 @@ async def _open_run(
         requested_by=requested_by,
         summary_limit=plan.summary_limit,
         detail_limit=plan.detail_limit,
+        balances_limit=plan.balances_limit,
         chunk_rows=plan.chunk_rows,
     )
     session.add(run)
@@ -293,8 +294,9 @@ async def execute_plan(
         # НЕ открываем прогон: журнал фиксирует прогоны, а этот не состоялся.
         candidate = plan.skipped[0]
         raise CapturePinnedError(
-            f"Версия {candidate.capture_id} закреплена: на неё ссылаются загрузки плана "
-            f"{', '.join(str(i) for i in candidate.version.pinned_refs)}",
+            f"Версия {candidate.capture_id} закреплена: на неё ссылаются загрузки плана"
+            f" и/или версии регистра входов"
+            f" {', '.join(str(i) for i in candidate.version.pinned_refs)}",
             capture_id=candidate.capture_id,
             load_batch_ids=candidate.version.pinned_refs,
         )

@@ -398,6 +398,68 @@ async def pin_version(session, capture_id: int, *, count: int = 1) -> list[int]:
     return created
 
 
+async def pin_by_declared_input(
+    session, capture_id: int, *, count: int = 1, direction_code: str = "Розница"
+) -> list[int]:
+    """Закрепить версию строкой регистра объявленных входов (Ш6.2, Р-6).
+
+    Второй источник закреплённости после `pin_version`: партия правки
+    (`declared_input_batch`) с одной строкой, чья ссылка Р-3 ведёт на `capture_id`.
+    Каждая партия несёт и базисный `load_batch` (ссылка Р-3 вторая, NOT NULL) — с
+    `capture_id=None`, чтобы базис сам не пиннил ничего: тест изолирует один источник.
+
+    Полный ключ строки фиксирован; `count` порождает несколько НЕЗАВИСИМЫХ партий
+    правок одного ключа — история корректировок, где каждая версия ссылается на свой
+    слепок (сценарий Р-6: согласовывались в разное время на разных данных).
+    """
+    from datetime import date as _date
+    from decimal import Decimal as _Decimal
+
+    from db.models import DeclaredInputBatch, DeclaredInputRow, LoadBatch
+
+    created: list[int] = []
+    for index in range(count):
+        basis = LoadBatch(
+            loaded_at=datetime(2026, 9, 1, 8, index),
+            loaded_by="operator@karatov.co",
+            source_file="ФинПланОп26.xlsx",
+            param_year=2026,
+            param_plan_kind="Оперативный",
+            row_count=10,
+            status="succeeded",
+            capture_id=None,
+            mapping_version="v1",
+        )
+        session.add(basis)
+        await session.flush()
+        batch = DeclaredInputBatch(
+            client_ref=f"retention-pin-{capture_id}-{index}",
+            row_count=1,
+            status="accepted",
+            loaded_at=datetime(2026, 9, 1, 9, index),
+            loaded_by="operator@karatov.co",
+        )
+        session.add(batch)
+        await session.flush()
+        session.add(
+            DeclaredInputRow(
+                batch_id=batch.id,
+                row_no=1,
+                period=_date(2026, 12, 1),
+                request_period=_date(2026, 12, 1),
+                direction_code=direction_code,
+                analytic_group_code="00001",
+                mass_g=_Decimal("1500.000"),
+                origin="manual",
+                capture_id=capture_id,
+                load_batch_id=basis.id,
+            )
+        )
+        created.append(batch.id)
+    await session.commit()
+    return created
+
+
 async def registry_snapshot(session) -> dict[str, Any]:
     """Снимок состояния регистра для сверки «до/после».
 

@@ -33,7 +33,12 @@ from app.capture.models import (
     STATUS_PURGED,
 )
 from db.models import CaptureBatch, CaptureRow
-from tests.fixtures_capture import pin_version, registry_snapshot, seed_versions
+from tests.fixtures_capture import (
+    pin_by_declared_input,
+    pin_version,
+    registry_snapshot,
+    seed_versions,
+)
 
 RETENTION_URL = "/api/v1/fin-plan/capture/retention"
 
@@ -171,6 +176,61 @@ async def test_pinned_version_survives_retention(planning_client, auth_headers, 
     assert skipped[0]["pinned_refs"] == len(load_batch_ids) == 2
     assert report["versions_skipped"] == 1
     assert report["versions_purged"] == 2, "две остальные истёкшие всё равно очищены"
+
+
+async def test_declared_input_pins_version_beyond_limit(
+    planning_client, auth_headers, session
+) -> None:
+    """Р-6 (Ш6.2/REQ-1): слепок, на который ссылается строка регистра входов, переживает ретенцию.
+
+    Та же защита, что у загрузок плана (SC-003), но источник ДРУГОЙ — строка правки
+    несёт ссылку Р-3 на слепок. Мотив Р-6: детальный слой живёт ~неделю, и без пиннинга
+    согласованная корректировка старше недели теряла бы слепок, на котором
+    согласовывалась.
+    """
+    daily = await seed_versions(session, 63, GRAIN_SUMMARY, rows_each=4)
+    pinned_id = daily[1]  # 62-я по свежести — заведомо за лимитом 60
+    batch_ids = await pin_by_declared_input(session, pinned_id)
+
+    report = await _run(planning_client, auth_headers, confirm=True)
+
+    rows = await _rows_by_version(session)
+    assert rows[pinned_id] == 4, "строки слепка согласованной правки не удаляются"
+    assert (await _statuses(session))[pinned_id] == STATUS_ACCEPTED
+
+    skipped = [item for item in report["items"] if item["action"] == ACTION_SKIPPED]
+    assert [item["capture_id"] for item in skipped] == [pinned_id]
+    assert skipped[0]["skip_reason"] == SKIP_REASON_PINNED
+    assert skipped[0]["pinned_refs"] == len(batch_ids) == 1, "закрепитель назван в отчёте"
+    assert report["versions_skipped"] == 1
+    assert report["versions_purged"] == 2, "две прочие истёкшие всё равно очищены"
+
+
+async def test_superseded_declared_input_still_pins_its_snapshot(
+    planning_client, auth_headers, session
+) -> None:
+    """REQ-2: пиннится и историческая (superseded) строка регистра, не только действующая.
+
+    Две правки одного полного ключа согласованы от РАЗНЫХ слепков; действующая —
+    вторая. Фильтр «только current» оставил бы первую без слепка-основания: слепок
+    удалился бы, а строка регистра продолжала ссылаться на него (Р-3). Строки
+    регистра не удаляются никогда — значит, и слепки не должны (договорённость Ш6.2 №2).
+    """
+    daily = await seed_versions(session, 64, GRAIN_SUMMARY, rows_each=4)
+    old_snapshot, new_snapshot = daily[1], daily[2]  # обе за лимитом 60
+    await pin_by_declared_input(session, old_snapshot)  # историческая правка
+    await pin_by_declared_input(session, new_snapshot)  # действующая правка того же ключа
+
+    report = await _run(planning_client, auth_headers, confirm=True)
+
+    rows = await _rows_by_version(session)
+    assert rows[old_snapshot] == 4 and rows[new_snapshot] == 4, "закреплены ОБА слепка"
+    skipped = sorted(
+        item["capture_id"] for item in report["items"] if item["action"] == ACTION_SKIPPED
+    )
+    assert skipped == sorted([old_snapshot, new_snapshot])
+    assert report["versions_skipped"] == 2
+    assert report["versions_purged"] == 2, "незакреплённые истёкшие очищены как обычно"
 
 
 async def test_second_run_deletes_nothing_more(planning_client, auth_headers, session) -> None:

@@ -31,7 +31,12 @@ from app.capture.models import (
     OPERATION_DELETE_VERSION,
 )
 from db.models import CaptureBatch, CapturePurgeItem, CapturePurgeRun, CaptureRow
-from tests.fixtures_capture import pin_version, registry_snapshot, seed_versions
+from tests.fixtures_capture import (
+    pin_by_declared_input,
+    pin_version,
+    registry_snapshot,
+    seed_versions,
+)
 
 BATCHES_URL = "/api/v1/fin-plan/capture/batches"
 RETENTION_URL = "/api/v1/fin-plan/capture/retention"
@@ -130,6 +135,48 @@ async def test_pinned_version_cannot_be_deleted(planning_client, auth_headers, s
     assert await registry_snapshot(session) == snapshot
     # Прогон не состоялся, поэтому и записи о нём нет: журнал фиксирует прогоны.
     assert await _count(session, CapturePurgeRun) == 0
+
+
+async def test_declared_input_pinned_version_cannot_be_deleted(
+    planning_client, auth_headers, session
+) -> None:
+    """Ш6.2 (ОВ2): 409-цепочка одна для всех источников пиннинга — строка регистра
+    входов держит версию так же, как загрузка плана. Ссылка Р-3 означает: из этого
+    слепка считался остаток согласованной правки, удалять версию из-под неё нельзя.
+    """
+    ids = await seed_versions(session, 2, GRAIN_SUMMARY, rows_each=5)
+    victim = ids[0]
+    batch_ids = await pin_by_declared_input(session, victim)
+    snapshot = await registry_snapshot(session)
+
+    response = await planning_client.delete(
+        _delete_url(victim), headers=auth_headers, params={"confirm": True}
+    )
+
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["error"] == "capture_pinned"
+    assert detail["capture_id"] == victim
+    # Поле смешивает источники без различения (решение ОВ1): id версии правки названы
+    # тем же полем, что id загрузок плана.
+    assert detail["load_batch_ids"] == batch_ids
+    assert await registry_snapshot(session) == snapshot
+    # Прогон не состоялся, поэтому и записи о нём нет: журнал фиксирует прогоны.
+    assert await _count(session, CapturePurgeRun) == 0
+
+
+async def test_delete_version_run_carries_null_limits(
+    planning_client, auth_headers, session
+) -> None:
+    """Ш6.2/REQ-3: у явного удаления правила нет — все три лимита NULL, включая balances."""
+    ids = await seed_versions(session, 2, GRAIN_SUMMARY, rows_each=4)
+
+    await planning_client.delete(
+        _delete_url(ids[0]), headers=auth_headers, params={"confirm": True}
+    )
+
+    run = (await session.execute(select(CapturePurgeRun))).scalars().one()
+    assert (run.summary_limit, run.detail_limit, run.balances_limit) == (None, None, None)
 
 
 async def test_delete_without_confirmation_is_a_preview(

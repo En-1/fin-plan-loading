@@ -235,7 +235,10 @@ def test_migration_and_models_describe_the_same_journal(migrated_db, tmp_path) -
         # миграций, а этот тест — состояние после пятой. Без исключения он краснел бы при
         # каждом следующем расширении таблицы, проверяя не своё поведение, а календарь (тот же
         # канон, что `added_after_0004` в `tests/test_migration_0004_capture.py`).
-        added_after_0005 = {"capture_purge_item": {"checksum_mass_fine_g"}}  # F8.4, миграция 0010
+        added_after_0005 = {
+            "capture_purge_item": {"checksum_mass_fine_g"},  # F8.4, миграция 0010
+            "capture_purge_run": {"balances_limit"},  # Ш6.2, миграция 0014
+        }
         migration_snapshot = _schema_snapshot(migrated_engine, NEW_TABLES)
         models_snapshot = _schema_snapshot(models_engine, NEW_TABLES)
         for table, added in added_after_0005.items():

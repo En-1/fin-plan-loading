@@ -40,7 +40,7 @@ def _load(filename: str) -> ModuleType:
     return module
 
 
-MIGRATION_0014 = _load("0014_capture_purge_run_balances_limit.py")
+MIGRATION_0014 = _load("0014_purge_run_balances_limit.py")
 
 TARGET = MIGRATION_0014.revision
 PREVIOUS = "0013_declared_inputs"
@@ -200,3 +200,28 @@ def test_column_literals_match_the_models() -> None:
     # поэтому проверка здесь, а не на схеме выше). `INTEGER` — каноническая компиляция
     # sa.Integer под mssql, синоним INT в T-SQL.
     assert str(column.type.compile(mssql.dialect())) == "INTEGER"
+
+
+def test_all_revision_ids_fit_alembic_version_column() -> None:
+    """Все revision id и down_revision во всех миграциях ≤ 32 символов.
+
+    Граница 32 — фактическая длина боевой колонки `alembic_version.version_num`
+    VARCHAR(32) на MS SQL. Деплой-отказ 18.11.2026: revision id
+    `0014_capture_purge_run_balances_limit` (38 симв.) длиннее колонки — MS SQL
+    ошибка 2628 (усечение) на UPDATE версии, транзакция миграции откатилась,
+    контур остался на 0013, колонки `balances_limit` в бою нет. SQLite длину
+    VARCHAR не форсирует, поэтому юнит-тесты этого дефекта не видят — класс
+    ловим здесь, по всем файлам, с именем нарушителя в assert.
+    """
+    limit = 32
+    offenders: list[str] = []
+    for path in sorted(VERSIONS_DIR.glob("*.py")):
+        module = _load(path.name)
+        if len(module.revision) > limit:
+            offenders.append(f"{path.name}: revision={module.revision} ({len(module.revision)})")
+        down = module.down_revision
+        if down is not None and len(down) > limit:
+            offenders.append(f"{path.name}: down_revision={down} ({len(down)})")
+    assert not offenders, (
+        "revision id длиннее alembic_version.version_num VARCHAR(32): " + "; ".join(offenders)
+    )

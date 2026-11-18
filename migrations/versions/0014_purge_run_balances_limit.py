@@ -24,7 +24,7 @@ balances ещё не фиксировалось», это отдельное с�
 **ГРАБЛЯ 10635 (`ONLINE = ON` после `UPDATE` при LOB) НЕ ПРИМЕНЯЕТСЯ:** миграция не
 содержит `UPDATE` и не перестраивает индексы.
 
-Revision ID: 0014_capture_purge_run_balances_limit
+Revision ID: 0014_purge_run_balances_limit
 Revises: 0013_declared_inputs
 Create Date: 2026-11-18
 """
@@ -36,7 +36,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.engine import Connection
 
-revision: str = "0014_capture_purge_run_balances_limit"
+revision: str = "0014_purge_run_balances_limit"
 down_revision: str | None = "0013_declared_inputs"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

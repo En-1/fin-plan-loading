@@ -10,11 +10,11 @@
    Токены развивают Mantine v7 light (см. specs/023-e2-design/design/spec.md §7).
    ============================================================ */
 :root{
-  --ink:#212529; --muted:#5c5f66; --null-c:#adb5bd; --dim:#868e96;
+  --ink:#212529; --muted:#5c5f66; --null-c:#5c5f66; --dim:#5c5f66;
   --accent:#1c7ed6; --accent-bg:#e7f5ff; --accent-hov:#1971c2;
   --draft-bg:#fff9db; --draft-bd:#f5c518; --draft-bd2:#e9a700;
   --transfer:#0b7285; --transfer-bg:#e3fafc;
-  --danger:#c92a2a; --danger-bg:#fff5f5; --warn:#d9480f; --warn-bg:#fff4e6;
+  --danger:#c92a2a; --danger-bg:#fff5f5; --warn:#bf4a08; --warn-bg:#fff4e6;
   --ok:#2b8a3e; --ok-bg:#ebfbee;
   --line:#dee2e6; --line-soft:#e9ecef; --bg:#f8f9fa; --card:#fff;
   --row-h:36px; --header-h:56px; --nav-w:240px;
@@ -47,7 +47,6 @@ button{font:inherit}
 .nav a.on{background:var(--accent-bg);color:var(--accent-hov);font-weight:600}
 .main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;padding:16px 20px 0;gap:12px}
 .main>*{flex:0 0 auto}
-.scrollhost{flex:1 1 auto;min-height:0;overflow-y:auto}
 
 /* ---------- заголовок страницы и месяц ---------- */
 .pagehead{display:flex;align-items:baseline;justify-content:space-between;gap:16px}
@@ -332,7 +331,7 @@ kbd{background:#e9ecef;border:1px solid #ced4da;border-bottom-width:2px;border-r
       <div class="full"><label>Основание согласования (Р-7)</label><input type="text" id="tr-ref" placeholder="письмо/чат/документ — обязательно"></div>
       <div class="full ferr" id="tr-err"></div>
     </div>
-    <div class="hint" style="font-size:11.5px;color:#868e96">Строка появится в выбранном периоде выпуска с бейджем переноса.</div>
+    <div class="hint" style="font-size:11.5px;color:var(--dim)">Строка появится в выбранном периоде выпуска с бейджем переноса.</div>
     <div class="btnrow">
       <button class="btn" type="button" onclick="dlgT.close()">Отмена</button>
       <button class="btn primary" type="button" id="tr-ok">Создать черновик переноса</button>
@@ -439,7 +438,6 @@ function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a
 let R=mulberry32(20261119);
 const fmt3=n=>n==null?"":n.toLocaleString("ru-RU",{minimumFractionDigits:3,maximumFractionDigits:3});
 const fmt0=n=>n==null?"":n.toLocaleString("ru-RU");
-const fmtK=n=>n==null?"—":fmt3(n);
 const kg3=g=>Math.round(g)/1000; // граммы → кг, 3 знака
 const MONTHS=[
  {id:"2026-11-01",m:"Ноябрь 2026",s:"ноя"},
@@ -646,7 +644,7 @@ function renderTable(){const wrap=$("#tblwrap"),scroll=$("#tblscroll"),head=$("#
   drawSlice(rows,0);updateCount();}
 function drawSlice(rows,start){const tb=$("#tb");if(!tb)return;visStart=start;
   const RH=36;const end=Math.min(rows.length,start+Math.ceil($("#tblscroll").clientHeight/RH)+OVERSCAN);
-  let h="";for(let i=start;i<end;i++)h+=rowHtml(rows[i],i);
+  let h="";for(let i=start;i<end;i++)h+=rowHtml(rows[i]);
   tb.innerHTML=`<tr style="height:${start*RH}px;visibility:hidden"><td colspan="10"></td></tr>${h}
    <tr style="height:${Math.max(0,(rows.length-end)*RH)}px;visibility:hidden"><td colspan="10"></td></tr>`;}
 function rowHtml(r){const d=derive(r);const m=mOf(r.period),mr=mOf(r.req);
@@ -660,16 +658,15 @@ function rowHtml(r){const d=derive(r);const m=mOf(r.period),mr=mOf(r.req);
   const restTd=d.calcRest==null?`<td class="num"><span class="nul" title="Не хватает операнда: базис или факт отсутствует">—</span></td>`
     :`<td class="num calc">${fmt3(d.calcRest)}</td>`;
   let corrTd;
-  if(draft){const lbl=draft.type==="transfer"?`${fmt3(draft.mass)}`:`${fmt3(draft.mass)}`;
-    corrTd=`<td class="num"><button type="button" class="cellcorr" data-k="${esc(r.key)}" data-act="edit" title="Черновик: клик — изменить, ✕ — снять"><span class="badge dr">черновик</span> ${lbl}</button></td>`;}
+  if(draft){corrTd=`<td class="num"><button type="button" class="cellcorr" data-k="${esc(r.key)}" data-act="edit" title="Черновик: клик — изменить, ✕ — снять"><span class="badge dr">черновик</span> ${fmt3(draft.mass)}</button></td>`;}
   else if(d.c){corrTd=`<td class="num"><button type="button" class="cellcorr savedmark" data-k="${esc(r.key)}" data-act="edit" title="Действующая корректировка · ${esc(d.c.ref)}"><span class="dot"></span>${fmt3(d.c.mass)}</button></td>`;}
   else{corrTd=`<td class="num"><button type="button" class="cellcorr" data-k="${esc(r.key)}" data-act="edit" title="Корректировка не задана — задать"><span class="ghost">не задана</span></button></td>`;}
   const itogTd=d.itog!=null?`<td class="num itog">${fmt3(d.itog)}</td>`
     :(r.req!==r.period?`<td class="num"><span class="q" title="Итог переноса в периоде выпуска — предмет свёртки (вопрос Q6 спеки): масса ${fmt3(d.corr)} ждёт решения расчёта">?</span></td>`
     :(d.partial?`<td class="num"><span class="q" title="Итог не собирается: не хватает операнда (факт или остаток). См. вопрос Q3 в спеке">?</span></td>`
     :`<td class="num"><span class="nul" title="Нет операндов — итог не определён">—</span></td>`));
-  return`<tr class="${draft?"draft":""} ${r.req!==r.period?"transfer":""}" tabindex="0" data-k="${esc(r.key)}" data-rowidx="${activeRows().indexOf(r)}"
-    onkeydown="rowKey(event,this)" onclick="openDrawerByKey('${esc(r.key)}')">
+  return`<tr class="${draft?"draft":""} ${r.req!==r.period?"transfer":""}" tabindex="0" data-k="${esc(r.key)}"
+    onkeydown="rowKey(event,this)" onclick="rowClick(event,'${esc(r.key)}')">
    <td class="l">${m.m}</td><td class="l reqcell">${reqCell}</td>
    <td class="l">${esc(r.dir)}</td><td class="l mut">${r.gc} · ${esc(r.gn)}</td>
    ${basisTd}${factTd}${restTd}${corrTd}${itogTd}
@@ -690,6 +687,7 @@ $("#tblscroll").addEventListener("scroll",()=>{const rows=visibleRows();if(!rows
   if(start!==visStart)drawSlice(rows,start);});
 function rowKey(e,tr){if(e.key==="Enter"){openDrawerByKey(tr.dataset.k);}
   if(e.key==="e"||e.key==="у"){const btn=tr.querySelector("button[data-act=edit]");if(btn)openPopover(tr.dataset.k,btn);}}
+function rowClick(e,k){if(e.target.closest("button[data-act]"))return;openDrawerByKey(k);}
 
 /* ================= поповер правки ================= */
 let popKey=null;
@@ -721,8 +719,7 @@ $("#pop-ok").onclick=()=>{const r=findRow(popKey);if(!r)return;
   const prev=r.declared?r.declared.mass:null;
   S.drafts.set(popKey,{type:"corr",mass,ref,prevMass:prev});
   closePopover();renderTable();renderPreview();
-  toast("Черновик правки добавлен. Итог пересчитан — см. предпросмотр.","");
-  announce(`Корректировка ${fmt3(mass)} кг, итог периода обновлён`);};
+  toast("Черновик правки добавлен. Итог пересчитан — см. предпросмотр.","");};
 document.addEventListener("click",e=>{const p=$("#pop");
   if(p.classList.contains("show")&&!p.contains(e.target)&&!e.target.closest("button[data-act=edit]"))closePopover();});
 document.addEventListener("keydown",e=>{
@@ -737,8 +734,7 @@ function openTransfer(k){const r=findRow(k);if(!r)return;trKey=k;
   $("#tr-from").value=`${mOf(r.req).m}`;
   const d=derive(r);
   $("#tr-mass").value=String(d.calcRest!=null?d.calcRest:(r.fact!=null?r.fact:0)).replace(".",",");
-  const to=$("#tr-to");to.innerHTML=MONTHS.map(m=>`<option value="${m.id}">${m.m}</option>`).join("")
-   +(MONTHS.every(m=>m.id!==r.req)?"":`<option value="${r.req}">— как сейчас —</option>`);
+  const to=$("#tr-to");to.innerHTML=MONTHS.map(m=>`<option value="${m.id}">${m.m}</option>`).join("");
   to.value=MONTHS[Math.min(MONTHS.length-1,MONTHS.findIndex(m=>m.id===r.period)+1)].id;
   $("#tr-ref").value="";$("#tr-err").textContent="";
   dlgT.showModal();$("#tr-mass").focus();$("#tr-mass").select();}
@@ -757,8 +753,7 @@ $("#tr-ok").onclick=()=>{const r=findRow(trKey);if(!r)return;
   const idx=MONTHS.findIndex(m=>m.id===to);
   if(idx>=0&&idx!==S.monthIdx){S.monthIdx=idx;S.fDir="";S.fGrp="";S.fQ="";renderFilters();}
   renderTable();renderPreview();
-  toast(`Черновик переноса: заявка ${mOf(r.req).s} → выпуск ${mOf(to).s}, ${fmt3(mass)} кг. Строка появилась в «${mOf(to).m}».`,"");
-  announce(`Перенос ${fmt3(mass)} кг в ${mOf(to).m}`);};
+  toast(`Черновик переноса: заявка ${mOf(r.req).s} → выпуск ${mOf(to).s}, ${fmt3(mass)} кг. Строка появилась в «${mOf(to).m}».`,"");};
 
 /* ================= дровер: детали + аудит ================= */
 let drawerKey=null;
@@ -829,7 +824,7 @@ function renderPreview(){const agg=summary(true);
     <div class="pstat"><span class="k">факт</span><span class="v">${fmt3(agg.fact)}</span></div>
     <div class="pstat"><span class="k">скорр. остаток</span><span class="v">${fmt3(+(agg.itog-agg.fact).toFixed(3))}</span></div>
     <div class="pstat"><span class="k">итог</span><span class="v it">${fmt3(agg.itog)}${agg.partial?` <span class="q" title="Итог не собран по ${agg.partial} строкам — не хватает операндов (Q3)">+${agg.partial}?</span>`:""}</span></div>
-    <div class="pstat"><span class="k">Δ к базису</span><span class="v"><span class="delta ${dl<0?"neg":"pos"}">${dl>0?"+":""}${fmt3(dl)}</span></span></div>
+    <div class="pstat"><span class="k">Δ к базису</span><span class="v"><span class="delta ${dl<0?"neg":(dl>0?"pos":"")}">${dl>0?"+":""}${fmt3(dl)}</span></span></div>
     <div class="pstat"><span class="k">строк / с правкой / черновиков</span><span class="v">${fmt0(agg.n)} / ${fmt0(agg.edited)} / ${fmt0(agg.drafts)}</span></div>
    </div>
    <button class="btn" type="button" id="pv-cancel" ${S.drafts.size?"":"disabled"}>Отменить черновики</button>
@@ -839,8 +834,6 @@ function renderPreview(){const agg=summary(true);
   $("#pv-cancel").onclick=()=>{$("#cn-n").textContent=S.drafts.size;dlgCancel.showModal();};}
 $("#cn-ok").onclick=()=>{S.drafts.clear();dlgCancel.close();renderTable();renderPreview();
   toast("Черновики сняты. Сохранённые корректировки не тронуты.","");};
-let lastAnnounced="";
-function announce(t){if(t===lastAnnounced)return;lastAnnounced=t;}
 
 /* ================= сохранение ================= */
 function openSave(){const aggBefore=summary(false);const aggAfter=summary(true);
@@ -858,7 +851,7 @@ function openSave(){const aggBefore=summary(false);const aggAfter=summary(true);
   $("#sv-ba").innerHTML=`<div class="ba"><div class="k" style="font-size:11.5px;color:var(--muted)">сейчас (по сохранённым)</div>
     <div class="n">${fmt3(aggBefore.itog)}</div></div><div class="arrow">→</div>
    <div class="ba after"><div class="k" style="font-size:11.5px;color:var(--muted)">после сохранения</div>
-    <div class="n">${fmt3(aggAfter.itog)} <span style="font-size:12px" class="${delta<0?"delta neg":"delta pos"}">${delta>0?"+":""}${fmt3(delta)}</span></div></div>`;
+    <div class="n">${fmt3(aggAfter.itog)} <span style="font-size:12px" class="delta ${delta<0?"neg":(delta>0?"pos":"")}">${delta>0?"+":""}${fmt3(delta)}</span></div></div>`;
   $("#sv-ref").textContent=nextClientRef();
   $("#sv-cap").textContent=S.operands.capture.id;$("#sv-ver").textContent=S.declBatchNext;
   $("#sv-fail").style.display="none";$("#sv-ok").disabled=false;
@@ -886,8 +879,7 @@ $("#sv-ok").onclick=()=>{$("#sv-ok").disabled=true;$("#sv-cancel").disabled=true
     const batch=S.declBatchNext++;const plan=S.planVerNext++;
     S.lastSave={batch,plan,at:new Date().toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"}),ref:S.lastClientRef};
     S.drafts.clear();dlgSave.close();renderTable();renderPreview();
-    toast(`<b>Сохранено.</b> Версия правок #${batch} (${S.lastSave.at}), записан план v${plan} от слепка #${S.operands.capture.id}.`,"ok");
-    announce("План сохранён");},800);};
+    toast(`<b>Сохранено.</b> Версия правок #${batch} (${S.lastSave.at}), записан план v${plan} от слепка #${S.operands.capture.id}.`,"ok");},800);};
 $("#crf-ok").onclick=()=>{dlgCrf.close();S.declBatchNext++;toast("Новая пачка начата: новый ключ отправки. Черновики на месте — проверьте состав и сохраните.","");};
 $("#stale-ok").onclick=()=>{dlgStale.close();acceptStale();
   toast("Операнды обновлены. Факт пересчитан от нового слепка — проверьте предпросмотр и подтвердите сохранение заново.","warn");};
@@ -898,9 +890,7 @@ function acceptStale(){const o=S.operands;if(o.staleNew){o.capture={...o.staleNe
 
 /* ================= операнды: обновление ================= */
 function refreshOperands(){S.loading=true;renderOperands();renderTable();
-  setTimeout(()=>{S.loading=false;
-    if(S.stalePendingArmed){S.operands.staleNew={id:413,asOf:"2026-12-01",rows:3955};S.stalePendingArmed=false;}
-    renderOperands();renderFilters();renderTable();renderPreview();},600);}
+  setTimeout(()=>{S.loading=false;renderOperands();renderFilters();renderTable();renderPreview();},600);}
 function retryOperands(){S.operands=baseOperands();S.operands.error=false;S.operands.emptyCapture=false;
   S.loading=true;renderOperands();renderTable();
   setTimeout(()=>{S.loading=false;renderOperands();renderFilters();renderTable();renderPreview();},600);}

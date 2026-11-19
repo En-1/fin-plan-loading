@@ -977,3 +977,93 @@ async def test_balances_grain_literal_is_case_sensitive(
     assert response.status_code == 422
     assert response.json()["detail"]["error"] == "meta_invalid"
     assert await _registry_state(planning_sessionmaker) == before
+
+
+# --- источник №8 «ЗаяФакт» (F19, grain summary) -------------------------------------------
+
+
+def _zayafakt_rows() -> list[dict[str, str]]:
+    """Строки витрины Э2-А соседей: 8-й источник в grain `summary` (ТЗ соседей 19.11).
+
+    Меры — срез реалистичных объёмов по их замерам (месяц: 65 726 строк ТЧ / 2 689 заявок /
+    166 173 шт; после свёртки summary ≈ +200–300 строк/день к текущим ~980): десятки штук на
+    строку, масса — граммы. Сентинел их данных — безгрупповая аналитика (NULL, 2 строки,
+    0,003 %): в `summary` колонка `analytic_group_code` непустая по контракту §3.3, поэтому
+    витрина публикует такие строки с кодом-заполнителем вне справочника — приёмник группу
+    по значениям не валидирует (§5), код лишь раскрывается в ответе.
+    """
+    rows = make_rows(7, GRAIN_SUMMARY)
+    measures = (
+        ("24.000", "71.500"),
+        ("6.000", "18.240"),
+        ("312.000", "940.000"),
+        ("2.000", "6.700"),
+        ("87.000", "260.100"),
+        ("1.000", "3.200"),
+        ("45.000", "142.860"),
+    )
+    for row, (qty_pcs, mass_g) in zip(rows, measures, strict=True):
+        row["source_code"] = "ЗаяФакт"
+        row["qty_pcs"] = qty_pcs
+        row["mass_g"] = mass_g
+    for index in (3, 5):  # сентинел: безгрупповая аналитика (2 строки их замеров)
+        rows[index]["analytic_group_code"] = "99999"
+        rows[index]["analytic_group_name"] = "Безгрупповая аналитика"
+    return rows
+
+
+async def test_zayafakt_summary_capture_is_published(
+    planning_client, auth_headers
+) -> None:
+    """F19: источник №8 «ЗаяФакт» (summary-only) принимается общими правилами и читается
+    тем же путём; безгрупповой сентинел не блокирует приём, а раскрывается в ответе."""
+    rows = _zayafakt_rows()
+    meta_json = json.dumps(make_meta(rows))
+    rows_gz = gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY))
+
+    response = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["created"] is True
+    assert body["grain"] == GRAIN_SUMMARY
+    assert body["status"] == "accepted"
+    assert body["row_count"] == len(rows)
+    assert body["unknown_analytic_group_codes"] == ["99999"]
+    assert Decimal(body["checksums"]["qty_pcs"]) == sum(Decimal(r["qty_pcs"]) for r in rows)
+    assert Decimal(body["checksums"]["mass_g"]) == sum(Decimal(r["mass_g"]) for r in rows)
+
+    read = await planning_client.get(
+        f"{ROWS_URL}?capture_id={body['capture_id']}", headers=auth_headers
+    )
+    assert read.status_code == 200
+    items = read.json()["items"]
+    assert len(items) == len(rows)
+    assert {item["source_code"] for item in items} == {"ЗаяФакт"}
+    for row, item in zip(rows, items, strict=True):
+        assert item["analytic_group_code"] == row["analytic_group_code"]
+        assert Decimal(item["qty_pcs"]) == Decimal(row["qty_pcs"])
+        assert Decimal(item["mass_g"]) == Decimal(row["mass_g"])
+
+
+async def test_zayafakt_repeat_is_idempotent(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """F19: повторная публикация того же батча «ЗаяФакт» — та же версия (200), регистр
+    не растёт: ежедневный поезд витрины ходит одним и тем же составом."""
+    rows = _zayafakt_rows()
+    meta_json = json.dumps(make_meta(rows))
+    rows_gz = gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY))
+
+    first = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+    assert first.status_code == 201
+    state_after_first = await _registry_state(planning_sessionmaker)
+
+    repeat = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert repeat.status_code == 200
+    body = repeat.json()
+    assert body["created"] is False
+    assert body["capture_id"] == first.json()["capture_id"]
+    assert body["row_count"] == len(rows)
+    assert await _registry_state(planning_sessionmaker) == state_after_first

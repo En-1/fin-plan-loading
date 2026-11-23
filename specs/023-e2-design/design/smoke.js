@@ -1,4 +1,4 @@
-// Смоук слоя данных прототипа 023-и2: формулы ФД §4 на фикстурах.
+// Смоук слоя данных прототипа 023-и3: формулы ФД §4 (вкл. M0+M1, ручные замки) на фикстурах.
 // Запуск: node specs/023-e2-design/design/smoke.js
 'use strict';
 const fs = require('fs');
@@ -12,11 +12,14 @@ const D = globalThis.FPDATA;
 if (!D) { console.error('FAIL: FPDATA не выставлен'); process.exit(1); }
 
 const t = D.selfTest();
-console.log('=== смоук слоя данных (023 Э2-Д итерация 2) ===');
+console.log('=== смоук слоя данных (023 Э2-Д итерация 3) ===');
 console.log('ok:', t.ok, ' fail:', t.fail.length);
 if (t.fail.length) { t.fail.forEach(f => console.log('  FAIL:', f)); process.exit(1); }
 console.log('рабочий пример (Бриллианты, ноябрь 2026):');
 console.log('  ' + t.brillNov);
+console.log('первый открытый месяц (дек):');
+console.log('  ' + t.firstOpen);
+console.log('кейсы фикстур: строк с недобором M0 (ноя): ' + t.shortNovRows + ' · строк с отрицательным ЕщеЗаяв: ' + t.negEz);
 console.log('балансы (месяц, Б1, Б2, Δ1, Δ2, расх):');
 t.bal.forEach(b => console.log('  ' + b.key + '  ' + b.b1.toFixed(2) + '  ' + b.b2.toFixed(2) + '  ' +
   (b.d1 == null ? '—' : b.d1.toFixed(2)) + '  ' + (b.d2 == null ? '—' : b.d2.toFixed(2)) + '  ' + (b.div == null ? '—' : b.div.toFixed(2))));

@@ -1,5 +1,7 @@
-// Рантайм-прогон UI-блока прототипа (итерация 3) под DOM-шимом:
-// ловит ReferenceError/TypeError в путях рендера и действий новой формы.
+// Рантайм-прогон UI-блока прототипа (итерация 4) под DOM-шимом:
+// ловит ReferenceError/TypeError в путях рендера и действий новой формы
+// + структурные проверки итерации 4 (выравнивание шапки, порядок блоков,
+// сквозные разделители, слои sticky, стр. 2 месяц/поля).
 'use strict';
 const fs = require('fs');
 const html = fs.readFileSync(require('path').join(__dirname, 'prototype.html'), 'utf8');
@@ -50,10 +52,89 @@ function fireKey(attrs, key) {
 let steps = 0, fails = 0;
 function step(name, fn) { try { fn(); steps++; console.log('ok:', name); } catch (e) { fails++; console.log('FAIL:', name, '→', e.message); process.exitCode = 1; } }
 
+/* --- разбор сгенерированного HTML (итерация 4: шапка/разделители/слои) --- */
+function pageHtml() { return els['#root'].innerHTML || ''; }
+function grids(html) { return html.match(/<table class="grid">[\s\S]*?<\/table>/g) || []; }
+function headRows(tbl) {
+  const m = tbl.match(/<thead>([\s\S]*?)<\/thead>/);
+  return m ? [...m[1].matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map(r => r[1]) : [];
+}
+function cellsOf(rowHtml) { return [...rowHtml.matchAll(/<(th|td)([^>]*)>([\s\S]*?)<\/\1>/g)].map(c => ({ attrs: c[2], html: c[3] })); }
+function txt(s) { return s.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim(); }
+function attr(a, name) { const m = a.match(new RegExp(name + '="([^"]*)"')); return m ? m[1] : null; }
+function gsepCount(s) { return (s.match(/gsep/g) || []).length; }
+function monthGroups(mid) {
+  const groups = [];
+  cellsOf(mid).forEach(c => { if (/gsep/.test(c.attrs) || !groups.length) groups.push(0); groups[groups.length - 1]++; });
+  return groups;
+}
+
 setTimeout(() => {
   step('render ready (стр. Планирование)', () => fire({ 'data-act': 'noop' }));
   step('rail: свернуть/развернуть меню', () => fire({ 'data-act': 'rail' }));
   step('стр. Сравнение итогов и обратно', () => { fire({ 'data-act': 'tab', 'data-tab': 'cmp' }); fire({ 'data-act': 'tab', 'data-tab': 'plan' }); });
+  /* --- итерация 4: шапка, порядок блоков, разделители, слои --- */
+  step('заказы: порядок блоков 1 уровня (ЗаяНеСогл → … → План новый)', () => {
+    const top = cellsOf(headRows(grids(pageHtml())[0])[0]).map(c => txt(c.html));
+    const want = ['Направление', 'Группа', 'ЗаяНеСогл', 'Остатки', 'План прошлый', 'ЗаяУтв', 'Коррект ручная', 'ЕщеЗаяв', 'План новый'];
+    if (top.length !== want.length) throw new Error('ряд 1: ' + top.length + ' клеток вместо ' + want.length);
+    want.forEach((w, i) => { if (top[i].indexOf(w) !== 0) throw new Error('блок #' + i + ': «' + top[i] + '» ≠ «' + w + '»'); });
+  });
+  step('заказы: верхний ряд строго по колонкам тела (colspan ↔ месяцы ↔ клетки)', () => {
+    const t = grids(pageHtml())[0];
+    const rows = headRows(t);
+    const colspans = cellsOf(rows[0]).filter(c => !attr(c.attrs, 'rowspan')).map(c => +(attr(c.attrs, 'colspan') || 1));
+    const groups = monthGroups(rows[1]);
+    if (JSON.stringify(groups) !== JSON.stringify(colspans)) throw new Error('шапка↔месяцы: [' + groups + '] ≠ [' + colspans + ']');
+    const body = t.match(/<tbody>([\s\S]*?)<\/tbody>/)[1];
+    const dataRow = body.match(/<tr><td class="l">[\s\S]*?<\/tr>/);
+    const cols = cellsOf(dataRow[0]).length;
+    const span = 4 + colspans.reduce((a, b) => a + b, 0); /* 2 закреплённые + ЗаяНеСогл + Остатки */
+    if (cols !== span) throw new Error('тело: ' + cols + ' клеток ≠ ' + span);
+    if (cellsOf(rows[1]).length + 4 !== span) throw new Error('ряд 2 месяцев ≠ ' + (span - 4));
+  });
+  step('заказы: одномоментные колонки — объединённая ячейка на оба ряда', () => {
+    const top = cellsOf(headRows(grids(pageHtml())[0])[0]);
+    ['ЗаяНеСогл', 'Остатки'].forEach(w => {
+      const c = top.find(x => txt(x.html).indexOf(w) === 0);
+      if (!c) throw new Error('нет «' + w + '»');
+      if (attr(c.attrs, 'rowspan') !== '2' || attr(c.attrs, 'colspan')) throw new Error('«' + w + '» не объединена на оба ряда');
+    });
+  });
+  step('разделители блоков: сквозные через оба ряда шапки и строки (заказы + выпуск)', () => {
+    const t = grids(pageHtml()); /* [0] заказы, [1] выпуск */
+    const o = headRows(t[0]);
+    if (gsepCount(o[0]) !== 6) throw new Error('заказы ряд 1: gsep=' + gsepCount(o[0]) + ' ≠ 6');
+    if (gsepCount(o[1]) !== 5) throw new Error('заказы ряд 2: gsep=' + gsepCount(o[1]) + ' ≠ 5');
+    const body = t[0].match(/<tbody>([\s\S]*?)<\/tbody>/)[1];
+    const dirhead = body.match(/<tr class="dirhead">[\s\S]*?<\/tr>/)[0];
+    if (gsepCount(dirhead) !== 6) throw new Error('итог направления: gsep=' + gsepCount(dirhead) + ' ≠ 6');
+    const dataRow = body.match(/<tr><td class="l">[\s\S]*?<\/tr>/)[0];
+    if (gsepCount(dataRow) !== 6) throw new Error('строка данных: gsep=' + gsepCount(dataRow) + ' ≠ 6');
+    const b = headRows(t[1]);
+    if (gsepCount(b[0]) !== 5) throw new Error('выпуск ряд 1: gsep=' + gsepCount(b[0]) + ' ≠ 5');
+    if (gsepCount(b[1]) !== 5) throw new Error('выпуск ряд 2: gsep=' + gsepCount(b[1]) + ' ≠ 5');
+    const bbody = t[1].match(/<tbody>([\s\S]*?)<\/tbody>/)[1];
+    const bRow = bbody.match(/<tr><td class="l rsep">[\s\S]*?<\/tr>/)[0];
+    if (gsepCount(bRow) !== 5) throw new Error('выпуск строка: gsep=' + gsepCount(bRow) + ' ≠ 5');
+  });
+  step('слои sticky: угловая > шапка закреплённой колонки > шапка полей > строки', () => {
+    const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+    const z = re => { const m = css.match(re); if (!m) throw new Error('нет правила: ' + re); return +m[1]; };
+    const corner = z(/tr:nth-child\(2\) th\.h1\{z-index:(\d+)\}/);
+    const colhdr = z(/tr:nth-child\(2\) th\.h2\{z-index:(\d+)\}/);
+    const row1 = z(/thead tr:nth-child\(1\) th\{top:0;z-index:(\d+)/);
+    const row2 = z(/thead tr:nth-child\(2\) th\{top:24px;z-index:(\d+)/);
+    const data = z(/td\.l\{position:sticky;left:0;background:#fff;z-index:(\d+)/);
+    if (!(corner > colhdr && colhdr > row1 && row1 > row2 && row2 > data))
+      throw new Error('слои ' + [corner, colhdr, row1, row2, data].join('/') + ' не монотонны');
+  });
+  step('строки итогов без текста-комментария (чистая строка ИТОГО)', () => {
+    const h = pageHtml();
+    if (/вкл\. скрытое серебро/.test(h)) throw new Error('«вкл. скрытое серебро» остался');
+    if (/гр\. · итог/.test(h)) throw new Error('«N гр. · итог» остался');
+    if (!/>Итого</.test(h)) throw new Error('нет строки Итого в выпуске');
+  });
   step('мультивыбор месяцев: снять янв, вернуть', () => { fire({ 'data-act': 'msel', 'data-m': '3' }); fire({ 'data-act': 'msel', 'data-m': '3' }); });
   step('мультивыбор: последний месяц не снимается', () => fire({ 'data-act': 'msel', 'data-m': '2' }));
   step('замок: закрыть и открыть декабрь', () => { fire({ 'data-act': 'mlock', 'data-m': '2' }); fire({ 'data-act': 'mlock', 'data-m': '2' }); });
@@ -131,6 +212,35 @@ setTimeout(() => {
     fire({ 'data-act': 'resetdrafts' }); fire({ 'data-act': 'reset-yes' });
   });
   step('стр. 2 (единая таблица) рендер', () => fire({ 'data-act': 'tab', 'data-tab': 'cmp' }));
+  step('стр. 2: верх — МЕСЯЦ, второй — поля; разделители между блоками полей', () => {
+    const t = grids(pageHtml())[0];
+    const rows = headRows(t);
+    const top = cellsOf(rows[0]);
+    if (txt(top[0].html) !== 'Группа') throw new Error('ряд 1[0]: ' + txt(top[0].html));
+    const ms = top.slice(1);
+    if (ms.length < 1) throw new Error('ряд 1: нет блоков месяцев');
+    ms.forEach((c, j) => {
+      if (!/^(окт|ноя|дек)\.26$|^янв\.27$/.test(txt(c.html))) throw new Error('ряд 1 не месяц: ' + txt(c.html));
+      if (attr(c.attrs, 'colspan') !== '4') throw new Error(txt(c.html) + ': colspan=' + attr(c.attrs, 'colspan') + ' ≠ 4');
+      if (j > 0 && !/gsep/.test(c.attrs)) throw new Error(txt(c.html) + ': нет разделителя блока месяцев');
+    });
+    const fields = ['Год ФП', 'Оперативный ФП', 'Изм от Года', 'Изм от «19.11»'];
+    const mid = cellsOf(rows[1]);
+    if (mid.length !== 4 * ms.length) throw new Error('ряд 2: ' + mid.length + ' клеток ≠ 4×' + ms.length);
+    ms.forEach((mo, j) => fields.forEach((f, k) => {
+      const c = mid[j * 4 + k];
+      if (txt(c.html).indexOf(f) !== 0) throw new Error('ряд 2[' + (j * 4 + k) + ']: ' + txt(c.html));
+      const want = k > 0 || j > 0;
+      if (want !== /gsep/.test(c.attrs)) throw new Error(f + ' (' + txt(mo.html) + '): разделитель ' + (want ? 'нет' : 'лишний'));
+    }));
+    const body = t.match(/<tbody>([\s\S]*?)<\/tbody>/)[1];
+    const row = body.match(/<tr><td class="l rsep">[\s\S]*?<\/tr>/)[0];
+    if (gsepCount(row) !== 4 * ms.length - 1) throw new Error('строка данных: gsep=' + gsepCount(row) + ' ≠ ' + (4 * ms.length - 1));
+    const itogo = body.match(/<tr class="sumrow">[\s\S]*?<\/tr>/)[0];
+    if (gsepCount(itogo) !== 4 * ms.length - 1) throw new Error('ИТОГО: gsep=' + gsepCount(itogo) + ' ≠ ' + (4 * ms.length - 1));
+    if (!/>ИТОГО</.test(itogo)) throw new Error('нет строки ИТОГО');
+    if (/золото, 5 групп/.test(itogo)) throw new Error('комментарий в ИТОГО остался');
+  });
   step('empty-сценарий', () => fire({ 'data-act': 'sc', 'data-sc': 'empty' }));
   step('error-сценарий + повтор', () => { fire({ 'data-act': 'sc', 'data-sc': 'error' }); fire({ 'data-act': 'retry' }); });
   step('большой объём ×5', () => fire({ 'data-act': 'sc', 'data-sc': 'big' }));

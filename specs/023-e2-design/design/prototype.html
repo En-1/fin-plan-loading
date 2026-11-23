@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>План выпуска — прототип (023 Э2-Д, итерация 3)</title>
+<title>План выпуска — прототип (023 Э2-Д, итерация 4)</title>
 <style>
 /* ============ токены (поверх Mantine v7 light) ============ */
 :root{
   --fp-ink:#1A1B1E; --fp-calc:#3B5BDB; --fp-input:#A66A00; --fp-input-bg:#FFF8E6;
   --fp-null:#5C5F66; --fp-warn:#BF4A08; --fp-danger:#C92A2A; --fp-ok:#2B8A3E;
-  --fp-line:#E9ECEF; --fp-calc-bg:#F1F3FB; --fp-svc-bg:#F8F9FA; --fp-locked-bg:#F4F4F5;
+  --fp-line:#E9ECEF; --fp-calc-bg:#F1F3FB; --fp-svc-bg:#F8F9FA; --fp-locked-bg:#F4F4F5; --fp-sep:#CED4DA;
   --m-blue:#228BE6; --m-blue-bg:#E7F5FF;
   --fp-font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
 }
@@ -97,16 +97,28 @@ table.grid{border-collapse:separate;border-spacing:0;width:100%;font-size:13px}
 table.grid th,table.grid td{padding:5px 9px;border-bottom:1px solid var(--fp-line);white-space:nowrap}
 table.grid thead th{position:sticky;background:#fff;font-size:11px;font-weight:700;color:var(--fp-null);
   text-transform:uppercase;letter-spacing:.03em;border-bottom:1px solid var(--fp-line);text-align:right;height:24px}
-table.grid thead tr:nth-child(1) th{top:0;z-index:7;border-bottom:none}
-table.grid thead tr:nth-child(2) th{top:24px;z-index:6;border-bottom:2px solid var(--fp-line)}
+/* Слои (итерация 4): угловая ячейка (закреплённая шапка × закреплённая колонка) — наивысший (30),
+   шапка закреплённой колонки (20) выше шапки прокручиваемых полей (ряд 1 — 10, ряд 2 — 9),
+   шапка полей выше закреплённых данных (3) и строк; прокручиваемая часть заходит ПОД закреплённую. */
+table.grid thead tr:nth-child(1) th{top:0;z-index:10;border-bottom:none;text-align:center}
+table.grid thead tr:nth-child(1) th.l{text-align:left}
+table.grid thead tr:nth-child(2) th{top:24px;z-index:9;border-bottom:2px solid var(--fp-line)}
 table.grid th.l,table.grid td.l{text-align:left}
-table.grid td.l{position:sticky;left:0;background:#fff;z-index:2;border-right:1px solid var(--fp-line)}
-table.grid td.l2{left:168px;border-right:1px solid var(--fp-line)}
-table.grid thead th.h1{left:0;z-index:9} table.grid thead th.h2{left:168px;z-index:8}
-table.grid thead tr:nth-child(2) th.h1{z-index:9} table.grid thead tr:nth-child(2) th.h2{z-index:8}
+table.grid td.l{position:sticky;left:0;background:#fff;z-index:3;border-right:1px solid var(--fp-line)}
+table.grid td.l2{left:168px;border-right:2px solid var(--fp-sep)}
+table.grid thead th.h1{left:0}
+table.grid thead th.h2{left:168px;border-right:2px solid var(--fp-sep)}
+table.grid thead tr:nth-child(1) th.h1,table.grid thead tr:nth-child(2) th.h1{z-index:30}
+table.grid thead tr:nth-child(1) th.h2,table.grid thead tr:nth-child(2) th.h2{z-index:20}
+/* Сквозные разделители блоков 1 уровня (2px, приглушённая граница Mantine gray.4):
+   .gsep — левая граница первой клетки блока (оба ряда шапки + все строки, включая итоги),
+   .rsep — правая граница закреплённой колонки там, где следом начинается первый блок. */
+table.grid th.rsep,table.grid td.rsep{border-right:2px solid var(--fp-sep)}
+table.grid .gsep{border-left:2px solid var(--fp-sep)}
+/* одномоментные колонки (без месяцев): объединённая ячейка на оба ряда, подпись внутри */
+table.grid thead th[rowspan="2"]{vertical-align:middle}
 tr.dirhead td{background:#F8F9FC;font-weight:700;border-top:2px solid #CED4DA}
 tr.dirhead td.l{background:#F8F9FC}
-tr.dirhead .cnt{font-weight:400;font-size:11px;color:var(--fp-null)}
 tr.sumrow td{font-weight:700;border-top:2px solid #CED4DA;background:#FCFCFD}
 tr.sumrow td.l{background:#FCFCFD}
 tr.svc td{background:var(--fp-svc-bg);color:var(--fp-null);font-size:12.5px}
@@ -856,19 +868,27 @@ function ordersBlockHtml(){
     '<button class="fchip" data-act="fpod" aria-pressed="' + state.fPod + '" data-tip="Показать строки «В тч подряд» — ЗаяУтвД: утверждённые заказы с видом договора «Д» (давальческое)">Подряд</button>' +
     '<button class="fchip" data-act="fsilver" aria-pressed="' + state.fSilver + '" data-tip="Показать серебро-группы направления (металл — производный от группы; входит в итог направления)">Серебро</button>' +
     '<button class="qbtn" data-act="q" data-q="a" aria-label="Происхождение величин и формулы блока">?</button></div>';
-  /* шапка: верх — поля, низ — месяцы */
+  /* шапка (итерация 4): верх — блоки 1 уровня, низ — месяцы; верхний ряд строго по фактическим
+     колонкам — тело идёт полями в том же порядке. Одномоментные ЗаяНеСогл и Остатки —
+     объединённая ячейка на оба ряда. Разделитель: граница «Группа→ЗаяНеСогл» (закреплённая
+     колонка) + .gsep перед каждым следующим блоком, сквозной через оба ряда и все строки. */
   h += '<div class="tw"><table class="grid"><thead>';
   h += '<tr><th class="l h1" rowspan="2">Направление</th><th class="l h2" rowspan="2">Группа</th>' +
     '<th rowspan="2" class="cutcol">ЗаяНеСогл' + info('ns') + '<span class="cutsub">на ' + state.today + '</span></th>' +
-    '<th rowspan="2" class="cutcol">Остатки' + info('os') + '<span class="cutsub">срез: ' + D.MONTHS[state.ostCut].short + '</span></th>';
+    '<th rowspan="2" class="cutcol gsep">Остатки' + info('os') + '<span class="cutsub">срез: ' + D.MONTHS[state.ostCut].short + '</span></th>';
   O_FIELDS.forEach(function(f){
     var n = f.input ? openSel.length : months.length;
-    if (n > 0) h += '<th class="' + (f.k === 'ez' || f.k === 'pn' ? 'mh' : '') + (f.input ? ' mh' : '') + '"' + (f.k === 'ez' || f.k === 'pn' ? (state.locks[Math.min.apply(null, months)] ? ' open' : '') : '') + ' colspan="' + n + '">' + f.t + info(f.k) + '</th>';
+    if (n === 0) return;
+    var cls = 'gsep' + ((f.calc || f.input) ? ' mh' : '');
+    if ((f.k === 'ez' || f.k === 'pn') && state.locks[Math.min.apply(null, months)]) cls += ' open';
+    h += '<th class="' + cls + '" colspan="' + n + '">' + f.t + info(f.k) + '</th>';
   });
   h += '</tr><tr>';
   O_FIELDS.forEach(function(f){
-    (f.input ? openSel : months).forEach(function(mi){
-      h += '<th class="' + (f.input ? 'mo' : (state.locks[mi] ? 'mo' : 'mc')) + '"' + (f.input ? '' : ' data-tip="' + (state.locks[mi] ? 'Месяц открыт' : 'Месяц закрыт: ввод недоступен') + '"') + '>' + D.MONTHS[mi].short + '</th>';
+    (f.input ? openSel : months).forEach(function(mi, j){
+      var cls = (f.input ? 'mo' : (state.locks[mi] ? 'mo' : 'mc')) + (j === 0 ? ' gsep' : '');
+      var tip = f.input ? '' : ' data-tip="' + (state.locks[mi] ? 'Месяц открыт' : 'Месяц закрыт: ввод недоступен') + '"';
+      h += '<th class="' + cls + '"' + tip + '>' + D.MONTHS[mi].short + '</th>';
     });
   });
   h += '</tr></thead><tbody>';
@@ -878,26 +898,30 @@ function ordersBlockHtml(){
 }
 function dirRowsHtml(d, months){
   var h = '';
-  /* строка-заголовок направления с итогом */
-  var nGr = d.rows.length + d.silverRows.length;
-  h += '<tr class="dirhead"><td class="l" colspan="2">' + esc(d.name) + ' <span class="cnt">· ' + nGr + ' гр. · итог' +
-    (state.fSilver ? '' : ' (вкл. скрытое серебро)') + '</span></td>';
+  var openSel = months.filter(function(mi){ return state.locks[mi]; });
+  var all = d.rows.concat(d.silverRows);
+  /* строка-заголовок направления с итогом — чистая, без текста-комментария (итерация 4) */
+  h += '<tr class="dirhead"><td class="l" colspan="2">' + esc(d.name) + '</td>';
   var ns = 0, os = 0, nsHas = false;
-  d.rows.concat(d.silverRows).forEach(function(r){ if (r.nesogl != null){ ns += r.nesogl; nsHas = true; } os += (r.ost[state.ostCut] || 0); });
+  all.forEach(function(r){ if (r.nesogl != null){ ns += r.nesogl; nsHas = true; } os += (r.ost[state.ostCut] || 0); });
   h += '<td class="num">' + (nsHas ? fmt(D.r2(ns)) : '<span class="nullv" style="color:var(--fp-null)">—</span>') + '</td>';
-  h += '<td class="num">' + (os ? fmt(D.r2(os)) : '<span style="color:var(--fp-null)">—</span>') + '</td>';
+  h += '<td class="num gsep">' + (os ? fmt(D.r2(os)) : '<span style="color:var(--fp-null)">—</span>') + '</td>';
+  /* итог по полям × месяцы — в порядке блоков шапки: ПП → ЗаяУтв → Коррект (открытые) → ЕщеЗаяв → План новый */
+  var a = {};
   months.forEach(function(mi){
-    var pp = 0, zu = 0, ez = 0, pn = 0, km = 0, kmHas = false;
-    d.rows.concat(d.silverRows).forEach(function(r){
+    a[mi] = { pp: 0, zu: 0, km: 0, kmHas: false, ez: 0, pn: 0 };
+    all.forEach(function(r){
       var rc = state.V.rowCalc[d.name + '|' + r.group][mi];
-      pp += rc.pp; zu += (r.zayaUtv[mi] || 0); ez += rc.ez; pn += rc.pn;
+      a[mi].pp += rc.pp; a[mi].zu += (r.zayaUtv[mi] || 0); a[mi].ez += rc.ez; a[mi].pn += rc.pn;
       var cv = corrValue(d.name, r.group, D.MONTHS[mi].key);
-      if (cv.value != null){ km += cv.value; kmHas = true; }
+      if (cv.value != null){ a[mi].km += cv.value; a[mi].kmHas = true; }
     });
-    h += '<td class="num">' + fmt(D.r2(pp)) + '</td><td class="num">' + fmt(D.r2(zu)) + '</td>';
-    if (state.locks[mi]) h += '<td class="num">' + (kmHas ? fmt(D.r2(km)) : '<span style="color:var(--fp-null)">—</span>') + '</td>';
-    h += tdCalc(D.r2(ez), ezTip(d, mi)) + tdCalc(D.r2(pn), 'План новый = ЗаяУтв + ЕщеЗаяв', D.r2(pn) < 0);
   });
+  months.forEach(function(mi, j){ h += '<td class="num' + (j === 0 ? ' gsep' : '') + '">' + fmt(D.r2(a[mi].pp)) + '</td>'; });
+  months.forEach(function(mi, j){ h += '<td class="num' + (j === 0 ? ' gsep' : '') + '">' + fmt(D.r2(a[mi].zu)) + '</td>'; });
+  openSel.forEach(function(mi, j){ h += '<td class="num' + (j === 0 ? ' gsep' : '') + '">' + (a[mi].kmHas ? fmt(D.r2(a[mi].km)) : '<span style="color:var(--fp-null)">—</span>') + '</td>'; });
+  months.forEach(function(mi, j){ h += tdCalc(D.r2(a[mi].ez), ezTip(d, mi), false, j === 0); });
+  months.forEach(function(mi, j){ h += tdCalc(D.r2(a[mi].pn), 'План новый = ЗаяУтв + ЕщеЗаяв', D.r2(a[mi].pn) < 0, j === 0); });
   h += '</tr>';
   /* строки золото-групп */
   d.rows.forEach(function(r){ h += orderRowHtml(d, r, months, false); });
@@ -906,15 +930,17 @@ function dirRowsHtml(d, months){
   /* давалка (Подряд) — по фильтру */
   if (state.fPod && d.davalka){
     h += '<tr class="svc"><td class="l"></td><td class="l l2">В тч подряд <span class="ag" data-tip="ЗаяУтвД: ЗаяУтв с видом договора «Д» (давальческое)">Д</span></td>';
-    h += '<td class="num"><span style="color:var(--fp-null)">—</span></td><td class="num"><span style="color:var(--fp-null)">—</span></td>';
-    months.forEach(function(mi){
-      var zu = 0;
-      d.rows.concat(d.silverRows).forEach(function(r){ zu += (r.zayaUtv[mi] || 0); });
-      var dv = D.r2(zu * d.davalkaShare);
-      h += '<td class="num"><span style="color:var(--fp-null)">—</span></td><td class="num" data-tip="ЗаяУтвД — давальческие договоры, справочно">' + fmt(dv) + '</td>';
-      if (state.locks[mi]) h += '<td class="num"><span style="color:var(--fp-null)">—</span></td>';
-      h += '<td class="num"><span style="color:var(--fp-null)">—</span></td><td class="num"><span style="color:var(--fp-null)">—</span></td>';
+    h += '<td class="num"><span style="color:var(--fp-null)">—</span></td><td class="num gsep"><span style="color:var(--fp-null)">—</span></td>';
+    var zuM = {};
+    months.forEach(function(mi){ zuM[mi] = 0; all.forEach(function(r){ zuM[mi] += (r.zayaUtv[mi] || 0); }); });
+    months.forEach(function(mi, j){ h += '<td class="num' + (j === 0 ? ' gsep' : '') + '"><span style="color:var(--fp-null)">—</span></td>'; });
+    months.forEach(function(mi, j){
+      var dv = D.r2(zuM[mi] * d.davalkaShare);
+      h += '<td class="num' + (j === 0 ? ' gsep' : '') + '" data-tip="ЗаяУтвД — давальческие договоры, справочно">' + fmt(dv) + '</td>';
     });
+    openSel.forEach(function(mi, j){ h += '<td class="num' + (j === 0 ? ' gsep' : '') + '"><span style="color:var(--fp-null)">—</span></td>'; });
+    months.forEach(function(mi, j){ h += '<td class="num' + (j === 0 ? ' gsep' : '') + '"><span style="color:var(--fp-null)">—</span></td>'; });
+    months.forEach(function(mi, j){ h += '<td class="num' + (j === 0 ? ' gsep' : '') + '"><span style="color:var(--fp-null)">—</span></td>'; });
     h += '</tr>';
   }
   return h;
@@ -929,44 +955,54 @@ function ezTip(d, mi){
   return 'ЕщеЗаяв = План прошлый − ЗаяУтв + Коррект ручная';
 }
 function orderRowHtml(d, r, months, isSilver){
+  var openSel = months.filter(function(mi){ return state.locks[mi]; });
   var h = '<tr' + (isSilver ? ' class="svc"' : '') + '><td class="l">' + (isSilver ? '' : esc(d.name)) + '</td><td class="l l2">' + esc(r.group) + (isSilver ? ' <span class="ag">Ag</span>' : '') + '</td>';
   h += '<td class="num' + (r.nesogl == null ? ' nullv' : '') + '" data-tip="' + (r.nesogl == null ? 'Несогласованных заказов в срезе нет (—)' : 'Справочно: прогноз закрытия несогласованных, срез на ' + state.today) + '">' + fmt(r.nesogl) + '</td>';
   var ostV = r.ost[state.ostCut];
-  h += '<td class="num' + (ostV == null ? ' nullv' : '') + '" data-tip="' + (ostV == null ? 'Остатков к запуску в срезе ' + D.MONTHS[state.ostCut].short + ' нет (—)' : 'Остатки к запуску, срез ' + D.MONTHS[state.ostCut].short) + '">' + fmt(ostV) + '</td>';
-  months.forEach(function(mi){ h += orderCells(d, r, mi, isSilver); });
+  h += '<td class="num gsep' + (ostV == null ? ' nullv' : '') + '" data-tip="' + (ostV == null ? 'Остатков к запуску в срезе ' + D.MONTHS[state.ostCut].short + ' нет (—)' : 'Остатки к запуску, срез ' + D.MONTHS[state.ostCut].short) + '">' + fmt(ostV) + '</td>';
+  /* поля × месяцы — строго в порядке блоков шапки (итерация 4) */
+  months.forEach(function(mi, j){
+    var rc = state.V.rowCalc[d.name + '|' + r.group][mi];
+    h += '<td class="num' + (j === 0 ? ' gsep' : '') + '" data-tip="План прошлый (базис ' + state.basis + ')">' + fmt(rc.pp) + '</td>';
+  });
+  months.forEach(function(mi, j){
+    h += '<td class="num' + (j === 0 ? ' gsep' : '') + '" data-tip="Факт утверждённых заказов, слепок #' + state.snapshot.id + '">' + fmt(r.zayaUtv[mi]) + '</td>';
+  });
+  /* коррект ручная — только открытые месяцы (колонок закрытых месяцев нет); инлайн-ввод (клик), форма — ⋯/двойной клик */
+  openSel.forEach(function(mi, j){ h += kmCell(d, r, mi, isSilver, j === 0); });
+  months.forEach(function(mi, j){
+    var rc = state.V.rowCalc[d.name + '|' + r.group][mi];
+    h += tdCalc(rc.ez, ezTip(d, mi), rc.ez < 0, j === 0);
+  });
+  months.forEach(function(mi, j){
+    var rc = state.V.rowCalc[d.name + '|' + r.group][mi];
+    h += tdCalc(rc.pn, 'План новый = ЗаяУтв + ЕщеЗаяв', rc.pn < 0, j === 0);
+  });
   return h + '</tr>';
 }
-function orderCells(d, r, mi, isSilver){
-  var V = state.V, rc = V.rowCalc[d.name + '|' + r.group][mi];
+function kmCell(d, r, mi, isSilver, sep){
   var mo = D.MONTHS[mi];
   var h = '';
-  h += '<td class="num" data-tip="План прошлый (базис ' + state.basis + ')">' + fmt(rc.pp) + '</td>';
-  h += '<td class="num" data-tip="Факт утверждённых заказов, слепок #' + state.snapshot.id + '">' + fmt(r.zayaUtv[mi]) + '</td>';
-  /* коррект ручная: инлайн-ввод (клик), форма — ⋯/двойной клик */
-  if (!state.locks[mi]){
-    h += '<td class="locked" data-tip="Месяц закрыт для ввода (замок ручной)">🔒</td>';
-  } else if (isSilver){
-    h += '<td class="locked" data-tip="Серебро-строка: ввод корректировки заблокирован (вопрос Q4 спеки)">—</td>';
+  if (isSilver){
+    h += '<td class="locked' + (sep ? ' gsep' : '') + '" data-tip="Серебро-строка: ввод корректировки заблокирован (вопрос Q4 спеки)">—</td>';
   } else {
     var cv = corrValue(d.name, r.group, mo.key);
     if (state.inline && state.inline.kind === 'corr' && state.inline.dir === d.name && state.inline.group === r.group && state.inline.mi === mi){
-      h += '<td class="editing"><input class="cellinp" id="inline-inp" inputmode="decimal" aria-label="Корректировка, ' + esc(d.name) + ' × ' + esc(r.group) + ', ' + mo.label + '" placeholder="−12 000,00" value="' + (cv.value != null ? String(cv.value).replace('.', ',') : '') + '" data-tip="Enter — записать черновик · Esc — отмена"></td>';
+      h += '<td class="editing' + (sep ? ' gsep' : '') + '"><input class="cellinp" id="inline-inp" inputmode="decimal" aria-label="Корректировка, ' + esc(d.name) + ' × ' + esc(r.group) + ', ' + mo.label + '" placeholder="−12 000,00" value="' + (cv.value != null ? String(cv.value).replace('.', ',') : '') + '" data-tip="Enter — записать черновик · Esc — отмена"></td>';
     } else {
       var cls = 'cellbtn' + (cv.draft ? ' draft' : (cv.value != null ? ' set' : ''));
       var lbl = 'Корректировка объёма заказов · ' + d.name + ' × ' + r.group + ' · ' + mo.label + (cv.value == null ? ' · не задано' : ' · ' + fmt(cv.value) + ' г');
-      h += '<td>' +
+      h += '<td' + (sep ? ' class="gsep"' : '') + '>' +
         '<button class="' + cls + '" data-act="corr" data-d="' + esc(d.name) + '" data-g="' + esc(r.group) + '" data-m="' + mi + '" aria-label="' + esc(lbl) + '" data-tip="Клик — быстрый ввод (Enter записывает черновик) · двойной клик или ⋯ — форма с основанием">' +
         (cv.value == null ? '<span style="opacity:.6">ввести…</span>' : fmt(cv.value)) +
         (cv.draft ? '<span class="dmk" data-jtip="corr" data-d="' + esc(d.name) + '" data-g="' + esc(r.group) + '" data-m="' + mi + '"></span>' : '') +
         '<button class="dots" data-act="corr-form" data-d="' + esc(d.name) + '" data-g="' + esc(r.group) + '" data-m="' + mi + '" aria-label="Форма с основанием" data-tip="Форма: значение, основание, история">⋯</button></button></td>';
     }
   }
-  h += tdCalc(rc.ez, ezTip(d, mi), rc.ez < 0);
-  h += tdCalc(rc.pn, 'План новый = ЗаяУтв + ЕщеЗаяв', rc.pn < 0);
   return h;
 }
-function tdCalc(v, formula, neg){
-  return '<td class="num c-calc' + (neg ? ' neg' : '') + '" data-tip="' + esc(formula) + (neg ? ' · отрицательное — честно, без клиппинга' : '') + '">' + fmt(v) + '</td>';
+function tdCalc(v, formula, neg, sep){
+  return '<td class="num c-calc' + (neg ? ' neg' : '') + (sep ? ' gsep' : '') + '" data-tip="' + esc(formula) + (neg ? ' · отрицательное — честно, без клиппинга' : '') + '">' + fmt(v) + '</td>';
 }
 
 /* ===== блок Б «Выпуск по группам» ===== */
@@ -978,64 +1014,79 @@ function outputBlockHtml(){
   var months = selMonths();
   var h = '<section class="blk"><div class="blk-h"><h2>Выпуск по группам</h2><span class="sub">граммы, 2 знака · агрегат по направлениям</span><span class="grow"></span>' +
     '<button class="qbtn" data-act="q" data-q="b" aria-label="Происхождение величин и формулы блока">?</button></div>';
+  /* шапка: верх — блоки 1 уровня (Остатки → Запущено → Брак → ЕщеЗаяв → Перенос → Плановый выпуск),
+     низ — месяцы; тело в том же порядке. Разделитель «Группа→Остатки» — граница закреплённой колонки. */
   h += '<div class="tw"><table class="grid"><thead>';
-  h += '<tr><th class="l h1" rowspan="2">Группа</th><th rowspan="2" class="cutcol">Остатки' + info('os') + '<span class="cutsub">срез: <select class="thsel" data-chg="ostcut" aria-label="Месяц среза остатков">';
+  h += '<tr><th class="l h1 rsep" rowspan="2">Группа</th><th rowspan="2" class="cutcol">Остатки' + info('os') + '<span class="cutsub">срез: <select class="thsel" data-chg="ostcut" aria-label="Месяц среза остатков">';
   windowMonths().forEach(function(i){ h += '<option value="' + i + '"' + (state.ostCut === i ? ' selected' : '') + '>' + D.MONTHS[i].short + '</option>'; });
   h += '</select></span></th>';
   B_FIELDS.forEach(function(f){
-    h += '<th class="mh' + (f.k === 'ez' || f.k === 'pv' ? ' open' : '') + '" colspan="' + months.length + '">' + f.t + info(f.k) + '</th>';
+    h += '<th class="mh gsep' + (f.k === 'ez' || f.k === 'pv' ? ' open' : '') + '" colspan="' + months.length + '">' + f.t + info(f.k) + '</th>';
   });
   h += '</tr><tr>';
   B_FIELDS.forEach(function(f){
-    months.forEach(function(mi){
-      h += '<th class="' + (state.locks[mi] ? 'mo' : 'mc') + '"' + (f.k === 'tr' && !state.locks[mi] ? ' data-tip="Месяц закрыт: перенос недоступен"' : '') + '>' + D.MONTHS[mi].short + '</th>';
+    months.forEach(function(mi, j){
+      h += '<th class="' + (state.locks[mi] ? 'mo' : 'mc') + (j === 0 ? ' gsep' : '') + '"' + (f.k === 'tr' && !state.locks[mi] ? ' data-tip="Месяц закрыт: перенос недоступен"' : '') + '>' + D.MONTHS[mi].short + '</th>';
     });
   });
   h += '</tr></thead><tbody>';
   D.GROUPS_B.forEach(function(gn){ h += outputRowHtml(gn, months); });
-  /* итог */
+  /* итог — чистая строка ИТОГО (итерация 4) */
   h += '<tr class="sumrow"><td class="l">Итого</td><td class="num">' + fmt(D.r2(D.GROUPS_B.reduce(function(a, gn){ return a + (state.V.groups[gn].ost[state.ostCut] || 0); }, 0))) + '</td>';
+  var s = {};
   months.forEach(function(mi){
-    var zap = 0, brak = 0, ez = 0, tr = 0, pv = 0;
-    D.GROUPS_B.forEach(function(gn){ zap += state.fixture.out[gn].zap[mi]; brak += state.fixture.out[gn].brak[mi];
-      ez += state.V.groups[gn].ez[mi]; tr += state.V.groups[gn].tr[mi]; pv += state.V.groups[gn].pv[mi]; });
-    h += '<td class="num">' + fmt(D.r2(zap)) + '</td><td class="num">' + fmt(D.r2(brak)) + '</td>' +
-      '<td class="num c-calc">' + fmt(D.r2(ez)) + '</td><td class="num">' + fmt(D.r2(tr)) + '</td><td class="num c-calc">' + fmt(D.r2(pv)) + '</td>';
+    s[mi] = { zap: 0, brak: 0, ez: 0, tr: 0, pv: 0 };
+    D.GROUPS_B.forEach(function(gn){ s[mi].zap += state.fixture.out[gn].zap[mi]; s[mi].brak += state.fixture.out[gn].brak[mi];
+      s[mi].ez += state.V.groups[gn].ez[mi]; s[mi].tr += state.V.groups[gn].tr[mi]; s[mi].pv += state.V.groups[gn].pv[mi]; });
   });
+  months.forEach(function(mi, j){ h += '<td class="num' + (j === 0 ? ' gsep' : '') + '">' + fmt(D.r2(s[mi].zap)) + '</td>'; });
+  months.forEach(function(mi, j){ h += '<td class="num' + (j === 0 ? ' gsep' : '') + '">' + fmt(D.r2(s[mi].brak)) + '</td>'; });
+  months.forEach(function(mi, j){ h += tdCalc(D.r2(s[mi].ez), 'ЕщеЗаяв = План заказов − ЗаяУтв + Коррект ручная', false, j === 0); });
+  months.forEach(function(mi, j){ h += '<td class="num' + (j === 0 ? ' gsep' : '') + '">' + fmt(D.r2(s[mi].tr)) + '</td>'; });
+  months.forEach(function(mi, j){ h += tdCalc(D.r2(s[mi].pv), 'ПВ = (Запущено − Брак) + Остатки + ЕщеЗаяв − Перенос', D.r2(s[mi].pv) < 0, j === 0); });
   h += '</tr></tbody></table></div></section>';
   return h;
 }
 function outputRowHtml(gn, months){
   var g = state.V.groups[gn];
   var isSvc = gn.indexOf('Серебро') === 0;
-  var h = '<tr' + (isSvc ? ' class="svc"' : '') + '><td class="l">' + esc(gn) + (isSvc ? ' <span class="ag">Ag</span>' : '') + (gn === '375 проба' ? ' <span class="ag">375</span>' : '') + '</td>';
+  var h = '<tr' + (isSvc ? ' class="svc"' : '') + '><td class="l rsep">' + esc(gn) + (isSvc ? ' <span class="ag">Ag</span>' : '') + (gn === '375 проба' ? ' <span class="ag">375</span>' : '') + '</td>';
   var ov = g.ost[state.ostCut];
   h += '<td class="num' + (ov == null ? ' nullv' : '') + '" data-tip="' + (ov == null ? 'Остатков нет (—); в формуле учтено как 0' : 'Остатки к запуску, срез ' + D.MONTHS[state.ostCut].short + ' — в формуле месяца участвует только «своим» месяцом') + '">' + fmt(ov) + '</td>';
-  months.forEach(function(mi){
+  /* поля × месяцы — строго в порядке блоков шапки (итерация 4) */
+  months.forEach(function(mi, j){
+    h += '<td class="num' + (j === 0 ? ' gsep' : '') + '" data-tip="Запущено в производственные планы (ФактПлан)">' + fmt(state.fixture.out[gn].zap[mi]) + '</td>';
+  });
+  months.forEach(function(mi, j){
+    h += '<td class="num' + (j === 0 ? ' gsep' : '') + '" data-tip="Брак запуска (ФактБрак)">' + fmt(state.fixture.out[gn].brak[mi]) + '</td>';
+  });
+  months.forEach(function(mi, j){
+    h += tdCalc(g.ez[mi], ezTip(null, mi), false, j === 0);
+  });
+  /* перенос — инлайн-ввод здесь */
+  months.forEach(function(mi, j){
     var mo = D.MONTHS[mi];
-    var zap = state.fixture.out[gn].zap[mi], brak = state.fixture.out[gn].brak[mi];
-    var zmb = g.zmb[mi];
-    h += '<td class="num" data-tip="Запущено в производственные планы (ФактПлан)">' + fmt(zap) + '</td>';
-    h += '<td class="num" data-tip="Брак запуска (ФактБрак)">' + fmt(brak) + '</td>';
-    h += tdCalc(g.ez[mi], ezTip(null, mi));
-    /* перенос — инлайн-ввод здесь */
+    var sep = j === 0 ? ' gsep' : '';
     if (isSvc){
-      h += '<td class="locked num" data-tip="Серебро-группа: перенос заблокирован (вопрос Q4 спеки)">' + fmt(g.tr[mi]) + '</td>';
+      h += '<td class="locked num' + sep + '" data-tip="Серебро-группа: перенос заблокирован (вопрос Q4 спеки)">' + fmt(g.tr[mi]) + '</td>';
     } else if (!state.locks[mi] && mi === 0){
-      h += '<td class="locked num" data-tip="Первый месяц окна: переносы только исходящие">' + fmt(g.tr[mi]) + '</td>';
+      h += '<td class="locked num' + sep + '" data-tip="Первый месяц окна: переносы только исходящие">' + fmt(g.tr[mi]) + '</td>';
     } else if (!state.locks[mi]){
-      h += '<td class="locked num" data-tip="Месяц закрыт: перенос недоступен (замок ручной)">' + fmt(g.tr[mi]) + '</td>';
+      h += '<td class="locked num' + sep + '" data-tip="Месяц закрыт: перенос недоступен (замок ручной)">' + fmt(g.tr[mi]) + '</td>';
     } else if (state.inline && state.inline.kind === 'trf' && state.inline.group === gn && state.inline.mi === mi){
-      h += '<td class="editing"><input class="cellinp" id="inline-inp" inputmode="decimal" aria-label="Перенос из ' + mo.label + ' в следующий, масса" placeholder="85 000" data-tip="Масса переноса из ' + mo.short + ' в ' + D.MONTHS[Math.min(mi + 1, 4)].short + ': в ' + mo.short + ' минус, в следующем плюс. Enter — записать, Esc — отмена"></td>';
+      h += '<td class="editing' + sep + '"><input class="cellinp" id="inline-inp" inputmode="decimal" aria-label="Перенос из ' + mo.label + ' в следующий, масса" placeholder="85 000" data-tip="Масса переноса из ' + mo.short + ' в ' + D.MONTHS[Math.min(mi + 1, 4)].short + ': в ' + mo.short + ' минус, в следующем плюс. Enter — записать, Esc — отмена"></td>';
     } else {
       var hasDraft = state.drafts.transfers.some(function(t){ return t.group === gn && (t.from === mo.key || t.to === mo.key); });
       var saved = state.manual.transfers.some(function(t){ return t.group === gn && (t.from === mo.key || t.to === mo.key) && !state.drafts.transfers.some(function(x){ return x.kind === 'cancel' && x.refId === t.id; }); });
       var cls = 'cellbtn' + (g.tr[mi] === 0 && !hasDraft && !saved ? '' : ' set') + (hasDraft ? ' draft' : '');
-      h += '<td><button class="' + cls + '" data-act="trf" data-g="' + esc(gn) + '" data-m="' + mi + '" aria-label="Перенос, группа ' + esc(gn) + ', ' + mo.label + ', ' + fmt(g.tr[mi]) + '" data-tip="Клик — быстрый ввод массы переноса из этого месяца · двойной клик или ⋯ — форма со списком и основанием">' + fmt(g.tr[mi]) +
+      h += '<td' + (sep ? ' class="' + sep.trim() + '"' : '') + '><button class="' + cls + '" data-act="trf" data-g="' + esc(gn) + '" data-m="' + mi + '" aria-label="Перенос, группа ' + esc(gn) + ', ' + mo.label + ', ' + fmt(g.tr[mi]) + '" data-tip="Клик — быстрый ввод массы переноса из этого месяца · двойной клик или ⋯ — форма со списком и основанием">' + fmt(g.tr[mi]) +
         (hasDraft ? '<span class="dmk" data-jtip="trf" data-g="' + esc(gn) + '" data-m="' + mi + '"></span>' : '') +
         '<button class="dots" data-act="trf-form" data-g="' + esc(gn) + '" data-m="' + mi + '" aria-label="Форма переноса" data-tip="Форма: пара месяцев, основание, список переносов, откаты">⋯</button></button></td>';
     }
-    h += tdCalc(g.pv[mi], 'ПВ = ' + fmt(zmb) + ' + ' + fmt(g.ost[mi] == null ? 0 : g.ost[mi]) + ' + ' + fmt(g.ez[mi]) + ' ' + (g.tr[mi] >= 0 ? '+' : '−') + ' ' + fmt(Math.abs(g.tr[mi])), g.pv[mi] < 0);
+  });
+  months.forEach(function(mi, j){
+    var zmb = g.zmb[mi];
+    h += tdCalc(g.pv[mi], 'ПВ = ' + fmt(zmb) + ' + ' + fmt(g.ost[mi] == null ? 0 : g.ost[mi]) + ' + ' + fmt(g.ez[mi]) + ' ' + (g.tr[mi] >= 0 ? '+' : '−') + ' ' + fmt(Math.abs(g.tr[mi])), g.pv[mi] < 0, j === 0);
   });
   return h + '</tr>';
 }
@@ -1061,14 +1112,23 @@ function balancePanelHtml(){
 function cmpTabHtml(){
   var months = selMonths();
   var em = effectiveManual();
-  var h = '<section class="blk"><div class="blk-h"><h2>Сравнение итогов</h2><span class="sub">аналитические группы · поля × месяцы · граммы, 2 знака</span><span class="grow"></span>' +
+  var h = '<section class="blk"><div class="blk-h"><h2>Сравнение итогов</h2><span class="sub">аналитические группы · месяцы × поля · граммы, 2 знака</span><span class="grow"></span>' +
     '<button class="qbtn" data-act="q" data-q="c2" aria-label="Происхождение величин и формулы">?</button></div>';
+  /* шапка (итерация 4): верх — МЕСЯЦ (блоки 1 уровня), низ — поля
+     (Год ФП · Оперативный ФП · Изм от Года · Изм от «дата»);
+     разделители — между блоками месяцев и между блоками полей внутри каждого месяца */
   h += '<div class="tw"><table class="grid"><thead>';
-  h += '<tr><th class="l h1" rowspan="2">Группа</th>';
+  h += '<tr><th class="l h1 rsep" rowspan="2">Группа</th>';
+  months.forEach(function(mi, j){
+    h += '<th class="mh' + (j > 0 ? ' gsep' : '') + '" colspan="4">' + D.MONTHS[mi].short + '</th>';
+  });
   var F2 = [ { k:'god', t:'Год ФП' }, { k:'oper', t:'Оперативный ФП' }, { k:'izg', t:'Изм от Года' }, { k:'izd', t:'Изм от «' + state.today + '»' } ];
-  F2.forEach(function(f){ h += '<th class="mh" colspan="' + months.length + '">' + f.t + info(f.k === 'god' ? 'gody' : f.k === 'oper' ? 'oper' : f.k === 'izg' ? 'izg' : 'izd') + '</th>'; });
   h += '</tr><tr>';
-  F2.forEach(function(f){ months.forEach(function(mi){ h += '<th class="mc">' + D.MONTHS[mi].short + '</th>'; }); });
+  months.forEach(function(mi, j){
+    F2.forEach(function(f, k){
+      h += '<th class="mc' + ((k > 0 || j > 0) ? ' gsep' : '') + '">' + f.t + info(f.k === 'god' ? 'gody' : f.k === 'oper' ? 'oper' : f.k === 'izg' ? 'izg' : 'izd') + '</th>';
+    });
+  });
   h += '</tr></thead><tbody>';
   /* 5 золото-групп */
   D.GOLD.forEach(function(gn){ h += cmpRowHtml(gn, months, em, false); });
@@ -1081,21 +1141,21 @@ function cmpTabHtml(){
 }
 function cmpRowHtml(gn, months, em, isSvc){
   var g = state.V.groups[gn];
-  var h = '<tr' + (isSvc ? ' class="svc"' : '') + '><td class="l">' + esc(gn) + (isSvc && gn.indexOf('Серебро') === 0 ? ' <span class="ag">Ag</span>' : '') + '</td>';
-  months.forEach(function(mi){
+  var h = '<tr' + (isSvc ? ' class="svc"' : '') + '><td class="l rsep">' + esc(gn) + (isSvc && gn.indexOf('Серебро') === 0 ? ' <span class="ag">Ag</span>' : '') + '</td>';
+  months.forEach(function(mi, j){
     var mk = D.MONTHS[mi].key;
     var god = g.god[mi], last = g.last[mi], pz = g.pz[mi];
     var izg = (god == null) ? null : D.r2(last - god);
     var izd = D.r2(pz - last);
-    h += '<td class="num' + (god == null ? ' nullv' : '') + '" data-tip="' + (god == null ? 'Год ФП 2027 отсутствует (—)' : 'Год ФП — план_kind «годовой»') + '">' + fmt(god) + '</td>';
-    h += '<td class="num" data-tip="Оперативный ФП — базис стр. 1 (' + state.basis + ')">' + fmt(last) + '</td>';
-    h += '<td class="num" style="color:' + (izg == null ? 'var(--fp-null)' : izg < 0 ? 'var(--fp-danger)' : 'var(--fp-ok)') + '">' + fmt(izg) + '</td>';
+    h += '<td class="num' + (j > 0 ? ' gsep' : '') + (god == null ? ' nullv' : '') + '" data-tip="' + (god == null ? 'Год ФП 2027 отсутствует (—)' : 'Год ФП — план_kind «годовой»') + '">' + fmt(god) + '</td>';
+    h += '<td class="num gsep" data-tip="Оперативный ФП — базис стр. 1 (' + state.basis + ')">' + fmt(last) + '</td>';
+    h += '<td class="num gsep" style="color:' + (izg == null ? 'var(--fp-null)' : izg < 0 ? 'var(--fp-danger)' : 'var(--fp-ok)') + '">' + fmt(izg) + '</td>';
     /* «Изм от дата» — тултип с комментарием (не отдельное поле) */
     var comments = cmpComments(gn, mk, em);
     if (comments){
-      h += '<td class="num" style="font-weight:600;color:' + (izd < 0 ? 'var(--fp-danger)' : 'var(--fp-ok)') + '" data-jtip="c2c" data-jtxt="' + esc(comments) + '" data-cursor="help">' + fmt(izd) + ' ◆</td>';
+      h += '<td class="num gsep" style="font-weight:600;color:' + (izd < 0 ? 'var(--fp-danger)' : 'var(--fp-ok)') + '" data-jtip="c2c" data-jtxt="' + esc(comments) + '" data-cursor="help">' + fmt(izd) + ' ◆</td>';
     } else {
-      h += '<td class="num" style="color:' + (izd < 0 ? 'var(--fp-danger)' : 'var(--fp-ok)') + '" data-tip="Изм от «' + state.today + '» = срез заявок − Оперативный. Комментария нет">' + fmt(izd) + '</td>';
+      h += '<td class="num gsep" style="color:' + (izd < 0 ? 'var(--fp-danger)' : 'var(--fp-ok)') + '" data-tip="Изм от «' + state.today + '» = срез заявок − Оперативный. Комментария нет">' + fmt(izd) + '</td>';
     }
   });
   return h + '</tr>';
@@ -1108,16 +1168,16 @@ function cmpComments(gn, mk, em){
   return comments.length ? comments.join('\n') : '';
 }
 function cmpItogoRow(months, em){
-  var h = '<tr class="sumrow"><td class="l">ИТОГО <span class="cnt" style="font-weight:400;font-size:11px;color:var(--fp-null)">золото, 5 групп</span></td>';
-  months.forEach(function(mi){
+  var h = '<tr class="sumrow"><td class="l rsep">ИТОГО</td>';
+  months.forEach(function(mi, j){
     var mk = D.MONTHS[mi].key;
     var god = 0, godHas = false, last = 0, pz = 0;
     D.GOLD.forEach(function(gn){ var g = state.V.groups[gn]; if (g.god[mi] != null){ god += g.god[mi]; godHas = true; } last += g.last[mi]; pz += g.pz[mi]; });
     var izg = godHas ? D.r2(last - god) : null;
     var izd = D.r2(pz - last);
-    h += '<td class="num' + (godHas ? '' : ' nullv') + '">' + fmt(godHas ? D.r2(god) : null) + '</td>';
-    h += '<td class="num">' + fmt(D.r2(last)) + '</td>';
-    h += '<td class="num">' + fmt(izg) + '</td>';
+    h += '<td class="num' + (j > 0 ? ' gsep' : '') + (godHas ? '' : ' nullv') + '">' + fmt(godHas ? D.r2(god) : null) + '</td>';
+    h += '<td class="num gsep">' + fmt(D.r2(last)) + '</td>';
+    h += '<td class="num gsep">' + fmt(izg) + '</td>';
     /* тултип ИТОГО: суммы изменений по направлениям с изменением И комментарием */
     var dirList = [];
     em.corrections.forEach(function(c){
@@ -1127,9 +1187,9 @@ function cmpItogoRow(months, em){
       }
     });
     if (dirList.length){
-      h += '<td class="num c-calc" data-jtip="itogo" data-m="' + mi + '" data-jtxt="' + esc(dirList.map(function(x){ return x.dir + ': ' + fmtKg(x.sum); }).join('\n')) + '" data-cursor="help">' + fmt(izd) + ' ◆</td>';
+      h += '<td class="num c-calc gsep" data-jtip="itogo" data-m="' + mi + '" data-jtxt="' + esc(dirList.map(function(x){ return x.dir + ': ' + fmtKg(x.sum); }).join('\n')) + '" data-cursor="help">' + fmt(izd) + ' ◆</td>';
     } else {
-      h += '<td class="num c-calc" data-tip="Изменения по направлениям с комментарием — нет">' + fmt(izd) + '</td>';
+      h += '<td class="num c-calc gsep" data-tip="Изменения по направлениям с комментарием — нет">' + fmt(izd) + '</td>';
     }
   });
   return h + '</tr>';

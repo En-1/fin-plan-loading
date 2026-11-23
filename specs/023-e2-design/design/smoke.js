@@ -12,7 +12,7 @@ const D = globalThis.FPDATA;
 if (!D) { console.error('FAIL: FPDATA не выставлен'); process.exit(1); }
 
 const t = D.selfTest();
-console.log('=== смоук слоя данных (023 Э2-Д итерация 3) ===');
+console.log('=== смоук слоя данных (023 Э2-Д итерация 4) ===');
 console.log('ok:', t.ok, ' fail:', t.fail.length);
 if (t.fail.length) { t.fail.forEach(f => console.log('  FAIL:', f)); process.exit(1); }
 console.log('рабочий пример (Бриллианты, ноябрь 2026):');

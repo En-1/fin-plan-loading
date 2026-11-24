@@ -1,9 +1,9 @@
-// Рантайм-прогон UI-блока прототипа (итерация 5) под DOM-шимом:
+// Рантайм-прогон UI-блока прототипа (итерация 6) под DOM-шимом:
 // ловит ReferenceError/TypeError в путях рендера и действий новых форм
-// + структурные проверки итераций 4–5 (выравнивание шапки, порядок блоков,
+// + структурные проверки итераций 4–6 (выравнивание шапки, порядок блоков,
 // сквозные разделители, слои sticky, стр. 2 месяц/поля; кнопка ⤓ Excel — заглушка,
 // редактор переноса «База ⟲ ± Плановый запуск», форма без обязательного основания,
-// тултипы стр. 2 строками «±кг Направление/Перенос (комментарий)»).
+// инлайн-ввод переноса по клику (итерация 6), тултипы стр. 2 — только переносы).
 'use strict';
 const fs = require('fs');
 const html = fs.readFileSync(require('path').join(__dirname, 'prototype.html'), 'utf8');
@@ -166,17 +166,18 @@ setTimeout(() => {
     fire({ 'data-act': 'corr-save' });
     fire({ 'data-act': 'oclose' });
   });
-  step('клик по клетке «Перенос» открывает мини-редактор (не инлайн-инпут)', () => {
-    fire({ 'data-act': 'trf', 'data-g': 'Цепи', 'data-m': '2' });
+  step('клик по клетке «Перенос» — инлайн-инпут итога в клетке (итерация 6); Esc — отмена', () => {
+    fire({ 'data-act': 'trf', 'data-g': 'Цепи', 'data-m': '3' });
+    const h = pageHtml();
+    if (h.indexOf('id="inline-inp"') < 0) throw new Error('нет инлайн-инпута в клетке переноса');
+    if (h.indexOf('Перенос из') < 0) throw new Error('нет aria-label «Перенос из …» у инпута');
+    if (h.indexOf('editing') < 0) throw new Error('клетка не в состоянии editing');
     const ov = els['#overlays'].innerHTML;
-    if (ov.indexOf('id="trf-base"') < 0) throw new Error('нет поля «База»');
-    if (ov.indexOf('id="trf-delta"') < 0) throw new Error('нет поля «Плановый запуск»');
-    if (ov.indexOf('= Перенос') < 0) throw new Error('нет живого итога «= Перенос»');
-    if (ov.indexOf('data-act="trf-fill"') < 0) throw new Error('нет кнопки ⟲');
-    if (ov.indexOf('итог-абсолют') < 0) throw new Error('нет подписи «итог-абсолют»');
-    fire({ 'data-act': 'oclose' });
+    if (ov.indexOf('trf-base') >= 0) throw new Error('одиночный клик открыл редактор «База ± запуск» (должен — инлайн)');
+    fireKeyEl(Object.assign(fakeEl('input'), { id: 'inline-inp' }), 'Escape');
+    if (pageHtml().indexOf('id="inline-inp"') >= 0) throw new Error('Esc не закрыл инлайн-инпут');
   });
-  step('форма переноса (⋯): валидация и добавление', () => {
+  step('форма переноса (ссылка «список и откаты» из редактора): валидация и добавление', () => {
     fire({ 'data-act': 'trf-form', 'data-g': 'Цепи', 'data-m': '2' });
     fire({ 'data-act': 'trf-add' });
     els['#trf-from'] = Object.assign(fakeEl('select'), { value: '2026-12' });
@@ -208,11 +209,15 @@ setTimeout(() => {
     if (ov.indexOf('exceljs/SheetJS') < 0) throw new Error('нет фронтовой генерации exceljs/SheetJS');
     fire({ 'data-act': 'oclose' });
   });
-  step('редактор переноса: ⟲ (остаток заявки группы за X), ± запуск, итог-абсолют', () => {
+  step('редактор переноса (⋯/двойной клик): ⟲ (остаток заявки группы за X), ± запуск, итог-абсолют', () => {
     fire({ 'data-act': 'msel', 'data-m': '1' });            /* ноя виден: клетка закрытого месяца редактируема */
     const h1 = pageHtml();
     if (!/data-act="trf" data-g="Цепи" data-m="1"/.test(h1)) throw new Error('клетка «Перенос» ноября не редактируема');
-    fire({ 'data-act': 'trf', 'data-g': 'Цепи', 'data-m': '1' });
+    if (!/data-act="trf-ed" data-g="Цепи" data-m="1"/.test(h1)) throw new Error('нет кнопки ⋯ редактора в клетке переноса');
+    fire({ 'data-act': 'trf-ed', 'data-g': 'Цепи', 'data-m': '1' });
+    const ov0 = els['#overlays'].innerHTML;
+    if (ov0.indexOf('id="trf-base"') < 0) throw new Error('⋯ не открыл редактор «База ± Плановый запуск»');
+    if (ov0.indexOf('список и откаты') < 0) throw new Error('нет ссылки «список и откаты» в редакторе');
     const V = D.computeAll(D.buildFixture(1), D.seedManual(), 'v3');
     const ost = V.groups['Цепи'].ost[1];
     els['#trf-base'] = Object.assign(fakeEl('input'), { id: 'trf-base', value: '' });
@@ -230,16 +235,33 @@ setTimeout(() => {
     fire({ 'data-act': 'oclose' });
     fire({ 'data-act': 'msel', 'data-m': '1' });
   });
-  step('быстрый путь: печать числа сразу = итог (база пустая)', () => {
-    fire({ 'data-act': 'trf', 'data-g': 'Массовка', 'data-m': '2' });
-    els['#trf-base'] = Object.assign(fakeEl('input'), { id: 'trf-base', value: '' });
-    els['#trf-delta'] = Object.assign(fakeEl('input'), { id: 'trf-delta', value: '51000' });
-    fireKeyEl(els['#trf-delta'], 'Enter');
+  step('быстрый путь: печать числа в клетке = итог (инлайн-инпут, Enter — черновик)', () => {
+    fire({ 'data-act': 'trf', 'data-g': 'Массовка', 'data-m': '3' });
+    if (pageHtml().indexOf('id="inline-inp"') < 0) throw new Error('клик не открыл инлайн-инпут');
+    els['#inline-inp'] = Object.assign(fakeEl('input'), { id: 'inline-inp', value: '51000' });
+    fireKeyEl(els['#inline-inp'], 'Enter');
+    const h = pageHtml();
+    if (h.indexOf('data-jtip="trf" data-g="Массовка" data-m="3"') < 0) throw new Error('нет маркера черновика ● у клетки переноса');
+    if (!/class="cellbtn set draft" data-act="trf" data-g="Массовка"/.test(h)) throw new Error('клетка переноса не в состоянии draft');
     fire({ 'data-act': 'save' });
-    const h = els['#overlays'].innerHTML;
-    if (h.indexOf(fmtN(51000)) < 0) throw new Error('итог 51 000,00 не записан');
-    const wantQuick = 'База ' + fmtN(0) + ' + запуск +' + fmtN(51000);
-    if (h.indexOf(wantQuick) < 0) throw new Error('нет состава «' + wantQuick + '»');
+    const sv = els['#overlays'].innerHTML;
+    if (sv.indexOf(fmtN(51000)) < 0) throw new Error('итог 51 000,00 не записан');
+    if (sv.indexOf('основание не задано') < 0) throw new Error('перенос без основания не помечен на шаге 1');
+    fire({ 'data-act': 'oclose' });
+  });
+  step('двойной клик по инлайн-инпуту переноса → редактор «База ± запуск» (с предзаполнением)', () => {
+    fire({ 'data-act': 'trf', 'data-g': 'Массовка', 'data-m': '3' });
+    const h1 = pageHtml();
+    if (h1.indexOf('value="51000"') < 0) throw new Error('инлайн-инпут не предзаполнен итогом черновика');
+    const inp = Object.assign(fakeEl('input'), { id: 'inline-inp' });
+    handlers.dblclick.forEach(fn => fn({ target: inp, preventDefault() {} }));
+    const ov = els['#overlays'].innerHTML;
+    if (ov.indexOf('id="trf-base"') < 0) throw new Error('двойной клик не открыл редактор переноса');
+    if (ov.indexOf('= Перенос') < 0) throw new Error('нет живого итога «= Перенос»');
+    if (ov.indexOf('data-act="trf-fill"') < 0) throw new Error('нет кнопки ⟲');
+    if (ov.indexOf('итог-абсолют') < 0) throw new Error('нет подписи «итог-абсолют»');
+    if (ov.indexOf('data-act="trf-form"') < 0) throw new Error('нет ссылки «список и откаты» на форму');
+    if (pageHtml().indexOf('id="inline-inp"') >= 0) throw new Error('инлайн-инпут не закрылся при открытии редактора');
     fire({ 'data-act': 'oclose' });
   });
   step('форма переноса: основание НЕобязательно при вводе (глобальное правило — до «Сохранить»)', () => {
@@ -314,14 +336,14 @@ setTimeout(() => {
     if (!/>ИТОГО</.test(itogo)) throw new Error('нет строки ИТОГО');
     if (/золото, 5 групп/.test(itogo)) throw new Error('комментарий в ИТОГО остался');
   });
-  step('тултипы «Изм от "дата"»: строки кг по направлениям и переносам (группы И ИТОГО)', () => {
-    fire({ 'data-act': 'msel', 'data-m': '2' });            /* показать дек: c1 и исходящий t2 */
+  step('тултипы «Изм от "дата"»: ТОЛЬКО строки переноса (группы И ИТОГО, решение 24.11)', () => {
+    fire({ 'data-act': 'msel', 'data-m': '2' });            /* показать дек: исходящий t2 */
     fire({ 'data-act': 'msel', 'data-m': '1' });            /* показать ноя: исходящий t1 виден в данных до отката — не выводится (отменён) */
     const h = pageHtml();
-    if (h.indexOf('−12кг Клиенты Сетевики (') < 0) throw new Error('нет строки «−12кг Клиенты Сетевики (…)» — заявки по направлениям');
     if (h.indexOf('−40кг Перенос (') < 0) throw new Error('нет исходящего «−40кг Перенос (…)»');
     if (h.indexOf('+40кг Перенос (') < 0) throw new Error('нет приходящего «+40кг Перенос (…)»');
-    if (h.indexOf('+8,5кг Розница (') < 0) throw new Error('нет «+8,5кг Розница (…)» — компактный кг с 1 знаком');
+    if (h.indexOf('−12кг Клиенты Сетевики') >= 0) throw new Error('направление-строка заявок выводится (убрана решением 24.11)');
+    if (h.indexOf('кг Розница') >= 0) throw new Error('направление-строка «Розница» выводится (убрана решением 24.11)');
     if (h.indexOf('data-jtip="itogo"') < 0) throw new Error('нет тултипа ИТОГО');
     if (h.indexOf('data-jtip="c2c"') < 0) throw new Error('нет тултипов групп');
     if (h.indexOf('Перенос ()') >= 0) throw new Error('перенос без комментария выводится');

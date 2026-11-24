@@ -16,7 +16,8 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import func, select
@@ -29,8 +30,20 @@ from app.capture.models import (
     MODE_DRY,
     MODE_REAL,
     OPERATION_DELETE_VERSION,
+    PIN_SOURCE_DECLARED_INPUT,
+    PIN_SOURCE_LOAD_BATCH,
+    PinnedRef,
 )
-from db.models import CaptureBatch, CapturePurgeItem, CapturePurgeRun, CaptureRow
+from app.capture.retention import pinned_references
+from db.models import (
+    CaptureBatch,
+    CapturePurgeItem,
+    CapturePurgeRun,
+    CaptureRow,
+    DeclaredInputBatch,
+    DeclaredInputRow,
+    LoadBatch,
+)
 from tests.fixtures_capture import (
     pin_by_declared_input,
     pin_version,
@@ -131,7 +144,11 @@ async def test_pinned_version_cannot_be_deleted(planning_client, auth_headers, s
     detail = response.json()["detail"]
     assert detail["error"] == "capture_pinned"
     assert detail["capture_id"] == victim
-    assert detail["load_batch_ids"] == load_batch_ids
+    # Источник в каждой ссылке (бэклог 021, окно 024): id без источника лгал —
+    # числовое совпадение id из двух таблиц читалось бы как одна загрузка дважды.
+    assert detail["pinned_refs"] == [
+        {"source": "load_batch", "id": i} for i in load_batch_ids
+    ]
     assert await registry_snapshot(session) == snapshot
     # Прогон не состоялся, поэтому и записи о нём нет: журнал фиксирует прогоны.
     assert await _count(session, CapturePurgeRun) == 0
@@ -157,12 +174,100 @@ async def test_declared_input_pinned_version_cannot_be_deleted(
     detail = response.json()["detail"]
     assert detail["error"] == "capture_pinned"
     assert detail["capture_id"] == victim
-    # Поле смешивает источники без различения (решение ОВ1): id версии правки названы
-    # тем же полем, что id загрузок плана.
-    assert detail["load_batch_ids"] == batch_ids
+    # Источник различён (окно 024, бэклог 021): партии регистра входов названы
+    # своим источником, а не числятся «загрузками плана» смешанным полем (ОВ1).
+    assert detail["pinned_refs"] == [
+        {"source": "declared_input", "id": i} for i in batch_ids
+    ]
     assert await registry_snapshot(session) == snapshot
     # Прогон не состоялся, поэтому и записи о нём нет: журнал фиксирует прогоны.
     assert await _count(session, CapturePurgeRun) == 0
+
+
+async def test_numeric_id_coincidence_keeps_both_pinned_sources(
+    planning_client, auth_headers, session
+) -> None:
+    """Дубль-кейс (бэклог 021, окно 024): id загрузки плана и id партии входов СОВПАЛИ
+    числом — закрепителей всё равно ДВА, и HTTP-отчёт 409 различает их источником.
+
+    Прежний смешанный кортеж значений читался бы как одна ссылка, записанная дважды
+    (или как две «загрузки плана», одна из которых — партия входов): `len()` отчёта
+    и текст 409 обязаны называть источники, а не только числа.
+    """
+    ids = await seed_versions(session, 2, GRAIN_SUMMARY, rows_each=5)
+    victim = ids[0]
+    session.add(
+        LoadBatch(
+            id=501,
+            loaded_at=datetime(2026, 10, 1, 8, 0),
+            loaded_by="operator@karatov.co",
+            source_file="ФинПланГод26.xlsx",
+            param_year=2026,
+            param_plan_kind="Годовой",
+            row_count=420,
+            status="succeeded",
+            capture_id=victim,
+            mapping_version="v1",
+        )
+    )
+    basis = LoadBatch(
+        loaded_at=datetime(2026, 10, 2, 8, 0),
+        loaded_by="operator@karatov.co",
+        source_file="ФинПланОп26.xlsx",
+        param_year=2026,
+        param_plan_kind="Оперативный",
+        row_count=10,
+        status="succeeded",
+        capture_id=None,  # базис партии сам ничего не пиннит — изолируем один источник
+        mapping_version="v1",
+    )
+    session.add(basis)
+    await session.flush()
+    session.add(
+        DeclaredInputBatch(
+            id=501,  # числовое совпадение с загрузкой плана №501 — весь смысл кейса
+            client_ref="coincidence-501",
+            row_count=1,
+            status="accepted",
+            loaded_at=datetime(2026, 10, 3, 9, 0),
+            loaded_by="operator@karatov.co",
+        )
+    )
+    session.add(
+        DeclaredInputRow(
+            batch_id=501,
+            row_no=1,
+            period=date(2026, 12, 1),
+            request_period=date(2026, 12, 1),
+            direction_code="Розница",
+            analytic_group_code="00001",
+            mass_g=Decimal("1500.000"),
+            origin="manual",
+            capture_id=victim,
+            load_batch_id=basis.id,
+        )
+    )
+    await session.commit()
+
+    references = await pinned_references(session, [victim])
+    assert references[victim] == (
+        PinnedRef(source=PIN_SOURCE_LOAD_BATCH, id=501),
+        PinnedRef(source=PIN_SOURCE_DECLARED_INPUT, id=501),
+    ), "числовое совпадение id не схлопывает два закрепителя в один"
+
+    response = await planning_client.delete(
+        _delete_url(victim), headers=auth_headers, params={"confirm": True}
+    )
+
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["pinned_refs"] == [
+        {"source": PIN_SOURCE_LOAD_BATCH, "id": 501},
+        {"source": PIN_SOURCE_DECLARED_INPUT, "id": 501},
+    ]
+    # Человекочитаемая часть 409 называет оба источника: оператору видно, кто держит.
+    assert "загрузка плана №501" in detail["message"]
+    assert "партия входов №501" in detail["message"]
 
 
 async def test_delete_version_run_carries_null_limits(

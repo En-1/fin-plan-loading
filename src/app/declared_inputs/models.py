@@ -33,6 +33,12 @@ LOADED_BY_MAX = 255
 #: Масса: NUMERIC(18,3) — граммы, 3 знака. Точность — часть контракта мер.
 MASS_SCALE = 3
 
+#: Верхняя граница меры: 18 разрядов NUMERIC минус 3 дробных = 15 ЦЕЛЫХ разрядов.
+#: Больше — переполнение колонки на INSERT (DataError → 500, а не 422), поэтому
+#: граница проверяется при приёме, как нижняя и масштаб (SF-1, класс S1, бэклог 019).
+MASS_PRECISION = 18
+MASS_INTEGER_DIGITS = MASS_PRECISION - MASS_SCALE
+
 #: `reverts_batch_id` — идентификатор версии, с 1.
 ID_MIN = 1
 
@@ -163,6 +169,15 @@ def _parse_mass(value: Any) -> Decimal:
     exponent = mass.as_tuple().exponent
     if isinstance(exponent, int) and -exponent > MASS_SCALE:
         raise _reject(f"mass_g: точность не выше {MASS_SCALE} знаков, получено {mass}")
+    # SF-1 (класс S1): верхней границы не было — конечный Decimal с >15 целых разрядов
+    # проходил валидацию и переполнял NUMERIC(18,3) на INSERT (DataError → 500).
+    # Отказ валидации обязан быть 422, как у нижней границы и масштаба.
+    integer_digits = mass.adjusted() + 1 if mass else 0
+    if integer_digits > MASS_INTEGER_DIGITS:
+        raise _reject(
+            f"mass_g: масса не более {MASS_INTEGER_DIGITS} целых разрядов"
+            f" (NUMERIC(18,3)), получено {mass}"
+        )
     return mass
 
 

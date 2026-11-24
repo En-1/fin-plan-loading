@@ -33,10 +33,13 @@ from app.capture.models import (
     GRAIN_SUMMARY,
     OPERATION_DELETE_VERSION,
     OPERATION_RETENTION,
+    PIN_SOURCE_DECLARED_INPUT,
+    PIN_SOURCE_LOAD_BATCH,
     SKIP_REASON_PINNED,
     STATUS_ACCEPTED,
     STATUS_PURGING,
     CaptureVersionSnapshot,
+    PinnedRef,
     PurgeCandidate,
     PurgePlan,
     validate_purge_params,
@@ -183,7 +186,9 @@ async def load_version_snapshots(
     return await _with_pinning(session, versions)
 
 
-async def pinned_references(session: AsyncSession, capture_ids: Sequence[int]) -> dict[int, tuple[int, ...]]:
+async def pinned_references(
+    session: AsyncSession, capture_ids: Sequence[int]
+) -> dict[int, tuple[PinnedRef, ...]]:
     """Какие ссылки держат каждую версию. Пусто = версия не закреплена.
 
     Закреплённость — ПРОИЗВОДНОЕ свойство, а не хранимый флаг: флаг можно забыть
@@ -205,10 +210,11 @@ async def pinned_references(session: AsyncSession, capture_ids: Sequence[int]) -
        и фильтр «только current» оставил бы историю корректировок без слепков-оснований
        (решение владельца, договорённость Ш6.2 №2).
 
-    Возвращаются идентификаторы, а не только признак: они нужны и в отказе `409`, и в
-    журнале — «удерживают» должно быть проверяемым утверждением, а не словом. Кортеж
-    СМЕШИВАЕТ источники без их различения: сегодня потребитель один (`len()` в отчёте,
-    печать id в 409), и отдельное поле «источник» вводится, когда его кто-то прочитает.
+    Возвращаются ссылки С ИСТОЧНИКОМ (`PinnedRef`), а не только признак: они нужны и в
+    отказе `409`, и в журнале — «удерживают» должно быть проверяемым утверждением, а не
+    словом. Источник введён окном 024 (бэклог 021): числовое совпадение id загрузки
+    плана и id партии входов без источника давало дубль значения и завышало `len()` в
+    HTTP-отчёте; пара `(source, id)` различает закрепители.
 
     **Исход загрузки не проверяется** (источник 1): закреплённой версию делает ЛЮБАЯ
     ссылка, включая загрузку с неуспешным `status`. Это не упущение — `load_batch.status`
@@ -221,14 +227,16 @@ async def pinned_references(session: AsyncSession, capture_ids: Sequence[int]) -
     """
     if not capture_ids:
         return {}
-    references: dict[int, list[int]] = {}
+    references: dict[int, list[PinnedRef]] = {}
     result = await session.execute(
         select(LoadBatch.capture_id, LoadBatch.id)
         .where(LoadBatch.capture_id.in_(capture_ids))
         .order_by(LoadBatch.id)
     )
     for capture_id, load_batch_id in result:
-        references.setdefault(capture_id, []).append(load_batch_id)
+        references.setdefault(capture_id, []).append(
+            PinnedRef(source=PIN_SOURCE_LOAD_BATCH, id=load_batch_id)
+        )
     # DISTINCT: строк в партии правки может быть много, закрепитель для ретенции один —
     # версия правки (`declared_input_batch.id`), и повторять её в кортеже незачем.
     declared = await session.execute(
@@ -238,7 +246,9 @@ async def pinned_references(session: AsyncSession, capture_ids: Sequence[int]) -
         .order_by(DeclaredInputRow.batch_id)
     )
     for capture_id, batch_id in declared:
-        references.setdefault(capture_id, []).append(batch_id)
+        references.setdefault(capture_id, []).append(
+            PinnedRef(source=PIN_SOURCE_DECLARED_INPUT, id=batch_id)
+        )
     return {key: tuple(value) for key, value in references.items()}
 
 

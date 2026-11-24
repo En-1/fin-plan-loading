@@ -57,6 +57,14 @@ log = logging.getLogger("fin_plan.declared_inputs.writer")
 #: оси — отвергнутая загрузка базисом не бывает.
 PLAN_STATUS_SUCCEEDED = "succeeded"
 
+#: SF-2 (бэклог 019, круг 2): совет в отказе ветки IntegrityError обязан вести по
+#: идемпотентному пути — повтор ТОГО ЖЕ запроса (тот же client_ref) даёт идемпотентный
+#: ответ записанной пачкой; «новый ключ» плодил бы дублирующие версии того же документа.
+INTEGRITY_REJECT_MESSAGE = (
+    "нарушение целостности при записи правки — повторите тот же запрос:"
+    " при записанной пачке ответ идемпотентен"
+)
+
 
 @dataclass(frozen=True, slots=True)
 class DeclaredWritePayload:
@@ -410,9 +418,7 @@ async def publish_declared(
             body.client_ref,
             exc.orig,
         )
-        raise DeclaredRejectedError(
-            "нарушение целостности при записи правки — повторите с новым ключом отправки"
-        ) from exc
+        raise DeclaredRejectedError(INTEGRITY_REJECT_MESSAGE) from exc
 
     log.info(
         "принята правка declared-inputs: batch %s, строк %s, origin=%s, client_ref=%s",

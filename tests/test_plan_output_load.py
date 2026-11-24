@@ -16,7 +16,7 @@ from unittest import mock
 import pytest
 from sqlalchemy import func, select, update
 
-from app.capture.models import SKIP_REASON_PINNED
+from app.capture.models import PIN_SOURCE_LOAD_BATCH, SKIP_REASON_PINNED, PinnedRef
 from app.capture.retention import load_version_snapshots, pinned_references, plan_for_grain
 from app.planning import writer
 from app.planning.models import BatchMeta, PlanOutputRow
@@ -979,7 +979,9 @@ async def test_loaded_version_pins_capture_snapshot_for_retention(
 
     async with planning_sessionmaker() as session:
         references = await pinned_references(session, [CAPTURE_ID])
-        assert references == {CAPTURE_ID: (load_batch_id,)}
+        assert references == {
+            CAPTURE_ID: (PinnedRef(source=PIN_SOURCE_LOAD_BATCH, id=load_batch_id),)
+        }
 
         # Правило ретенции: лимит 0 «не хранить ничего» — закреплённый слепок не кандидат
         # на удаление, а строка плана с skip_reason (snapshot через load_version_snapshots,

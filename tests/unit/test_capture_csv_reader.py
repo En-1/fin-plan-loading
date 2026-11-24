@@ -17,6 +17,7 @@ from decimal import Decimal
 import pytest
 
 from app.capture.csv_reader import (
+    COLUMNS_BALANCES,
     COLUMNS_DETAIL,
     COLUMNS_SUMMARY,
     CaptureRowReader,
@@ -534,6 +535,33 @@ def test_balances_rejects_any_other_header(header: list[str]) -> None:
     with pytest.raises(CaptureRejectedError) as exc:
         _read(_csv(rows, GRAIN_BALANCES, header=header), GRAIN_BALANCES)
     assert exc.value.code == "header_mismatch"
+
+
+def test_balances_mismatch_hint_names_the_only_header_without_fake_choice() -> None:
+    """N1 (бэклог 017, окно 024): у `balances` допустим заголовок РОВНО ОДИН (легаси-варианта
+    нет), и подсказка обязана называть его без «один из вариантов … ИЛИ» — та фраза
+    предлагала бы клиенту несуществующую вариативность."""
+    rows = make_rows(1, GRAIN_BALANCES)
+    header = list(COLUMNS_BALANCES)[:-1]  # недостающая колонка — любой иной брак
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_BALANCES, header=header), GRAIN_BALANCES)
+    assert exc.value.code == "header_mismatch"
+    message = exc.value.message
+    assert "Ожидается заголовок:" in message
+    assert "один из вариантов" not in message
+    assert "ИЛИ" not in message
+
+
+def test_summary_mismatch_hint_offers_both_variants() -> None:
+    """Парная сторона N1: у `summary`/`detail` два варианта реальны (F8.4, переходная
+    вариативность) — подсказка по-прежнему называет оба, с «ИЛИ»."""
+    header = list(COLUMNS_SUMMARY)[:-1]
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(make_rows(1), header=header))
+    assert exc.value.code == "header_mismatch"
+    message = exc.value.message
+    assert "Ожидается один из вариантов" in message
+    assert " ИЛИ (с mass_fine_g)" in message
 
 
 def test_balances_measure_not_declared_column_present_cells_empty() -> None:

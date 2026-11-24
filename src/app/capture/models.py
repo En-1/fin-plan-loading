@@ -247,6 +247,31 @@ class CaptureAccepted:
     unknown_analytic_group_codes: tuple[str, ...] = ()
 
 
+#: Источники ссылки-закрепителя (ОКНО 024, бэклог 021): различение введено из-за
+#: числового совпадения id — id загрузки плана и id партии входов из РАЗНЫХ таблиц
+#: могут совпасть, и кортеж без источника не различал закрепители (дубль значения
+#: завышал `len()` в HTTP-отчёте на единицу). Значения — часть HTTP-контракта 409.
+PIN_SOURCE_LOAD_BATCH = "load_batch"
+PIN_SOURCE_DECLARED_INPUT = "declared_input"
+
+#: Человекочитаемые имена источников для текстов 409 (HTTP-отчёт оператору).
+PIN_SOURCE_LABELS: dict[str, str] = {
+    PIN_SOURCE_LOAD_BATCH: "загрузка плана",
+    PIN_SOURCE_DECLARED_INPUT: "партия входов",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class PinnedRef:
+    """Ссылка-закрепитель версии с источником: id загрузки плана или id партии
+    регистра входов. Пара `(source, id)` различает закрепители при числовом
+    совпадении id из разных таблиц.
+    """
+
+    source: str
+    id: int
+
+
 @dataclass(eq=False)
 class CapturePinnedError(Exception):
     """Версия закреплена: на неё ссылается загрузка плана или строка регистра
@@ -256,14 +281,16 @@ class CapturePinnedError(Exception):
     модели прав в сервисе нет. Тот же код и та же логика, что у конфликта публикации на
     занятый момент.
 
-    `load_batch_ids` — смешанный кортеж идентификаторов закрепителей: id загрузок плана
-    и id версий регистра входов без различения источника. Поле НЕ переименовывается:
-    имя — часть HTTP-контракта, а потребитель у него один — оператор.
+    `pinned_refs` — закрепители с источником (`PinnedRef`): id загрузок плана и id партий
+    регистра входов различены (окно 024, бэклог 021). Прежнее поле `load_batch_ids`
+    (смешанный кортеж id без источника) переименовано: имя лгало о содержимом, а с
+    введением источника честная структура важнее прежнего имени. Потребитель —
+    оператор, автоматических клиентов у 409 нет.
     """
 
     message: str
     capture_id: int
-    load_batch_ids: tuple[int, ...] = ()
+    pinned_refs: tuple[PinnedRef, ...] = ()
 
     def __post_init__(self) -> None:
         super().__init__(self.message)
@@ -276,7 +303,9 @@ class CapturePinnedError(Exception):
             "error": "capture_pinned",
             "message": self.message,
             "capture_id": self.capture_id,
-            "load_batch_ids": list(self.load_batch_ids),
+            "pinned_refs": [
+                {"source": ref.source, "id": ref.id} for ref in self.pinned_refs
+            ],
         }
 
 
@@ -290,8 +319,8 @@ class CaptureVersionSnapshot:
 
     `rows_present` — сколько строк версии лежит в регистре СЕЙЧАС (не то же, что
     `row_count`: у очищенной версии `row_count` остаётся прежним, а строк нет).
-    `pinned_refs` — идентификаторы ссылающихся загрузок плана и версий регистра
-    объявленных входов (смешанный кортеж); пусто = не закреплена.
+    `pinned_refs` — ссылки-закрепители с источником (`PinnedRef`: id загрузок плана
+    и id партий регистра входов); пусто = не закреплена.
     """
 
     capture_id: int
@@ -305,7 +334,7 @@ class CaptureVersionSnapshot:
     status: str
     rows_purged_at: datetime | None
     rows_present: int
-    pinned_refs: tuple[int, ...] = ()
+    pinned_refs: tuple[PinnedRef, ...] = ()
 
     @property
     def pinned(self) -> bool:

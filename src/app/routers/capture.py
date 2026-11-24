@@ -488,9 +488,9 @@ async def delete_capture_version(
         )
     except CapturePinnedError as exc:
         log.warning(
-            "Удаление версии %s отклонено: закреплена загрузками %s",
+            "Удаление версии %s отклонено: закреплена ссылками %s",
             exc.capture_id,
-            exc.load_batch_ids,
+            [(ref.source, ref.id) for ref in exc.pinned_refs],
         )
         raise HTTPException(status.HTTP_409_CONFLICT, exc.as_detail()) from exc
     return _outcome_to_jsonable(outcome)

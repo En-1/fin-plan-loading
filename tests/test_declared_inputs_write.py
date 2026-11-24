@@ -330,6 +330,32 @@ async def test_overprecise_mass_rejected(planning_client, auth_headers, seeded) 
     )
 
 
+async def test_mass_above_15_integer_digits_rejected(
+    planning_client, auth_headers, seeded
+) -> None:
+    """SF-1 (бэклог 019, класс S1): >15 целых разрядов переполняет NUMERIC(18,3) на
+    INSERT — DataError и 500 вместо отказа валидации. Граница обязана отбиваться 422,
+    как нижняя и масштаб."""
+    await _assert_rejected(
+        planning_client,
+        auth_headers,
+        seeded,
+        _body("qs-x", [_row(mass_g="10000000000000000.000")]),  # 16 целых разрядов
+        fragment="целых разрядов",
+    )
+
+
+async def test_mass_at_15_integer_digits_is_legal(
+    planning_client, auth_headers, seeded
+) -> None:
+    """Граница ровно на 15 целых разрядах — легальна: правило отрезает переполнение
+    колонки, а не заводит свой предметный потолок массы."""
+    response = await planning_client.post(
+        LOAD_URL, headers=auth_headers, json=_body("qs-15", [_row(mass_g="999999999999999.000")])
+    )
+    assert response.status_code == 200, response.text
+
+
 async def test_mid_month_period_rejected(planning_client, auth_headers, seeded) -> None:
     await _assert_rejected(
         planning_client, auth_headers, seeded, _body("qs-x", [_row(period="2026-12-15")]), fragment="первый день месяца"
@@ -524,6 +550,50 @@ async def test_revert_returns_previous_absolute_and_keeps_history(
 
 
 # --- регресс волны правок (гейт review, Круг 1) ---------------------------------------------
+
+
+async def test_integrity_reject_advises_same_request_not_new_key(
+    planning_client, auth_headers, seeded, monkeypatch
+) -> None:
+    """SF-2 (бэклог 019, круг 2): ветка IntegrityError без различимого победителя —
+    совет обязан вести по идемпотентному пути: «повторите ТОТ ЖЕ запрос», потому что
+    при записанной пачке повтор даёт идемпотентный ответ. «Новый ключ отправки»
+    плодил бы дублирующие версии одного документа.
+
+    Источник IntegrityError — настоящий: UNIQUE `client_ref` нарушен СУБД (строка
+    уже в БД); видимость победителя для повтора скрыта патчем `find_batch_by_client_ref`
+    — это и есть «гонка, где повторное чтение победителя ничего не нашло».
+    """
+    from app.declared_inputs import writer
+
+    async with seeded() as session:
+        session.add(
+            DeclaredInputBatch(
+                client_ref="qs-sf2",
+                row_count=1,
+                status="accepted",
+                loaded_at=datetime(2026, 11, 20, 10, 0),
+                loaded_by="op@karatov.co",
+            )
+        )
+        await session.commit()
+
+    async def _invisible(session, client_ref):
+        return None
+
+    monkeypatch.setattr(writer, "find_batch_by_client_ref", _invisible)
+
+    response = await planning_client.post(
+        LOAD_URL, headers=auth_headers, json=_body("qs-sf2", [_row()])
+    )
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert "повторите тот же запрос" in detail
+    assert "идемпотентен" in detail
+    assert "новым ключом" not in detail, "старый совет SF-2 плодил бы дубли версий"
+    # Отказ не тронул регистр: строк и аудита к сеянной партии не появилось.
+    assert await _register_counts(seeded) == (1, 0, 0)
 
 
 async def test_idempotent_repeat_with_short_mass_notation(

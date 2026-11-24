@@ -45,6 +45,7 @@ from app.capture.models import (
     MODE_DRY,
     MODE_REAL,
     OPERATION_DELETE_VERSION,
+    PIN_SOURCE_LABELS,
     STATUS_PURGED,
     STATUS_PURGING,
     CapturePinnedError,
@@ -293,12 +294,15 @@ async def execute_plan(
         # Единственный кандидат явного удаления оказался закреплённым. Отказываем сразу и
         # НЕ открываем прогон: журнал фиксирует прогоны, а этот не состоялся.
         candidate = plan.skipped[0]
+        refs = ", ".join(
+            f"{PIN_SOURCE_LABELS[ref.source]} №{ref.id}"
+            for ref in candidate.version.pinned_refs
+        )
         raise CapturePinnedError(
             f"Версия {candidate.capture_id} закреплена: на неё ссылаются загрузки плана"
-            f" и/или версии регистра входов"
-            f" {', '.join(str(i) for i in candidate.version.pinned_refs)}",
+            f" и/или версии регистра входов ({refs})",
             capture_id=candidate.capture_id,
-            load_batch_ids=candidate.version.pinned_refs,
+            pinned_refs=candidate.version.pinned_refs,
         )
 
     mode = MODE_REAL if confirm else MODE_DRY

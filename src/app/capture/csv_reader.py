@@ -309,9 +309,19 @@ class CaptureRowReader:
             if MASS_FINE_DECLARED_BY_GRAIN[self._grain]:
                 self.checksum_mass_fine_g = _ZERO_MASS_FINE
         else:
+            distinct = {legacy, extended}
+            if len(distinct) == 1:
+                # N1 (бэклог 017): у зерна ОДИН вариант заголовка (balances: легаси-пар
+                # нет, оба элемента одинаковые) — подсказка «один из вариантов … ИЛИ»
+                # предлагала бы клиенту несуществующую вариативность.
+                expected = f"Ожидается заголовок: {', '.join(legacy)}."
+            else:
+                expected = (
+                    f"Ожидается один из вариантов: {', '.join(legacy)}"
+                    f" ИЛИ (с mass_fine_g) {', '.join(extended)}."
+                )
             raise CaptureRejectedError(
-                f"Заголовок не соответствует гранулярности «{self._grain}». Ожидается один из "
-                f"вариантов: {', '.join(legacy)} ИЛИ (с mass_fine_g) {', '.join(extended)}. "
+                f"Заголовок не соответствует гранулярности «{self._grain}». {expected} "
                 f"Получено: {', '.join(actual)}",
                 code="header_mismatch",
             )

@@ -363,6 +363,12 @@ class LoadBatch(Base):
     # разных факта, а не рассинхрон.
     rows_purged_at: Mapped[datetime | None] = mapped_column(_loaded_at_type(), nullable=True)
 
+    __table_args__ = (
+        # Access-path пиннинга ретенции (F8.2): скан `WHERE capture_id IN (…)` без
+        # индекса дорожает с ростом регистра — индекс миграцией 0015 (бэклог 021).
+        Index("ix_load_batch_capture", "capture_id"),
+    )
+
 
 class PlanOutputFact(Base):
     """Регистр планов: меры по кортежу 6 измерений в версии загрузки.
@@ -864,7 +870,8 @@ class CapturePurgeItem(Base):
     action: Mapped[str] = mapped_column(Unicode(20), nullable=False)
     #: Заполнено при `skipped`; сегодня единственное значение — `pinned`.
     skip_reason: Mapped[str | None] = mapped_column(Unicode(30), nullable=True)
-    #: Сколько загрузок плана ссылаются на версию (заполняется при `skipped`).
+    #: Сколько ссылок держат версию — загрузки плана и партии регистра входов
+    #: (заполняется при `skipped`; источник различается в HTTP-отчёте 409).
     pinned_refs: Mapped[int | None] = mapped_column(Integer, nullable=True)
     #: Сколько строк версии лежало в регистре на момент отбора.
     rows_planned: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -1020,6 +1027,9 @@ class DeclaredInputRow(Base):
         ),
         # Явный путь истории по версии — по образцу ix_plan_output_fact_load_batch.
         Index("ix_declared_input_row_batch", "batch_id"),
+        # Access-path пиннинга ретенции (F8.2): скан `WHERE capture_id IN (…)` по
+        # append-only регистру — индекс миграцией 0015 (бэклог 021).
+        Index("ix_declared_input_row_capture", "capture_id"),
         CheckConstraint("mass_g >= 0", name="ck_declared_input_row_mass_non_negative"),
         CheckConstraint(
             "origin IN ('manual', 'calculated')", name="ck_declared_input_row_origin"

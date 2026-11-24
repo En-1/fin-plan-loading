@@ -22,6 +22,7 @@ from app.routers import (
     dictionaries,
     health,
     plan_output,
+    planning_screen,
 )
 
 logger = logging.getLogger("fin_plan.app")
@@ -84,6 +85,17 @@ app.include_router(
     declared_inputs.router,
     prefix=f"{API_PREFIX}/declared-inputs",
     tags=["declared-inputs"],
+    dependencies=[Depends(current_user)],
+)
+
+
+# Снимок операндов экрана «План выпуска» (Э2-1): агрегирующий read-only GET — факты
+# слепка, declared current, базис и годовой одним согласованным ответом (ФД 023 §13).
+# Гард на роутере (П5): GET — внутренняя поверхность SPA, наружного контракта нет.
+app.include_router(
+    planning_screen.router,
+    prefix=f"{API_PREFIX}/planning",
+    tags=["planning"],
     dependencies=[Depends(current_user)],
 )
 

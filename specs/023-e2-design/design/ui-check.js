@@ -1,7 +1,9 @@
-// Рантайм-прогон UI-блока прототипа (итерация 4) под DOM-шимом:
-// ловит ReferenceError/TypeError в путях рендера и действий новой формы
-// + структурные проверки итерации 4 (выравнивание шапки, порядок блоков,
-// сквозные разделители, слои sticky, стр. 2 месяц/поля).
+// Рантайм-прогон UI-блока прототипа (итерация 5) под DOM-шимом:
+// ловит ReferenceError/TypeError в путях рендера и действий новых форм
+// + структурные проверки итераций 4–5 (выравнивание шапки, порядок блоков,
+// сквозные разделители, слои sticky, стр. 2 месяц/поля; кнопка ⤓ Excel — заглушка,
+// редактор переноса «База ⟲ ± Плановый запуск», форма без обязательного основания,
+// тултипы стр. 2 строками «±кг Направление/Перенос (комментарий)»).
 'use strict';
 const fs = require('fs');
 const html = fs.readFileSync(require('path').join(__dirname, 'prototype.html'), 'utf8');
@@ -34,6 +36,7 @@ global.document = {
 global.window = { innerHeight: 900, innerWidth: 1600 };
 (0, eval)(blocks[0]);
 (0, eval)(blocks[1]);
+const D = globalThis.FPDATA;
 
 function fire(attrs, kind) {
   const btn = fakeEl('button');
@@ -163,10 +166,15 @@ setTimeout(() => {
     fire({ 'data-act': 'corr-save' });
     fire({ 'data-act': 'oclose' });
   });
-  step('инлайн-ввод переноса (выпуск)', () => {
+  step('клик по клетке «Перенос» открывает мини-редактор (не инлайн-инпут)', () => {
     fire({ 'data-act': 'trf', 'data-g': 'Цепи', 'data-m': '2' });
-    els['#inline-inp'] = Object.assign(fakeEl('input'), { id: 'inline-inp', value: '50000' });
-    fireKey({ id: 'inline-inp' }, 'Enter');
+    const ov = els['#overlays'].innerHTML;
+    if (ov.indexOf('id="trf-base"') < 0) throw new Error('нет поля «База»');
+    if (ov.indexOf('id="trf-delta"') < 0) throw new Error('нет поля «Плановый запуск»');
+    if (ov.indexOf('= Перенос') < 0) throw new Error('нет живого итога «= Перенос»');
+    if (ov.indexOf('data-act="trf-fill"') < 0) throw new Error('нет кнопки ⟲');
+    if (ov.indexOf('итог-абсолют') < 0) throw new Error('нет подписи «итог-абсолют»');
+    fire({ 'data-act': 'oclose' });
   });
   step('форма переноса (⋯): валидация и добавление', () => {
     fire({ 'data-act': 'trf-form', 'data-g': 'Цепи', 'data-m': '2' });
@@ -180,6 +188,71 @@ setTimeout(() => {
   step('откат сохранённого переноса (FR-031)', () => {
     fire({ 'data-act': 'trf-form', 'data-g': 'Цепи', 'data-m': '2' });
     fire({ 'data-act': 'trf-revert', 'data-id': 't1' });
+  });
+  /* --- итерация 5: экспорт, редактор переноса, необязательное основание --- */
+  const NF = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtN = v => NF.format(v);
+  function fireKeyEl(el, key) {
+    const ev = { target: el, key, preventDefault() {} };
+    handlers.keydown.forEach(fn => fn(ev));
+  }
+  step('⤓ Excel: кнопка в тулбаре + заглушка «реализация 024»', () => {
+    const h = pageHtml();
+    if (!/data-act="xlsx"/.test(h) || h.indexOf('⤓ Excel') < 0) throw new Error('кнопки ⤓ Excel в тулбаре нет');
+    fire({ 'data-act': 'xlsx' });
+    const ov = els['#overlays'].innerHTML;
+    if (ov.indexOf('024') < 0) throw new Error('нет подписи «реализация — окно 024»');
+    if (ov.indexOf('fin-plan_планирование_2026-11-19.xlsx') < 0) throw new Error('нет имени файла');
+    if (ov.indexOf('что видно — то выгружается') < 0) throw new Error('нет правила «что видно — то выгружается»');
+    if (ov.indexOf('Правки') < 0) throw new Error('нет листа «Правки»');
+    if (ov.indexOf('exceljs/SheetJS') < 0) throw new Error('нет фронтовой генерации exceljs/SheetJS');
+    fire({ 'data-act': 'oclose' });
+  });
+  step('редактор переноса: ⟲ (остаток заявки группы за X), ± запуск, итог-абсолют', () => {
+    fire({ 'data-act': 'msel', 'data-m': '1' });            /* ноя виден: клетка закрытого месяца редактируема */
+    const h1 = pageHtml();
+    if (!/data-act="trf" data-g="Цепи" data-m="1"/.test(h1)) throw new Error('клетка «Перенос» ноября не редактируема');
+    fire({ 'data-act': 'trf', 'data-g': 'Цепи', 'data-m': '1' });
+    const V = D.computeAll(D.buildFixture(1), D.seedManual(), 'v3');
+    const ost = V.groups['Цепи'].ost[1];
+    els['#trf-base'] = Object.assign(fakeEl('input'), { id: 'trf-base', value: '' });
+    els['#trf-delta'] = Object.assign(fakeEl('input'), { id: 'trf-delta', value: '' });
+    fire({ 'data-act': 'trf-fill' });
+    const got = parseFloat(String(els['#trf-base'].value).replace(/\s/g, '').replace(',', '.'));
+    if (!(Math.abs(got - ost) < 0.01)) throw new Error('⟲ подставил «' + got + '» ≠ остатку заявки ' + ost);
+    els['#trf-delta'].value = '5000';
+    fireKeyEl(els['#trf-delta'], 'Enter');
+    fire({ 'data-act': 'save' });
+    const h = els['#overlays'].innerHTML;
+    const wantComp = 'База ' + fmtN(ost) + ' + запуск +' + fmtN(5000);
+    if (h.indexOf(wantComp) < 0) throw new Error('нет состава «' + wantComp + '» в предпросмотре');
+    if (h.indexOf(fmtN(D.r2(ost + 5000))) < 0) throw new Error('итог-абсолют ' + fmtN(D.r2(ost + 5000)) + ' не записан');
+    fire({ 'data-act': 'oclose' });
+    fire({ 'data-act': 'msel', 'data-m': '1' });
+  });
+  step('быстрый путь: печать числа сразу = итог (база пустая)', () => {
+    fire({ 'data-act': 'trf', 'data-g': 'Массовка', 'data-m': '2' });
+    els['#trf-base'] = Object.assign(fakeEl('input'), { id: 'trf-base', value: '' });
+    els['#trf-delta'] = Object.assign(fakeEl('input'), { id: 'trf-delta', value: '51000' });
+    fireKeyEl(els['#trf-delta'], 'Enter');
+    fire({ 'data-act': 'save' });
+    const h = els['#overlays'].innerHTML;
+    if (h.indexOf(fmtN(51000)) < 0) throw new Error('итог 51 000,00 не записан');
+    const wantQuick = 'База ' + fmtN(0) + ' + запуск +' + fmtN(51000);
+    if (h.indexOf(wantQuick) < 0) throw new Error('нет состава «' + wantQuick + '»');
+    fire({ 'data-act': 'oclose' });
+  });
+  step('форма переноса: основание НЕобязательно при вводе (глобальное правило — до «Сохранить»)', () => {
+    fire({ 'data-act': 'trf-form', 'data-g': 'Массовка', 'data-m': '2' });
+    els['#trf-from'] = Object.assign(fakeEl('select'), { value: '2026-12' });
+    els['#trf-m'] = Object.assign(fakeEl('input'), { value: '30000' });
+    els['#trf-b'] = Object.assign(fakeEl('textarea'), { value: '' });
+    fire({ 'data-act': 'trf-add' });
+    fire({ 'data-act': 'save' });
+    const h = els['#overlays'].innerHTML;
+    if (h.indexOf('основание не задано') < 0) throw new Error('перенос без основания не помечен на шаге 1');
+    if (h.indexOf(fmtN(30000)) < 0) throw new Error('перенос из формы с пустым основанием не записан');
+    fire({ 'data-act': 'oclose' });
   });
   step('сохранение: шаг 1 → шаг 2 (основания) → подтверждение', () => {
     fire({ 'data-act': 'save' });
@@ -240,6 +313,18 @@ setTimeout(() => {
     if (gsepCount(itogo) !== 4 * ms.length - 1) throw new Error('ИТОГО: gsep=' + gsepCount(itogo) + ' ≠ ' + (4 * ms.length - 1));
     if (!/>ИТОГО</.test(itogo)) throw new Error('нет строки ИТОГО');
     if (/золото, 5 групп/.test(itogo)) throw new Error('комментарий в ИТОГО остался');
+  });
+  step('тултипы «Изм от "дата"»: строки кг по направлениям и переносам (группы И ИТОГО)', () => {
+    fire({ 'data-act': 'msel', 'data-m': '2' });            /* показать дек: c1 и исходящий t2 */
+    fire({ 'data-act': 'msel', 'data-m': '1' });            /* показать ноя: исходящий t1 виден в данных до отката — не выводится (отменён) */
+    const h = pageHtml();
+    if (h.indexOf('−12кг Клиенты Сетевики (') < 0) throw new Error('нет строки «−12кг Клиенты Сетевики (…)» — заявки по направлениям');
+    if (h.indexOf('−40кг Перенос (') < 0) throw new Error('нет исходящего «−40кг Перенос (…)»');
+    if (h.indexOf('+40кг Перенос (') < 0) throw new Error('нет приходящего «+40кг Перенос (…)»');
+    if (h.indexOf('+8,5кг Розница (') < 0) throw new Error('нет «+8,5кг Розница (…)» — компактный кг с 1 знаком');
+    if (h.indexOf('data-jtip="itogo"') < 0) throw new Error('нет тултипа ИТОГО');
+    if (h.indexOf('data-jtip="c2c"') < 0) throw new Error('нет тултипов групп');
+    if (h.indexOf('Перенос ()') >= 0) throw new Error('перенос без комментария выводится');
   });
   step('empty-сценарий', () => fire({ 'data-act': 'sc', 'data-sc': 'empty' }));
   step('error-сценарий + повтор', () => { fire({ 'data-act': 'sc', 'data-sc': 'error' }); fire({ 'data-act': 'retry' }); });

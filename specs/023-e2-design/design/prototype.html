@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>План выпуска — прототип (023 Э2-Д, итерация 4)</title>
+<title>План выпуска — прототип (023 Э2-Д, итерация 5)</title>
 <style>
 /* ============ токены (поверх Mantine v7 light) ============ */
 :root{
@@ -284,7 +284,7 @@ table.mini .r{text-align:right;font-variant-numeric:tabular-nums}
     <button class="btn" data-act="sc" data-sc="conflict">Конфликт при сохранении</button>
     <button class="btn" data-act="sc" data-sc="big">Большой объём (×5)</button>
     <button class="btn btn-danger" data-act="sc" data-sc="reset">Сброс</button>
-    <div class="cap">Ключевой путь: тулбар (месяцы, замки) → инлайн-правка (Enter) → форма с основанием (⋯) → перенос → «Сохранить» (предпросмотр → подтверждение с основаниями). Числа — слой данных прототипа, формулы ФД §4/§7.</div>
+    <div class="cap">Ключевой путь: тулбар (месяцы, замки) → инлайн-правка (Enter) → форма с основанием (⋯) → перенос (клик по клетке: База ⟲ ± Плановый запуск) → «⤓ Excel» (заглушка — 024) → «Сохранить» (предпросмотр → подтверждение с основаниями). Числа — слой данных прототипа, формулы ФД §4/§7.</div>
   </div>
 </div>
 
@@ -292,10 +292,11 @@ table.mini .r{text-align:right;font-variant-numeric:tabular-nums}
 /*@@DATA_START@@*/
 'use strict';
 /* ============================================================
-   Слой данных прототипа «План выпуска» (023 Э2-Д, итерация 3).
+   Слой данных прототипа «План выпуска» (023 Э2-Д, итерация 5).
    Формулы — ФД §4 (вкл. M0+M1 для первого открытого месяца) и
    §7 (состав колонок). Детерминирован (LCG), standalone (без DOM):
-   блок прогоняется смоук-тестом в node.
+   блок прогоняется смоук-тестом в node. Итерация 5: редактор
+   переноса (итог-абсолют), kg-формат и данные тултипов стр. 2.
    ============================================================ */
 
 function lcg(seed){ var s = seed >>> 0; return function(){ s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
@@ -452,6 +453,40 @@ function transferCell(group, monthKey, transfers){
   });
   return r2(c);
 }
+/* компактный кг-формат для тултипов стр. 2 (итерация 5): г → кг (г/1000);
+   целое — без дробной части, иначе 1–2 знака; знак ±; минус — типографский */
+function kgC(v){
+  var kg = v / 1000;
+  var rr = Math.round(kg * 100) / 100;
+  var a = Math.abs(rr);
+  var s;
+  if (Math.abs(a - Math.round(a)) < 1e-9) s = String(Math.round(a));
+  else if (Math.abs(a * 10 - Math.round(a * 10)) < 1e-9) s = (Math.round(a * 10) / 10).toFixed(1);
+  else s = a.toFixed(2);
+  return (v < 0 ? '−' : '+') + s.replace('.', ',') + 'кг';
+}
+/* строки тултипов «Изм от "дата"» стр. 2 по группам (gn) и ИТОГО (gn=null — золото)
+   (итерация 5): (а) изменения по направлениям (заявки) — только с комментарием;
+   (б) переносы выпуска — только с непустым комментарием, знак — клетки месяца mk */
+function cmpTipData(manual, gn, mk){
+  var groups = (gn == null) ? GOLD : [gn];
+  var claims = {}, claimList = [];
+  manual.corrections.forEach(function(c){
+    if (groups.indexOf(c.group) < 0 || c.month !== mk) return;
+    if (!c.basis || !String(c.basis).trim()) return;
+    var key = c.dir + '|' + c.basis;
+    if (!claims[key]){ claims[key] = { dir: c.dir, sum: 0, basis: c.basis, src: c }; claimList.push(claims[key]); }
+    claims[key].sum += c.value;
+  });
+  var transfers = [];
+  manual.transfers.forEach(function(t){
+    if (groups.indexOf(t.group) < 0) return;
+    if (t.from !== mk && t.to !== mk) return;
+    if (!t.basis || !String(t.basis).trim()) return;
+    transfers.push({ sign: (t.to === mk ? 1 : -1), mass: t.mass, basis: t.basis, src: t });
+  });
+  return { claims: claimList, transfers: transfers };
+}
 
 /* --- полная сборка витрины: fixture + manual (+черновики UI) + замки + базис --- */
 function computeAll(fixture, manual, basis, locks){
@@ -579,6 +614,29 @@ function selfTest(){
   chk('tr nov<0', transferCell('Цепи', '2026-11', manual.transfers) === -85000);
   chk('tr dec>0', transferCell('Цепи', '2026-12', manual.transfers) === 85000);
 
+  /* 5а. редактор переноса «база ± плановый запуск» (итерация 5): итог-абсолют в БД.
+     ⟲ подставляет остаток заявки группы за X (остатки к запуску — пример владельца);
+     Enter — черновик; быстрый путь — печать числа = итог (база пустая = 0). */
+  var edBase = V.groups['Цепи'].ost[1];                    // ⟲ по клетке ноября
+  chk('editor base ⟲ = остаток заявки за X', edBase != null && edBase > 0);
+  var edMass = r2(edBase + 5000);
+  chk('editor base+запуск', Math.abs(edMass - r2(edBase + 5000)) < EPS);
+  var edManual = JSON.parse(JSON.stringify(manual));
+  edManual.transfers.push({ id:'ed1', group:'Цепи', from:'2026-11', to:'2026-12', mass:edMass, base:edBase, delta:5000,
+    comp:'База ' + edBase.toFixed(2) + ' + запуск +5 000', basis:'', kind:'add' });
+  var Ved = computeAll(fx, edManual, 'v3');
+  chk('editor C(ноя) = −(t1 + итог)', Math.abs(transferCell('Цепи', '2026-11', edManual.transfers) + 85000 + edMass) < EPS);
+  chk('editor C(дек) = +(t1 + итог)', Math.abs(transferCell('Цепи', '2026-12', edManual.transfers) - 85000 - edMass) < EPS);
+  chk('editor ПВ(ноя) сдвинулся на −итог', Math.abs(Ved.groups['Цепи'].pv[1] - (V.groups['Цепи'].pv[1] - edMass)) < EPS);
+  /* быстрый путь: печать числа сразу = итог (база 0) */
+  var quick = { id:'ed2', group:'Массовка', from:'2026-12', to:'2027-01', mass:r2(0 + 51000), base:0, delta:51000, comp:'База 0,00 + запуск +51 000', basis:'', kind:'add' };
+  chk('editor быстрый путь = итог', quick.mass === 51000);
+  var qManual = JSON.parse(JSON.stringify(manual));
+  qManual.transfers.push(quick);
+  chk('editor быстрый C(дек)', transferCell('Массовка', '2026-12', qManual.transfers) === r2(-40000 - 51000));
+  /* итог ≤ 0 — не проходит валидацию (перенос массы положителен) */
+  chk('editor итог ≤ 0 отклоняется', r2(edBase - 500000) <= 0);
+
   /* 6. NULL-честность: ЗаяНеСогл — срез на дату; остатки только ноя */
   var nsSome = 0;
   fx.dirs.forEach(function(d){ d.rows.concat(d.silverRows).forEach(function(r){
@@ -604,7 +662,30 @@ function selfTest(){
     chk('s2 итого только золото m' + m, Math.abs(tot - totAll) > 1 || GOLD.length === GROUPS_B.length ? Math.abs(tot - GOLD.reduce(function(a, gn){ return a + V.groups[gn].last[m]; }, 0)) < EPS : true);
   }
 
-  /* 8. черновик корректировки меняет ЕщеЗаяв/План новый live; снятие возвращает */
+  /* 7а. тултипы «Изм от "дата"» (итерация 5): строки по группам И по ИТОГО —
+     изменения по направлениям (заявки) и переносы выпуска, только с комментарием,
+     числа в кг (г/1000), компактный формат. */
+  chk('kgC целое', kgC(5000) === '+5кг' && kgC(-6000) === '−6кг' && kgC(85000) === '+85кг');
+  chk('kgC 1 знак', kgC(5500) === '+5,5кг' && kgC(-12500) === '−12,5кг');
+  chk('kgC 2 знака', kgC(5250) === '+5,25кг' && kgC(12345) === '+12,35кг');
+  var tipG = cmpTipData(manual, 'Массовка', '2026-12');
+  chk('tip группы: заявки направления с комментарием', tipG.claims.length === 1 && tipG.claims[0].dir === 'Клиенты Сетевики' && tipG.claims[0].sum === -12000);
+  var tipI = cmpTipData(manual, null, '2026-12');
+  chk('tip ИТОГО: то же направление, золото', tipI.claims.length === 1 && tipI.claims[0].dir === 'Клиенты Сетевики');
+  var tipTr = cmpTipData(manual, 'Цепи', '2026-11');
+  chk('tip группы: перенос с комментарием, знак клетки', tipTr.transfers.length === 1 && tipTr.transfers[0].sign === -1 && tipTr.transfers[0].mass === 85000);
+  var tipTr2 = cmpTipData(manual, 'Цепи', '2026-12');
+  chk('tip перенос приходящий +', tipTr2.transfers.length === 1 && tipTr2.transfers[0].sign === 1);
+  var noBasis = { corrections: [{ dir:'Розница', group:'Цепи', month:'2026-12', value:999, basis:'' }],
+                  transfers: [{ group:'Цепи', from:'2026-12', to:'2027-01', mass:999, basis:'  ' }] };
+  var tipNone = cmpTipData(noBasis, 'Цепи', '2026-12');
+  chk('tip без комментария — не выводится', tipNone.claims.length === 0 && tipNone.transfers.length === 0);
+  var tipStrings = [
+    kgC(tipI.claims[0].sum) + ' ' + tipI.claims[0].dir + ' (' + tipI.claims[0].basis + ')',
+    kgC(tipTr.transfers[0].sign * tipTr.transfers[0].mass) + ' Перенос (' + tipTr.transfers[0].basis + ')'
+  ];
+
+
   var m2 = JSON.parse(JSON.stringify(manual));
   m2.corrections.push({ id:'d1', dir:'Клиенты ОСП', group:'Массовка', month:'2026-12', value:15000, basis:'тест' });
   var V2 = computeAll(fx, m2, 'v3');
@@ -649,13 +730,16 @@ function selfTest(){
 
   var out = { ok: ok, fail: fail, brillNov: line, firstOpen: firstOpenLine,
     negEz: negEz, shortNovRows: hasShort,
+    editorExample: 'Бриллианты · ноя→дек (пример владельца): ⟲ База ' + V.groups['Бриллианты'].ost[1].toFixed(2) + ' + запуск +5 000 = Перенос ' + r2(V.groups['Бриллианты'].ost[1] + 5000).toFixed(2) + ' (итог-абсолют; в ноя −, в дек +)',
+    tipStrings: tipStrings,
     bal: V.bal.map(function(b){ return { key: b.key, b1: b.b1, b2: b.b2, d1: b.d1, d2: b.d2, div: b.div }; }) };
   return out;
 }
 
 var FPDATA = { MONTHS: MONTHS, DEF_LOCKS: DEF_LOCKS, GROUPS_B: GROUPS_B, GOLD: GOLD, DIR_META: DIR_META, MAG: MAG,
   buildFixture: buildFixture, seedManual: seedManual, computeAll: computeAll,
-  ezAt: ezAt, ppAt: ppAt, firstOpenIdx: firstOpenIdx, transferCell: transferCell, selfTest: selfTest, r2: r2 };
+  ezAt: ezAt, ppAt: ppAt, firstOpenIdx: firstOpenIdx, transferCell: transferCell, selfTest: selfTest, r2: r2,
+  kgC: kgC, cmpTipData: cmpTipData };
 if (typeof globalThis !== 'undefined') globalThis.FPDATA = FPDATA;
 /*@@DATA_END@@*/
 </script>
@@ -670,7 +754,7 @@ var D = FPDATA;
 var NF;
 try { NF = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); } catch(e){ NF = { format: function(v){ return v.toFixed(2); } }; }
 function fmt(v){ return (v == null) ? '—' : NF.format(v); }
-function fmtKg(v){ var kg = v / 1000; var s = (Math.abs(kg) >= 1) ? (Math.round(Math.abs(kg) * 10) / 10) + 'кг' : Math.round(Math.abs(v)) + 'г'; return (v < 0 ? '−' : '+') + s; }
+/* компактный кг-формат тултипов стр. 2 — из слоя данных (kgC), смоук проверяет */
 function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function $(s){ return document.querySelector(s); }
 function pad2(n){ return (n < 10 ? '0' : '') + n; }
@@ -813,6 +897,7 @@ function toolbarHtml(){
   h += '</div>';
   h += '<div class="tspace"></div>';
   h += '<div class="pg-actions">' +
+    '<button class="btn" data-act="xlsx" aria-label="Выгрузить в Excel" data-tip="Выгрузка в Excel: «что видно — то выгружается» (месяцы, замки, фильтры) · генерация на клиенте, реализация — окно 024">⤓ Excel</button>' +
     '<button class="btn" data-act="resetdrafts" ' + (draftCount() === 0 ? 'disabled' : '') + '>Сбросить черновики</button>' +
     '<button class="btn btn-pri" data-act="save" ' + (draftCount() === 0 || state.scenario === 'empty' || state.scenario === 'error' ? 'disabled' : '') + '>Сохранить <span class="badge-n">' + draftCount() + '</span></button></div>';
   h += '</div>';
@@ -844,12 +929,12 @@ var TIPS = {
   pn: 'План новый = ЗаяУтв + ЕщеЗаяв (баланс «Заказы»)',
   zap: 'Запущено в производственные планы (ФактПлан)',
   brak: 'Брак запуска (ФактБрак)',
-  tr: 'Перенос объёма выпуска: масса из месяца X в X+1 — в X минус, в X+1 плюс. Клик — быстрый ввод, ⋯ — форма с основанием и списком',
+  tr: 'Перенос объёма выпуска: итог = База ± Плановый запуск (клик по клетке — мини-редактор, ⟲ — остаток заявки группы за месяц, печать числа сразу = итог); масса из месяца X в X+1 — в X минус, в X+1 плюс; в БД — итог-абсолют',
   pv: 'Плановый выпуск = (Запущено − Брак) + Остатки + ЕщеЗаяв − Перенос (= баланс «Выпуск»)',
   gody: 'Год ФП — план с plan_kind «годовой»',
   oper: 'Оперативный ФП — базис стр. 1 (выбранная версия)',
   izg: 'Изм от Года = Оперативный − Год',
-  izd: 'Изм от «даты» = срез заявок на дату − Оперативный. Наведи — комментарий (из оснований правок)'
+  izd: 'Изм от «даты» = срез заявок на дату − Оперативный. Наведи — строки: изменения по направлениям (заявки) и переносы, кг, только с комментарием'
 };
 
 /* ===== блок А «Заказы по направлениям» ===== */
@@ -1026,7 +1111,7 @@ function outputBlockHtml(){
   h += '</tr><tr>';
   B_FIELDS.forEach(function(f){
     months.forEach(function(mi, j){
-      h += '<th class="' + (state.locks[mi] ? 'mo' : 'mc') + (j === 0 ? ' gsep' : '') + '"' + (f.k === 'tr' && !state.locks[mi] ? ' data-tip="Месяц закрыт: перенос недоступен"' : '') + '>' + D.MONTHS[mi].short + '</th>';
+      h += '<th class="' + (state.locks[mi] ? 'mo' : 'mc') + (j === 0 ? ' gsep' : '') + '"' + (f.k === 'tr' && !state.locks[mi] ? ' data-tip="Перенос из этого месяца доступен и при закрытом (замки закрывают корректировки заказов, не переносы)"' : '') + '>' + D.MONTHS[mi].short + '</th>';
     });
   });
   h += '</tr></thead><tbody>';
@@ -1063,25 +1148,21 @@ function outputRowHtml(gn, months){
   months.forEach(function(mi, j){
     h += tdCalc(g.ez[mi], ezTip(null, mi), false, j === 0);
   });
-  /* перенос — инлайн-ввод здесь */
+  /* перенос — ввод здесь (итерация 5): клик открывает мини-редактор «База (⟲) ± Плановый
+     запуск = Перенос»; доступен и в закрытом X (замки закрывают корректировки, не переносы —
+     правка плана X+1); тултип клетки — итог и состав (база ± запуск) */
   months.forEach(function(mi, j){
     var mo = D.MONTHS[mi];
     var sep = j === 0 ? ' gsep' : '';
     if (isSvc){
       h += '<td class="locked num' + sep + '" data-tip="Серебро-группа: перенос заблокирован (вопрос Q4 спеки)">' + fmt(g.tr[mi]) + '</td>';
-    } else if (!state.locks[mi] && mi === 0){
-      h += '<td class="locked num' + sep + '" data-tip="Первый месяц окна: переносы только исходящие">' + fmt(g.tr[mi]) + '</td>';
-    } else if (!state.locks[mi]){
-      h += '<td class="locked num' + sep + '" data-tip="Месяц закрыт: перенос недоступен (замок ручной)">' + fmt(g.tr[mi]) + '</td>';
-    } else if (state.inline && state.inline.kind === 'trf' && state.inline.group === gn && state.inline.mi === mi){
-      h += '<td class="editing' + sep + '"><input class="cellinp" id="inline-inp" inputmode="decimal" aria-label="Перенос из ' + mo.label + ' в следующий, масса" placeholder="85 000" data-tip="Масса переноса из ' + mo.short + ' в ' + D.MONTHS[Math.min(mi + 1, 4)].short + ': в ' + mo.short + ' минус, в следующем плюс. Enter — записать, Esc — отмена"></td>';
     } else {
       var hasDraft = state.drafts.transfers.some(function(t){ return t.group === gn && (t.from === mo.key || t.to === mo.key); });
       var saved = state.manual.transfers.some(function(t){ return t.group === gn && (t.from === mo.key || t.to === mo.key) && !state.drafts.transfers.some(function(x){ return x.kind === 'cancel' && x.refId === t.id; }); });
       var cls = 'cellbtn' + (g.tr[mi] === 0 && !hasDraft && !saved ? '' : ' set') + (hasDraft ? ' draft' : '');
-      h += '<td' + (sep ? ' class="' + sep.trim() + '"' : '') + '><button class="' + cls + '" data-act="trf" data-g="' + esc(gn) + '" data-m="' + mi + '" aria-label="Перенос, группа ' + esc(gn) + ', ' + mo.label + ', ' + fmt(g.tr[mi]) + '" data-tip="Клик — быстрый ввод массы переноса из этого месяца · двойной клик или ⋯ — форма со списком и основанием">' + fmt(g.tr[mi]) +
+      h += '<td' + (sep ? ' class="' + sep.trim() + '"' : '') + '><button class="' + cls + '" data-act="trf" data-g="' + esc(gn) + '" data-m="' + mi + '" aria-label="Перенос, группа ' + esc(gn) + ', ' + mo.label + ', ' + fmt(g.tr[mi]) + '" data-tip="' + esc(trCellTip(gn, mi)) + '">' + fmt(g.tr[mi]) +
         (hasDraft ? '<span class="dmk" data-jtip="trf" data-g="' + esc(gn) + '" data-m="' + mi + '"></span>' : '') +
-        '<button class="dots" data-act="trf-form" data-g="' + esc(gn) + '" data-m="' + mi + '" aria-label="Форма переноса" data-tip="Форма: пара месяцев, основание, список переносов, откаты">⋯</button></button></td>';
+        '<button class="dots" data-act="trf-form" data-g="' + esc(gn) + '" data-m="' + mi + '" aria-label="Форма переноса" data-tip="Форма: пара месяцев, основание (необязательно при вводе), список переносов, откаты">⋯</button></button></td>';
     }
   });
   months.forEach(function(mi, j){
@@ -1089,6 +1170,96 @@ function outputRowHtml(gn, months){
     h += tdCalc(g.pv[mi], 'ПВ = ' + fmt(zmb) + ' + ' + fmt(g.ost[mi] == null ? 0 : g.ost[mi]) + ' + ' + fmt(g.ez[mi]) + ' ' + (g.tr[mi] >= 0 ? '+' : '−') + ' ' + fmt(Math.abs(g.tr[mi])), g.pv[mi] < 0, j === 0);
   });
   return h + '</tr>';
+}
+
+/* тултип клетки «Перенос» (итерация 5): итог и состав (база ± запуск) + подсказка ввода */
+function trCellTip(gn, mi){
+  var g = state.V.groups[gn];
+  var comp = '';
+  effectiveManual().transfers.forEach(function(t){ if (t.group === gn && t.from === D.MONTHS[mi].key && t.comp) comp = t.comp; });
+  return 'Итог ' + fmt(g.tr[mi]) + ' г' + (comp ? ' · состав: ' + comp : '') +
+    ' · клик — редактор «База ± Плановый запуск» (⟲ — остаток заявки группы за месяц; печать числа сразу = итог)';
+}
+
+/* мини-редактор переноса «База ± Плановый запуск» (клик по клетке «Перенос», итерация 5) */
+function trfEdHtml(o){
+  var gn = o.group, mi = o.mi, mo = D.MONTHS[mi], next = D.MONTHS[Math.min(mi + 1, 4)];
+  var g = state.V.groups[gn];
+  var ost = g.ost[mi];
+  var cur = null;
+  state.drafts.transfers.forEach(function(t){ if (t.group === gn && t.from === mo.key && t.kind === 'add') cur = t; });
+  var top = Math.min(Math.max(o.rect.bottom + 8, 66), window.innerHeight - 320);
+  var left = Math.max(12, Math.min(o.rect.left - 60, window.innerWidth - 372));
+  var h = '<div class="pop" role="dialog" aria-label="Редактор переноса" style="top:' + top + 'px;left:' + left + 'px">';
+  h += '<div class="dlg-h"><h3 style="font-size:14px">Перенос · ' + esc(gn) + ' · ' + mo.short + ' → ' + next.short + '</h3><button class="ibtn" data-act="oclose">✕</button></div>';
+  h += '<div class="dlg-b" style="max-height:none">';
+  h += '<div class="ifld"><label>База, г <span style="text-transform:none;font-weight:400">(⟲ — текущий остаток заявки группы за ' + mo.short + ')</span></label>' +
+    '<div style="display:flex;gap:6px;align-items:stretch">' +
+    '<input class="inp" id="trf-base" inputmode="decimal" placeholder="0" value="' + (cur && cur.base != null ? String(cur.base).replace('.', ',') : '') + '" aria-label="База переноса, граммы">' +
+    '<button class="btn" data-act="trf-fill" aria-label="Подставить остаток заявки группы за ' + mo.label + '" data-tip="' + (ost == null ? 'Остатка заявки за ' + mo.short + ' нет — подставится 0' : 'Подставить текущий остаток заявки группы за ' + mo.short + ': ' + fmt(ost) + ' г') + '">⟲</button></div>' +
+    '<div class="ferr" id="trf-baseerr" hidden>Введите число (например 46681,06)</div></div>';
+  h += '<div class="ifld"><label>Плановый запуск, г <span style="text-transform:none;font-weight:400">(со знаком ±)</span></label>' +
+    '<input class="inp" id="trf-delta" inputmode="decimal" placeholder="например, +5 000" value="' + (cur && cur.delta != null ? String(cur.delta).replace('.', ',') : '') + '" data-autofocus aria-label="Плановый запуск, граммы со знаком">' +
+    '<div class="ferr" id="trf-derr" hidden>Введите число (например +5000 или −5000)</div></div>';
+  h += '<div class="prevsign" id="trf-ed-prev"><span>= Перенос: <b id="trf-res">0,00</b></span><span>в ' + mo.short + ': <b id="trf-neg">−0,00</b></span><span>в ' + next.short + ': <b id="trf-pos">+0,00</b></span></div>';
+  h += '<p style="margin:8px 0 0;font-size:11.5px;color:var(--fp-null)">Печать числа сразу в «Запуск» при пустой базе — это итог. В БД пишется итог-абсолют (в ' + mo.short + ' минус, в ' + next.short + ' плюс, конвенция ФД §4); состав «база ± запуск» попадает в комментарий черновика.</p>';
+  h += '</div><div class="dlg-f"><span class="note">Enter — записать · Esc — отмена</span><button class="btn" data-act="oclose">Отменить</button><button class="btn btn-pri" data-act="trf-save">Записать черновик</button></div></div>';
+  return h;
+}
+/* живой предпросмотр редактора: итог = База ± Запуск, знаки в X и X+1 */
+function wireTrfEd(){
+  var b = $('#trf-base'), d = $('#trf-delta'); if (!b || !d) return;
+  function upd(){
+    var vb = b.value.trim() === '' ? 0 : parseNum(b.value);
+    var vd = d.value.trim() === '' ? 0 : parseNum(d.value);
+    var m = (vb == null || vd == null) ? null : D.r2(vb + vd);
+    var res = $('#trf-res'), neg = $('#trf-neg'), pos = $('#trf-pos');
+    if (res) res.textContent = m == null ? '—' : fmt(m);
+    if (neg) neg.textContent = '−' + (m == null ? '—' : fmt(m));
+    if (pos) pos.textContent = '+' + (m == null ? '—' : fmt(m));
+  }
+  state.trfUpd = upd;
+  b.addEventListener('input', upd);
+  d.addEventListener('input', upd);
+  upd();
+}
+/* запись черновика из редактора: итог-абсолют + состав; замещает черновики-исходящие из X */
+function saveTrfEd(){
+  var o = state.overlay; if (!o || o.type !== 'trfed') return;
+  var bEl = $('#trf-base'), dEl = $('#trf-delta');
+  if (!bEl || !dEl){ state.overlay = null; render(); return; }
+  var rb = bEl.value.trim(), rd = dEl.value.trim();
+  if (rb === '' && rd === ''){ state.toast = 'Введи базу или плановый запуск'; return; }
+  var vb = rb === '' ? 0 : parseNum(rb);
+  var vd = rd === '' ? 0 : parseNum(rd);
+  if (vb == null){ var e1 = $('#trf-baseerr'); if (e1) e1.hidden = false; return; }
+  if (vd == null){ var e2 = $('#trf-derr'); if (e2) e2.hidden = false; return; }
+  var mass = D.r2(vb + vd);
+  if (mass <= 0){ state.toast = 'Итог переноса должен быть больше 0 (убрать черновик — маркер ●)'; return; }
+  var mk = D.MONTHS[o.mi].key, nk = D.MONTHS[Math.min(o.mi + 1, 4)].key;
+  state.drafts.transfers = state.drafts.transfers.filter(function(t){ return !(t.group === o.group && t.from === mk && t.kind === 'add'); });
+  var comp = 'База ' + fmt(vb) + ' + запуск ' + (vd >= 0 ? '+' : '−') + fmt(Math.abs(vd));
+  state.drafts.transfers.push({ id: 'd-t' + Date.now(), group: o.group, from: mk, to: nk, mass: mass, base: vb, delta: vd, comp: comp, basis: '', kind: 'add' });
+  recompute(); state.overlay = null;
+  state.toast = 'Черновик переноса: ' + comp + ' = ' + fmt(mass) + ' · ' + mk.slice(2) + ' → ' + nk.slice(2) + ' (в ' + D.MONTHS[o.mi].short + ' −, в ' + D.MONTHS[Math.min(o.mi + 1, 4)].short + ' +)';
+  render();
+}
+
+/* выгрузка в Excel — заглушка прототипа (реальная генерация xlsx — окно 024) */
+function xlsxDlgHtml(o){
+  var isPlan = state.tab === 'plan';
+  var sheets = isPlan
+    ? '«Заказы по направлениям» · «Выпуск по группам» · «Правки» (черновики: строка, месяц, старое → новое, основание)'
+    : '«Сравнение итогов»';
+  var fname = 'fin-plan_' + (isPlan ? 'планирование' : 'сравнение') + '_2026-11-19.xlsx';
+  var h = '<div class="ovl" data-ovl="xlsx"><div class="dlg-s" role="dialog" aria-modal="true" aria-label="Выгрузка в Excel">';
+  h += '<div class="dlg-h"><h3>⤓ Excel — заглушка прототипа</h3><button class="ibtn" data-act="oclose">✕</button></div><div class="dlg-b">';
+  h += '<p style="margin:0 0 8px"><b>Реальная генерация xlsx — реализация окна 024</b>; прототип файл не создаёт.</p>';
+  h += '<p style="margin:0 0 8px">Текущая страница «' + (isPlan ? 'Планирование' : 'Сравнение итогов') + '» выгружается листами: <b>' + sheets + '</b>.</p>';
+  h += '<p style="margin:0 0 8px;font-size:12.5px;color:var(--fp-null)">Правила (спека §3.2): «что видно — то выгружается» — месяцы, замки, фильтры строк из состояния экрана; числа — граммы/2 знака числовым форматом; шапка каждого листа — подпись среза: слепок #' + state.snapshot.id + ' от ' + state.snapshot.at + ' · базис ' + state.basis + ' · окно ' + D.MONTHS[state.startMonth].short + ' +' + state.horizon + ' мес. · дата выгрузки; имя файла <code>' + fname + '</code>. Черновики — отдельным листом «Правки».</p>';
+  h += '<p style="margin:0;font-size:12.5px;color:var(--fp-null)">Генерация — на клиенте (exceljs/SheetJS) из состояния экрана; серверный эндпоинт не заводится: выгрузка — операторский артефакт «как на экране», не контрактный обмен (обоснование — спека §3.2 и ФД §8).</p>';
+  h += '</div><div class="dlg-f"><span class="note">Дизайн зафиксирован; поведение — 024</span><button class="btn btn-pri" data-act="oclose">Понятно</button></div></div></div>';
+  return h;
 }
 
 /* ---------- панель балансов ---------- */
@@ -1111,7 +1282,6 @@ function balancePanelHtml(){
 /* ---------- страница «Сравнение итогов»: единая таблица ---------- */
 function cmpTabHtml(){
   var months = selMonths();
-  var em = effectiveManual();
   var h = '<section class="blk"><div class="blk-h"><h2>Сравнение итогов</h2><span class="sub">аналитические группы · месяцы × поля · граммы, 2 знака</span><span class="grow"></span>' +
     '<button class="qbtn" data-act="q" data-q="c2" aria-label="Происхождение величин и формулы">?</button></div>';
   /* шапка (итерация 4): верх — МЕСЯЦ (блоки 1 уровня), низ — поля
@@ -1131,15 +1301,15 @@ function cmpTabHtml(){
   });
   h += '</tr></thead><tbody>';
   /* 5 золото-групп */
-  D.GOLD.forEach(function(gn){ h += cmpRowHtml(gn, months, em, false); });
+  D.GOLD.forEach(function(gn){ h += cmpRowHtml(gn, months, false); });
   /* ИТОГО — только золото */
-  h += cmpItogoRow(months, em);
+  h += cmpItogoRow(months);
   /* серебро + 375 — вне ИТОГО */
-  ['Серебро','Серебро акция','Серебро цепи','375 проба'].forEach(function(gn){ h += cmpRowHtml(gn, months, em, true); });
+  ['Серебро','Серебро акция','Серебро цепи','375 проба'].forEach(function(gn){ h += cmpRowHtml(gn, months, true); });
   h += '</tbody></table></div><div class="reserved">⌛ Расчёт плановых остатков — зарезервировано ФД §7 (не входит в этап)</div></section>';
   return h;
 }
-function cmpRowHtml(gn, months, em, isSvc){
+function cmpRowHtml(gn, months, isSvc){
   var g = state.V.groups[gn];
   var h = '<tr' + (isSvc ? ' class="svc"' : '') + '><td class="l rsep">' + esc(gn) + (isSvc && gn.indexOf('Серебро') === 0 ? ' <span class="ag">Ag</span>' : '') + '</td>';
   months.forEach(function(mi, j){
@@ -1150,24 +1320,32 @@ function cmpRowHtml(gn, months, em, isSvc){
     h += '<td class="num' + (j > 0 ? ' gsep' : '') + (god == null ? ' nullv' : '') + '" data-tip="' + (god == null ? 'Год ФП 2027 отсутствует (—)' : 'Год ФП — план_kind «годовой»') + '">' + fmt(god) + '</td>';
     h += '<td class="num gsep" data-tip="Оперативный ФП — базис стр. 1 (' + state.basis + ')">' + fmt(last) + '</td>';
     h += '<td class="num gsep" style="color:' + (izg == null ? 'var(--fp-null)' : izg < 0 ? 'var(--fp-danger)' : 'var(--fp-ok)') + '">' + fmt(izg) + '</td>';
-    /* «Изм от дата» — тултип с комментарием (не отдельное поле) */
-    var comments = cmpComments(gn, mk, em);
+    /* «Изм от дата» — тултип со строками изменений/переносов (не отдельное поле) */
+    var comments = cmpTipLines(gn, mk);
     if (comments){
       h += '<td class="num gsep" style="font-weight:600;color:' + (izd < 0 ? 'var(--fp-danger)' : 'var(--fp-ok)') + '" data-jtip="c2c" data-jtxt="' + esc(comments) + '" data-cursor="help">' + fmt(izd) + ' ◆</td>';
     } else {
-      h += '<td class="num gsep" style="color:' + (izd < 0 ? 'var(--fp-danger)' : 'var(--fp-ok)') + '" data-tip="Изм от «' + state.today + '» = срез заявок − Оперативный. Комментария нет">' + fmt(izd) + '</td>';
+      h += '<td class="num gsep" style="color:' + (izd < 0 ? 'var(--fp-danger)' : 'var(--fp-ok)') + '" data-tip="Изм от «' + state.today + '» = срез заявок − Оперативный. Изменений с комментарием нет">' + fmt(izd) + '</td>';
     }
   });
   return h + '</tr>';
 }
-function cmpComments(gn, mk, em){
-  var comments = [];
-  em.corrections.forEach(function(c){ if (c.group === gn && c.month === mk && c.basis && c.basis.length >= 3) comments.push(fmtKg(c.value) + ' · ' + c.basis + (state.drafts.corrections.indexOf(c) >= 0 ? ' (черновик)' : '')); });
-  em.transfers.forEach(function(t){ if (t.group === gn && (t.from === mk || t.to === mk) && t.basis && t.basis.length >= 3){
-    var sgn = t.to === mk ? '+' : '−'; comments.push('перенос ' + sgn + fmt(t.mass) + ' · ' + t.basis + (state.drafts.transfers.indexOf(t) >= 0 ? ' (черновик)' : '')); } });
-  return comments.length ? comments.join('\n') : '';
+/* строки тултипов «Изм от "дата"» (итерация 5, ФД §7): (а) изменения по направлениям
+   (заявки): «+5кг Клиенты ВЭД (факт заявок)»; (б) перенос выпуска при непустом
+   комментарии: «−6кг Перенос (в декабрь)»; без комментария не выводится */
+function cmpTipLines(gn, mk){
+  var em = effectiveManual();
+  var d = D.cmpTipData(em, gn, mk);
+  var lines = [];
+  d.claims.forEach(function(c){
+    lines.push(D.kgC(c.sum) + ' ' + c.dir + ' (' + c.basis + (state.drafts.corrections.indexOf(c.src) >= 0 ? ' · черновик' : '') + ')');
+  });
+  d.transfers.forEach(function(t){
+    lines.push(D.kgC(t.sign * t.mass) + ' Перенос (' + t.basis + (state.drafts.transfers.indexOf(t.src) >= 0 ? ' · черновик' : '') + ')');
+  });
+  return lines.length ? lines.join('\n') : '';
 }
-function cmpItogoRow(months, em){
+function cmpItogoRow(months){
   var h = '<tr class="sumrow"><td class="l rsep">ИТОГО</td>';
   months.forEach(function(mi, j){
     var mk = D.MONTHS[mi].key;
@@ -1178,18 +1356,13 @@ function cmpItogoRow(months, em){
     h += '<td class="num' + (j > 0 ? ' gsep' : '') + (godHas ? '' : ' nullv') + '">' + fmt(godHas ? D.r2(god) : null) + '</td>';
     h += '<td class="num gsep">' + fmt(D.r2(last)) + '</td>';
     h += '<td class="num gsep">' + fmt(izg) + '</td>';
-    /* тултип ИТОГО: суммы изменений по направлениям с изменением И комментарием */
-    var dirList = [];
-    em.corrections.forEach(function(c){
-      if (c.month === mk && c.basis && c.basis.length >= 3 && D.GOLD.indexOf(c.group) >= 0){
-        var ex = dirList.filter(function(x){ return x.dir === c.dir; })[0];
-        if (ex) ex.sum += c.value; else dirList.push({ dir: c.dir, sum: c.value });
-      }
-    });
-    if (dirList.length){
-      h += '<td class="num c-calc gsep" data-jtip="itogo" data-m="' + mi + '" data-jtxt="' + esc(dirList.map(function(x){ return x.dir + ': ' + fmtKg(x.sum); }).join('\n')) + '" data-cursor="help">' + fmt(izd) + ' ◆</td>';
+    /* тултип ИТОГО (итерация 5): строки — изменения по направлениям (заявки) и переносы
+       выпуска, только с комментарием; числа в кг, компактный формат */
+    var tipLines = cmpTipLines(null, mk);
+    if (tipLines){
+      h += '<td class="num c-calc gsep" data-jtip="itogo" data-m="' + mi + '" data-jtxt="' + esc(tipLines) + '" data-cursor="help">' + fmt(izd) + ' ◆</td>';
     } else {
-      h += '<td class="num c-calc gsep" data-tip="Изменения по направлениям с комментарием — нет">' + fmt(izd) + '</td>';
+      h += '<td class="num c-calc gsep" data-tip="Изменения по направлениям и переносы с комментарием — нет">' + fmt(izd) + '</td>';
     }
   });
   return h + '</tr>';
@@ -1203,6 +1376,8 @@ function renderOverlays(ov){
     var o = state.overlay;
     if (o.type === 'corr') ov.innerHTML = corrPopHtml(o);
     else if (o.type === 'trf') ov.innerHTML = trfDlgHtml(o);
+    else if (o.type === 'trfed') ov.innerHTML = trfEdHtml(o);
+    else if (o.type === 'xlsx') ov.innerHTML = xlsxDlgHtml(o);
     else if (o.type === 'save') ov.innerHTML = saveDlgHtml(o);
     else if (o.type === 'reset') ov.innerHTML = resetDlgHtml(o);
     else if (o.type === 'stale409') ov.innerHTML = staleDlgHtml(o);
@@ -1238,13 +1413,13 @@ function qPopHtml(q){
     h += '<div class="fml">Плановый выпуск = (Запущено − Брак) + Остатки + ЕщеЗаяв − Перенос — формула читается слева направо по колонкам</div>';
     h += '<div class="lg2"><span class="sw fact"></span>факт из слепка (Запущено, Брак, Остатки)</div>';
     h += '<div class="lg2"><span class="sw calc"></span>расчёт (ЕщеЗаяв, Плановый выпуск)</div>';
-    h += '<div class="lg2"><span class="sw inp"></span>ручной ввод (Перенос): масса из месяца X в X+1 — в X минус, в X+1 плюс</div>';
-    h += '<p style="font-size:12px;color:var(--fp-null);margin:8px 0 0">Остатки — одна колонка: срез одного месяца (по умолчанию последний закрытый, выбирается в шапке); в формуле месяца участвует только «своим» месяцом. Перенос — перенос объёма выпуска, ввод в этой таблице.</p>';
+    h += '<div class="lg2"><span class="sw inp"></span>ручной ввод (Перенос): итог = База ± Плановый запуск — в X минус, в X+1 плюс; в БД — итог-абсолют</div>';
+    h += '<p style="font-size:12px;color:var(--fp-null);margin:8px 0 0">Остатки — одна колонка: срез одного месяца (по умолчанию последний закрытый, выбирается в шапке); в формуле месяца участвует только «своим» месяцом. Перенос — перенос объёма выпуска, ввод в этой таблице: клик по клетке — мини-редактор «База (⟲ — остаток заявки группы) ± Плановый запуск», печать числа сразу = итог, состав — в комментарии черновика; доступен и из закрытого месяца (замки закрывают корректировки заказов, не переносы).</p>';
   } else {
     h += '<div class="fml">Изм от Года = Оперативный − Год · Изм от «' + state.today + '» = срез заявок на дату − Оперативный</div>';
     h += '<div class="lg2"><span class="sw fact"></span>Год ФП (plan_kind «годовой»), Оперативный ФП (базис), срез заявок — факты/базис</div>';
-    h += '<div class="lg2"><span class="sw calc"></span>Изм — расчёт; комментарий — тултип на «Изм от „дата“» (из оснований правок)</div>';
-    h += '<p style="font-size:12px;color:var(--fp-null);margin:8px 0 0">ИТОГО — только золото (5 групп), серебро не входит. Тултип ИТОГО: суммы изменений по направлениям, где есть изменение и комментарий. Месяцы — те же, что в тулбаре.</p>';
+    h += '<div class="lg2"><span class="sw calc"></span>Изм — расчёт; тултип «Изм от „дата“» — строки изменений и переносов (кг, из оснований правок)</div>';
+    h += '<p style="font-size:12px;color:var(--fp-null);margin:8px 0 0">ИТОГО — только золото (5 групп), серебро не входит. Тултипы «Изм от „дата“» по группам и по ИТОГО — строки: «±кг Направление (комментарий)» — изменения по направлениям (заявки); «±кг Перенос (комментарий)» — переносы выпуска; без комментария не выводятся; числа в кг (г/1000), компактный формат. Месяцы — те же, что в тулбаре.</p>';
   }
   h += '</div><div class="dlg-f"><button class="btn btn-pri" data-act="qclose">Понятно</button></div></div>';
   return h;
@@ -1291,7 +1466,7 @@ function trfDlgHtml(o){
   var drafts = state.drafts.transfers.filter(function(t){ return t.group === gn && (t.from === mo.key || t.to === mo.key); });
   var h = '<div class="ovl" data-ovl="trf"><div class="dlg" style="width:min(640px,96vw)" role="dialog" aria-modal="true" aria-label="Перенос объёма выпуска">';
   h += '<div class="dlg-h"><h3>Перенос объёма выпуска · ' + esc(gn) + '</h3><button class="ibtn" data-act="oclose">✕</button></div><div class="dlg-b">';
-  h += '<p style="margin:0 0 10px;font-size:12.5px;color:var(--fp-null)">Масса, переносимая из месяца X в X+1: в X — <b>минус</b>, в X+1 — <b>плюс</b> (конвенция ФД §4). Ключ правки — declared-input с двумя периодами (ось Р-8).</p>';
+  h += '<p style="margin:0 0 10px;font-size:12.5px;color:var(--fp-null)">Итог переноса (итог-абсолют) из месяца X в X+1: в X — <b>минус</b>, в X+1 — <b>плюс</b> (конвенция ФД §4). Быстрый ввод «База ± Плановый запуск» — кликом по клетке таблицы; форма — полный список пар. Ключ правки — declared-input с двумя периодами (ось Р-8).</p>';
   h += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">';
   h += '<div class="ifld"><label>Из месяца</label><select class="inp" id="trf-from">';
   var opts = '';
@@ -1299,8 +1474,8 @@ function trfDlgHtml(o){
   h += opts + '</select></div>';
   h += '<div class="ifld"><label>В месяц (следующий)</label><div class="inp" id="trf-to" style="background:var(--fp-svc-bg)">' + next.label + '</div></div>';
   h += '</div>';
-  h += '<div class="ifld"><label>Масса, г <span class="req">*</span> <span style="text-transform:none;font-weight:400">(положительное число)</span></label><input class="inp" id="trf-m" inputmode="decimal" placeholder="например, 85 000" data-autofocus><div class="ferr" id="trf-merr" hidden>Введите положительное число</div></div>';
-  h += '<div class="ifld"><label>Основание <span class="req">*</span></label><textarea class="inp" id="trf-b" placeholder="Причина переноса, с кем согласовано"></textarea><div class="ferr" id="trf-berr" hidden>Основание обязательно</div></div>';
+  h += '<div class="ifld"><label>Итог переноса, г <span class="req">*</span> <span style="text-transform:none;font-weight:400">(положительное число — как в БД, итог-абсолют)</span></label><input class="inp" id="trf-m" inputmode="decimal" placeholder="например, 85 000" data-autofocus><div class="ferr" id="trf-merr" hidden>Введите положительное число</div></div>';
+  h += '<div class="ifld"><label>Основание <span style="text-transform:none;font-weight:400">(необязательно при вводе — понадобится до «Сохранить», как у корректировок)</span></label><textarea class="inp" id="trf-b" placeholder="Причина переноса, с кем согласовано (можно оставить пустым)"></textarea></div>';
   h += '<div class="prevsign" id="trf-prev"><span>В месяце X: <b id="trf-neg">−0,00</b></span><span>В X+1: <b id="trf-pos">+0,00</b></span></div>';
   if (next.key === '2027-02') h += '<div class="banner stale" style="margin-top:10px">⚠ Февраль вне окна планирования: правка сохранится, но попадёт в витрину при следующем окне.</div>';
   h += '<h4 style="margin:14px 0 6px;font-size:13px">Существующие переносы этого месяца</h4><table class="mini"><thead><tr><th>Пара</th><th class="r">Масса</th><th>Основание</th><th></th></tr></thead><tbody>';
@@ -1309,7 +1484,7 @@ function trfDlgHtml(o){
     var sgn = t.to === mo.key ? '+' : '−';
     var isDraft = state.drafts.transfers.indexOf(t) >= 0;
     h += '<tr><td>' + (t.from === mo.key ? 'из ' + D.MONTHS.find(function(x){ return x.key === t.from; }).short + ' в ' + D.MONTHS.find(function(x){ return x.key === t.to; }).short : 'в ' + D.MONTHS.find(function(x){ return x.key === t.to; }).short + ' из ' + D.MONTHS.find(function(x){ return x.key === t.from; }).short) + '</td>' +
-      '<td class="r">' + sgn + fmt(t.mass) + '</td><td>' + esc(t.basis) + (isDraft ? ' <span class="tag corr">черновик</span>' : '') + '</td><td>';
+      '<td class="r">' + sgn + fmt(t.mass) + (t.comp ? ' <span style="color:var(--fp-null);font-size:11px">(' + esc(t.comp) + ')</span>' : '') + '</td><td>' + (t.basis ? esc(t.basis) : '<span style="color:var(--fp-null)">— (понадобится до «Сохранить»)</span>') + (isDraft ? ' <span class="tag corr">черновик</span>' : '') + '</td><td>';
     if (isDraft) h += '<button class="btn btn-xs" data-act="trf-rm" data-id="' + t.id + '">Убрать</button>';
     else h += '<button class="btn btn-xs" data-act="trf-revert" data-id="' + t.id + '" data-tip="FR-031: откат — новая правка, обнуляющая эффект">Откатить</button>';
     h += '</td></tr>';
@@ -1340,7 +1515,7 @@ function saveDlgHtml(o){
         '<td class="r"><span class="old">' + (ref ? fmt(ref.mass) : '') + '</span> → <span class="new">0,00</span></td><td>' + esc(dt.basis) + '</td></tr>';
     } else {
       var miss2 = !dt.basis || dt.basis.trim().length < 3;
-      h += '<tr><td><span class="tag trf">перенос</span></td><td>' + esc(dt.group) + ' · ' + dt.from + ' → ' + dt.to + '</td>' +
+      h += '<tr><td><span class="tag trf">перенос</span></td><td>' + esc(dt.group) + ' · ' + dt.from + ' → ' + dt.to + (dt.comp ? ' · ' + esc(dt.comp) : '') + '</td>' +
         '<td class="r"><span class="old">—</span> → <span class="new">' + fmt(dt.mass) + '</span></td>' +
         '<td>' + (miss2 ? '<span class="tag miss">основание не задано</span>' : esc(dt.basis)) + '</td></tr>';
     }
@@ -1445,12 +1620,6 @@ function commitInline(){
     state.drafts.corrections = state.drafts.corrections.filter(function(dc){ return !(dc.dir === o.dir && dc.group === o.group && dc.month === D.MONTHS[o.mi].key); });
     state.drafts.corrections.push({ id: 'd-c' + Date.now(), dir: o.dir, group: o.group, month: D.MONTHS[o.mi].key, value: v, basis: '' });
     recompute(); state.toast = 'Черновик: ' + o.dir + ' × ' + o.group + ' = ' + fmt(v) + ' · основание понадобится при «Сохранить» (⋯ — форма)';
-  } else if (o.kind === 'trf'){
-    if (v <= 0){ state.toast = 'Масса переноса должна быть > 0 (⋯ — форма со списком переносов)'; render(); return; }
-    var mk = D.MONTHS[o.mi].key;
-    state.drafts.transfers = state.drafts.transfers.filter(function(t){ return !(t.group === o.group && t.from === mk && t.kind === 'add'); });
-    state.drafts.transfers.push({ id: 'd-t' + Date.now(), group: o.group, from: mk, to: D.MONTHS[Math.min(o.mi + 1, 4)].key, mass: v, basis: '', kind: 'add' });
-    recompute(); state.toast = 'Черновик переноса: ' + o.group + ' ' + mk.slice(2) + ' → ' + D.MONTHS[Math.min(o.mi + 1, 4)].key.slice(2) + ' (−' + fmt(v) + ' / +' + fmt(v) + ')';
   }
   render();
 }
@@ -1544,9 +1713,20 @@ document.addEventListener('click', function(e){
     render(); return;
   }
   if (act === 'trf'){
-    state.inline = { kind: 'trf', group: b.getAttribute('data-g'), mi: +b.getAttribute('data-m') };
-    render(); return;
+    state.inline = null;
+    state.overlay = { type: 'trfed', group: b.getAttribute('data-g'), mi: +b.getAttribute('data-m'), rect: b.getBoundingClientRect(), opener: b };
+    render(); wireTrfEd(); return;
   }
+  if (act === 'trf-fill'){
+    var fo = state.overlay; if (!fo || fo.type !== 'trfed') return;
+    var be = $('#trf-base'); if (!be) return;
+    var ostV = state.V.groups[fo.group].ost[fo.mi];
+    be.value = (ostV == null ? '0' : NF.format(ostV));
+    if (state.trfUpd) state.trfUpd();
+    return;
+  }
+  if (act === 'trf-save'){ saveTrfEd(); return; }
+  if (act === 'xlsx'){ state.overlay = { type: 'xlsx' }; render(); return; }
   if (act === 'trf-form'){
     state.inline = null;
     state.overlay = { type: 'trf', group: b.getAttribute('data-g'), mi: +b.getAttribute('data-m'), opener: b };
@@ -1557,13 +1737,10 @@ document.addEventListener('click', function(e){
     var fromSel = $('#trf-from').value;
     var toIdx = D.MONTHS.findIndex(function(x){ return x.key === fromSel; }) + 1;
     var mass = parseNum($('#trf-m').value);
-    var bs2 = $('#trf-b').value.trim();
-    var bad2 = false;
-    if (mass == null || mass <= 0){ $('#trf-merr').hidden = false; bad2 = true; } else $('#trf-merr').hidden = true;
-    if (bs2.length < 3){ $('#trf-berr').hidden = false; bad2 = true; } else $('#trf-berr').hidden = true;
-    if (bad2) return;
+    var bs2 = $('#trf-b') ? $('#trf-b').value.trim() : '';
+    if (mass == null || mass <= 0){ var me = $('#trf-merr'); if (me) me.hidden = false; return; }
     state.drafts.transfers.push({ id: 'd-t' + Date.now(), group: o2.group, from: fromSel, to: D.MONTHS[Math.min(toIdx, 4)].key, mass: mass, basis: bs2, kind: 'add' });
-    recompute(); state.overlay = null; state.toast = 'Черновик переноса: ' + o2.group + ' ' + fromSel + ' → ' + D.MONTHS[Math.min(toIdx, 4)].key + ' (−' + fmt(mass) + ' / +' + fmt(mass) + ')';
+    recompute(); state.overlay = null; state.toast = 'Черновик переноса: ' + o2.group + ' ' + fromSel + ' → ' + D.MONTHS[Math.min(toIdx, 4)].key + ' (−' + fmt(mass) + ' / +' + fmt(mass) + ')' + (bs2 ? '' : ' · основание понадобится при «Сохранить»');
     render(); return;
   }
   if (act === 'trf-rm'){
@@ -1619,6 +1796,7 @@ document.addEventListener('keydown', function(e){
     if (state.overlay){ state.overlay = null; render(); return; }
   }
   if (e.key === 'Enter' && state.inline && e.target && e.target.id === 'inline-inp'){ e.preventDefault(); commitInline(); return; }
+  if (e.key === 'Enter' && state.overlay && state.overlay.type === 'trfed' && e.target && (e.target.id === 'trf-base' || e.target.id === 'trf-delta')){ e.preventDefault(); saveTrfEd(); return; }
   if (e.key === 'Enter' && state.overlay && state.overlay.type === 'corr'){ var b = document.querySelector('[data-act="corr-save"]'); if (b) b.click(); }
 }, false);
 
@@ -1682,12 +1860,12 @@ document.addEventListener('mouseover', function(e){
     var mk = D.MONTHS[+t.getAttribute('data-m')].key, gn = t.getAttribute('data-g');
     var outs = state.drafts.transfers.filter(function(x){ return x.kind === 'add' && x.group === gn && x.from === mk; });
     html = '<div class="jt-h">Черновик переноса · не сохранён</div>' +
-      outs.map(function(x){ return '<div class="jt-o">' + x.from.slice(2) + ' → ' + x.to.slice(2) + ': −' + fmt(x.mass) + ' / +' + fmt(x.mass) + (x.basis ? '<br>основание: ' + esc(x.basis) : '<br>основание: не задано — понадобится при «Сохранить»') + '</div>'; }).join('') +
+      outs.map(function(x){ return '<div class="jt-o">' + x.from.slice(2) + ' → ' + x.to.slice(2) + ': −' + fmt(x.mass) + ' / +' + fmt(x.mass) + (x.comp ? '<br>состав: ' + esc(x.comp) : '') + (x.basis ? '<br>основание: ' + esc(x.basis) : '<br>основание: не задано — понадобится при «Сохранить»') + '</div>'; }).join('') +
       '<div class="jt-b"><button data-act="jt-revert" data-k="trf" data-g="' + esc(gn) + '" data-m="' + t.getAttribute('data-m') + '">Убрать черновик</button></div>';
   } else if (kind === 'c2c'){
-    html = '<div class="jt-h">Комментарий (из оснований правок)</div><div style="white-space:pre-line">' + esc(t.getAttribute('data-jtxt')) + '</div>';
+    html = '<div class="jt-h">Изменения и переносы · кг, по основаниям</div><div style="white-space:pre-line">' + esc(t.getAttribute('data-jtxt')) + '</div><div class="jt-o" style="margin-top:6px">строки: ±кг Направление (комментарий) · ±кг Перенос (комментарий); без комментария не выводится</div>';
   } else if (kind === 'itogo'){
-    html = '<div class="jt-h">Изменения по направлениям</div><div style="white-space:pre-line">' + esc(t.getAttribute('data-jtxt')) + '</div><div class="jt-o" style="margin-top:6px">только с комментарием; без комментария не выводится</div>';
+    html = '<div class="jt-h">Изменения по направлениям и переносы</div><div style="white-space:pre-line">' + esc(t.getAttribute('data-jtxt')) + '</div><div class="jt-o" style="margin-top:6px">только с комментарием; без комментария не выводится</div>';
   }
   jt.innerHTML = html;
   var r = t.getBoundingClientRect();

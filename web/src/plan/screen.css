@@ -103,7 +103,7 @@
   padding: 0 5px;
   border-radius: 9px;
   background: #fff;
-  color: var(--fp-m-blue);
+  color: #1864ab;
   border: 1px solid var(--fp-m-blue);
   align-items: center;
   justify-content: center;
@@ -288,7 +288,7 @@
 }
 .fp-th.mo {
   background: #f3fbf5;
-  color: #2b8a3e;
+  color: var(--fp-ok);
 }
 .fp-th.mc {
   color: var(--fp-null);

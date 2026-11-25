@@ -488,7 +488,8 @@ export default function PlanOutputPage() {
         };
       }
     }
-    const plan = mapSaveOutcome(outcome);    setSaveFlow(plan.flow);
+    const plan = mapSaveOutcome(outcome);
+    setSaveFlow(plan.flow);
     setSaveMsg(plan.banner);
     if (plan.flow === "saved") {
       // успех: черновики погашены (сток очищается), витрина — со свежего снимка

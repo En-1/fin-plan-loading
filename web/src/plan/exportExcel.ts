@@ -603,7 +603,11 @@ function canonicalizeZipDates(buf: Uint8Array, now: Date): boolean {
 export async function writePlanBuffer(wb: Workbook, now: Date): Promise<Uint8Array<ArrayBuffer>> {
   const raw = await wb.xlsx.writeBuffer();
   const bytes = new Uint8Array(raw);
-  canonicalizeZipDates(bytes, now);
+  const pristine = bytes.slice();
+  if (!canonicalizeZipDates(bytes, now)) {
+    // нестандартный ZIP (data descriptor): файл как есть, без канонизации
+    return pristine;
+  }
   return bytes;
 }
 

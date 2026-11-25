@@ -1,0 +1,339 @@
+// Тесты экспорта «⤓ Excel» (П.3 часть 5, REQ-6; чек-лист I.17): книга exceljs
+// собирается в памяти — состав листов, подпись среза в шапке, значения клеток
+// (граммы/2 знака ЧИСЛОВЫМ форматом), лист «Правки» (строка, месяц, старое →
+// новое, основание), имя файла, детерминизм повторной генерации. node:test,
+// чистая логика без DOM (паттерн формул/черновиков): фикстура снимка →
+// buildScreenModel/computeVitrine → buildPlanWorkbook.
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type { FactItem, ReleasePlanSnapshot } from "../api.ts";
+import { buildScreenModel, computeVitrine } from "./model.ts";
+import {
+  cancelSavedTransfer,
+  putCorrectionDraft,
+  putTransferDraft,
+  EMPTY_DRAFTS,
+  type Drafts,
+} from "./drafts.ts";
+import { buildPlanWorkbook, planExportFilename, writePlanBuffer, type PlanExportInput } from "./exportExcel.ts";
+import type { Worksheet } from "exceljs";
+
+// ─── Фикстура: окно окт.26–янв.27, «сегодня» 19.11.2026 (окт/ноя закрыты) ──────
+
+const MONTHS = ["2026-10-01", "2026-11-01", "2026-12-01", "2027-01-01"];
+const LOCKS = [false, false, true, true];
+
+function snapshotFixture(): ReleasePlanSnapshot {
+  const f = (
+    direction: string,
+    group: string,
+    period: string,
+    source_code: string,
+    mass_g: string,
+  ): FactItem => ({ direction, analytic_group_code: group, period, source_code, mass_g });
+  return {
+    snapshot: {
+      capture_id: 42,
+      as_of: "2026-11-19T09:40:00",
+      row_count: 15,
+      grain: "direction|group|period|source",
+    },
+    window: MONTHS,
+    basis: {
+      selected: {
+        load_batch_id: 101,
+        loaded_at: "2026-11-20T10:00:00",
+        param_year: 2026,
+        param_plan_kind: "оперативный",
+        as_of: "2026-11-19",
+        source_file: "fp-op.xlsx",
+        capture_id: 42,
+      },
+      versions: [],
+    },
+    annual_batch: null,
+    directions: [
+      { channel: "ВЭД", name: "Клиенты ВЭД" },
+      { channel: "Розница", name: "Розница" },
+    ],
+    groups: [
+      { code: "00001", name: "Бриллианты", metal: "Золото" },
+      { code: "00005", name: "Цепи", metal: "Золото" },
+      { code: "00006", name: "Серебро", metal: "Серебро" },
+    ],
+    facts: [
+      f("Клиенты ВЭД", "00001", "2026-12-01", "ЗаяУтв", "30000"),
+      f("Клиенты ВЭД", "00001", "2027-01-01", "ЗаяУтв", "20000"),
+      f("Клиенты ВЭД", "00001", "2026-12-01", "ЗаяНеСогл", "1500"),
+      f("Клиенты ВЭД", "00001", "2026-11-01", "Остатки", "500"),
+      f("Клиенты ВЭД", "00001", "2026-12-01", "ЗаяУтвД", "7000"),
+      f("Клиенты ВЭД", "00005", "2026-12-01", "ЗаяУтв", "10000"),
+      f("Клиенты ВЭД", "00005", "2026-11-01", "Остатки", "300"),
+      f("Клиенты ВЭД", "00006", "2026-12-01", "ЗаяУтв", "8000"),
+      f("Розница", "00001", "2026-12-01", "ЗаяУтв", "5000"),
+      f("Розница", "00001", "2026-12-01", "ФактПлан", "40000"),
+      f("Розница", "00001", "2026-12-01", "ФактБрак", "1000"),
+      f("Розница", "00001", "2027-01-01", "ФактПлан", "35000"),
+      f("Розница", "00001", "2027-01-01", "ФактБрак", "500"),
+      f("Розница", "00005", "2026-12-01", "ФактПлан", "12000"),
+      f("Розница", "00006", "2026-12-01", "ФактПлан", "9000"),
+    ],
+    declared_current: [
+      { direction_code: "ВЭД", analytic_group_code: "00001", period: "2026-12-01", mass_g: "1000" },
+    ],
+    transfers: [
+      {
+        direction_code: "ВЭД",
+        analytic_group_code: "00005",
+        period: "2027-01-01",
+        request_period: "2026-12-01",
+        mass_g: "2000",
+      },
+      {
+        direction_code: "ВЭД",
+        analytic_group_code: "00001",
+        period: "2026-12-01",
+        request_period: "2026-11-01",
+        mass_g: "1500",
+      },
+    ],
+    basis_plan: [
+      { direction_code: "ВЭД", analytic_group_code: "00001", period: "2026-12-01", mass_g: "46681.06" },
+      { direction_code: "ВЭД", analytic_group_code: "00001", period: "2027-01-01", mass_g: "30000" },
+      { direction_code: "ВЭД", analytic_group_code: "00005", period: "2026-12-01", mass_g: "15000" },
+      { direction_code: "Розница", analytic_group_code: "00001", period: "2026-12-01", mass_g: "6000" },
+    ],
+    annual_plan: [
+      { direction_code: "Розница", analytic_group_code: "00001", period: "2026-12-01", mass_g: "50000" },
+      { direction_code: "Розница", analytic_group_code: "00001", period: "2027-01-01", mass_g: "45000" },
+      { direction_code: "Розница", analytic_group_code: "00005", period: "2026-12-01", mass_g: "14000" },
+    ],
+  };
+}
+
+/** Черновики всех трёх видов: корректировка, перенос (перекрывает сохранённый), откат. */
+function draftsFixture(): Drafts {
+  const withCancel = cancelSavedTransfer(
+    EMPTY_DRAFTS,
+    "00001",
+    "2026-11-01",
+    "2026-12-01",
+    "откат по решению",
+  );
+  const withCorr = putCorrectionDraft(withCancel, {
+    direction: "Клиенты ВЭД",
+    group: "00001",
+    month: "2027-01-01",
+    value: 5000,
+    basis: "факт заявок январь",
+  });
+  return putTransferDraft(withCorr, {
+    group: "00005",
+    from: "2026-12-01",
+    to: "2027-01-01",
+    mass: 2500,
+    base: 0,
+    delta: 2500,
+    comp: "",
+    basis: "перенос цепей",
+  });
+}
+
+function buildInput(overrides?: Partial<PlanExportInput>): PlanExportInput {
+  const model = buildScreenModel(snapshotFixture());
+  const drafts = draftsFixture();
+  const vitrine = computeVitrine(model, drafts, LOCKS);
+  return {
+    model,
+    vitrine,
+    drafts,
+    selected: [1, 2, 3], // показано ноя.26 (закрыт) + дек/янв (открытые)
+    locks: LOCKS,
+    ostCut: 1,
+    filters: { pod: true, silver: true },
+    basisLabel: "v101",
+    now: new Date(2026, 10, 25, 17, 15),
+    ...overrides,
+  };
+}
+
+// ─── Хелперы поиска строк ─────────────────────────────────────────────────────
+
+function findRow(ws: Worksheet, text: string, col: number): number {
+  for (let r = 1; r <= ws.rowCount; r++) {
+    if (ws.getCell(r, col).value === text) return r;
+  }
+  return -1;
+}
+
+function findRow2(ws: Worksheet, colA: string, colB: string): number {
+  for (let r = 1; r <= ws.rowCount; r++) {
+    if (ws.getCell(r, 1).value === colA && ws.getCell(r, 2).value === colB) return r;
+  }
+  return -1;
+}
+
+// ─── Тесты ────────────────────────────────────────────────────────────────────
+
+test("книга: 4 листа — Заказы, Выпуск, Правки, Сравнение итогов", async () => {
+  const wb = await buildPlanWorkbook(buildInput());
+  assert.deepEqual(
+    wb.worksheets.map((w) => w.name),
+    ["Заказы", "Выпуск", "Правки", "Сравнение итогов"],
+  );
+});
+
+test("подпись среза в шапке каждого листа: слепок, базис, окно, дата выгрузки", async () => {
+  const wb = await buildPlanWorkbook(buildInput());
+  for (const ws of wb.worksheets) {
+    const s = ws.getCell("A1").value;
+    assert.equal(typeof s, "string", `лист ${ws.name}: A1 — строка`);
+    assert.ok(
+      String(s).includes("слепок #42 от 19.11.26 09:40"),
+      `лист ${ws.name}: слепок — ${s}`,
+    );
+    assert.ok(String(s).includes("базис v101"), `лист ${ws.name}: базис — ${s}`);
+    assert.ok(
+      String(s).includes("окно окт.26–янв.27 (4 мес., показано: ноя.26, дек.26, янв.27)"),
+      `лист ${ws.name}: окно — ${s}`,
+    );
+    assert.ok(
+      String(s).includes("выгрузка 25.11.2026 17:15"),
+      `лист ${ws.name}: дата выгрузки — ${s}`,
+    );
+  }
+});
+
+test("Заказы: массы — числа с форматом «граммы, 2 знака» (не текст); NULL — «—»", async () => {
+  const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Заказы")!;
+  const r = findRow2(ws, "Клиенты ВЭД", "Бриллианты");
+  assert.ok(r > 0, "строка группы ВЭД × Бриллианты");
+  // План новый дек = ЗаяУтв 30000 + ЕщеЗаяв 17681.06 (M0+M1 влитие + КМ 1000)
+  const pn = ws.getCell(r, 17);
+  assert.equal(typeof pn.value, "number", "План новый — число, не текст");
+  assert.equal(pn.value, 47681.06);
+  assert.equal(pn.numFmt, "#,##0.00");
+  // Коррект ручная: черновик поверх сохранённого (янв 5000, дек 1000)
+  assert.equal(ws.getCell(r, 12).value, 5000);
+  assert.equal(ws.getCell(r, 11).value, 1000);
+  // NULL ≠ 0 — «—» (как на экране): План прошлый янв Розницы
+  const rr = findRow2(ws, "Розница", "Бриллианты");
+  assert.ok(rr > 0);
+  assert.equal(ws.getCell(rr, 7).value, "—");
+});
+
+test("Заказы: колонки «Коррект ручная» — только открытые ПОКАЗАННЫЕ месяцы", async () => {
+  const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Заказы")!;
+  // 4 служебных + pp/zu/ez/pn × 3 мес + km × 2 (ноя.26 закрыт — km нет)
+  assert.equal(ws.columnCount, 18);
+  assert.equal(ws.getCell(2, 11).value, "Коррект ручная");
+  assert.deepEqual([ws.getCell(3, 11).value, ws.getCell(3, 12).value], ["дек.26", "янв.27"]);
+});
+
+test("Заказы: «что видно — то выгружается» — фильтры строк Подряд/Серебро", async () => {
+  const on = (await buildPlanWorkbook(buildInput())).getWorksheet("Заказы")!;
+  assert.ok(findRow(on, "Серебро", 2) > 0, "серебро-группа выгружается при фильтре вкл");
+  const d = findRow(on, "В тч подряд (Д)", 2);
+  assert.ok(d > 0, "строка «В тч подряд» выгружается при фильтре вкл");
+  assert.equal(on.getCell(d, 9).value, 7000); // ЗаяУтвД дек
+  const off = (
+    await buildPlanWorkbook(buildInput({ filters: { pod: false, silver: false } }))
+  ).getWorksheet("Заказы")!;
+  assert.equal(findRow(off, "Серебро", 2), -1, "фильтр выкл — серебро-строк нет");
+  assert.equal(findRow(off, "В тч подряд (Д)", 2), -1, "фильтр выкл — подряд-строк нет");
+  // Итог направления серебро включает и при скрытых строках (как на экране)
+  const head = findRow(off, "Клиенты ВЭД", 1);
+  assert.ok(head > 0);
+  assert.equal(off.getCell(head, 17).value, 62681.06);
+});
+
+test("Выпуск: плановый выпуск и Итого — числа; перенос со знаком; срез остатков", async () => {
+  const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Выпуск")!;
+  const rCe = findRow(ws, "Цепи", 1);
+  assert.ok(rCe > 0);
+  // Перенос дек: черновик 2500 перекрыл сохранённый 2000 — исходящий минус
+  assert.equal(ws.getCell(rCe, 13).value, -2500);
+  assert.equal(ws.getCell(rCe, 13).numFmt, "#,##0.00");
+  const rBr = findRow(ws, "Бриллианты", 1);
+  assert.ok(rBr > 0);
+  assert.equal(ws.getCell(rBr, 2).value, 500); // Остатки, срез ноя.26
+  const pv = ws.getCell(rBr, 16); // Плановый выпуск дек = 39000 + 0 + 18681.06 + 0
+  assert.equal(typeof pv.value, "number", "Плановый выпуск — число");
+  assert.equal(pv.value, 57681.06);
+  assert.equal(pv.numFmt, "#,##0.00");
+  const rIt = findRow(ws, "Итого", 1);
+  assert.ok(rIt > 0, "строка Итого");
+  assert.equal(ws.getCell(rIt, 16).value, 73181.06);
+});
+
+test("Правки: черновики — строка, месяц, старое → новое, основание", async () => {
+  const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Правки")!;
+  assert.deepEqual(
+    [1, 2, 3, 4, 5, 6].map((c) => ws.getCell(2, c).value),
+    ["Вид", "Строка", "Месяц", "Старое", "Новое", "Основание"],
+  );
+  // Корректировка: сохранённой на янв нет — старое «—»
+  assert.equal(ws.getCell(3, 1).value, "Корректировка");
+  assert.equal(ws.getCell(3, 2).value, "Клиенты ВЭД × Бриллианты");
+  assert.equal(ws.getCell(3, 3).value, "янв.27");
+  assert.equal(ws.getCell(3, 4).value, "—");
+  assert.equal(ws.getCell(3, 5).value, 5000);
+  assert.equal(ws.getCell(3, 5).numFmt, "#,##0.00");
+  assert.equal(ws.getCell(3, 6).value, "факт заявок январь");
+  // Перенос: черновик 2500 перекрывает сохранённый 2000
+  assert.equal(ws.getCell(4, 1).value, "Перенос");
+  assert.equal(ws.getCell(4, 2).value, "Цепи");
+  assert.equal(ws.getCell(4, 3).value, "дек.26 → янв.27");
+  assert.equal(ws.getCell(4, 4).value, 2000);
+  assert.equal(ws.getCell(4, 5).value, 2500);
+  assert.equal(ws.getCell(4, 6).value, "перенос цепей");
+  // Откат сохранённого переноса (FR-031): 1500 → 0
+  assert.equal(ws.getCell(5, 1).value, "Откат переноса");
+  assert.equal(ws.getCell(5, 2).value, "Бриллианты");
+  assert.equal(ws.getCell(5, 3).value, "ноя.26 → дек.26");
+  assert.equal(ws.getCell(5, 4).value, 1500);
+  assert.equal(ws.getCell(5, 5).value, 0);
+  assert.equal(ws.getCell(5, 6).value, "откат по решению");
+});
+
+test("Сравнение итогов: Год ФП / Оперативный / Изм — числа с форматом", async () => {
+  const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Сравнение итогов")!;
+  const rBr = findRow(ws, "Бриллианты", 1);
+  assert.ok(rBr > 0);
+  assert.equal(ws.getCell(rBr, 6).value, 50000); // Год ФП дек
+  assert.equal(ws.getCell(rBr, 7).value, 52681.06); // Оперативный = Σ ПП строк группы
+  assert.equal(ws.getCell(rBr, 8).value, 2681.06); // Изм от Года
+  const izd = ws.getCell(rBr, 9); // Изм от «19.11» = Σ ЗУ − Σ ПП
+  assert.equal(izd.value, -17681.06);
+  assert.equal(izd.numFmt, "#,##0.00");
+  const rIt = findRow(ws, "ИТОГО", 1);
+  assert.ok(rIt > 0, "строка ИТОГО (только золото)");
+  assert.equal(ws.getCell(rIt, 6).value, 64000);
+  assert.ok(findRow(ws, "Серебро", 1) > 0, "серебро-группы после ИТОГО");
+});
+
+test("имя файла: fin-plan_plan-vypuska_ГГГГ-ММ-ДД.xlsx", () => {
+  assert.equal(
+    planExportFilename(new Date(2026, 10, 25, 17, 15)),
+    "fin-plan_plan-vypuska_2026-11-25.xlsx",
+  );
+  assert.equal(
+    planExportFilename(new Date(2027, 0, 3, 9, 0)),
+    "fin-plan_plan-vypuska_2027-01-03.xlsx",
+  );
+});
+
+test("детерминизм: повторная генерация того же состояния байт-в-байт", async () => {
+  const input = buildInput();
+  const b1 = Buffer.from(await writePlanBuffer(await buildPlanWorkbook(input), input.now));
+  const b2 = Buffer.from(await writePlanBuffer(await buildPlanWorkbook(input), input.now));
+  assert.ok(b1.byteLength > 0);
+  assert.equal(Buffer.compare(b1, b2), 0, "повторная генерация совпадает байт-в-байт");
+  // exceljs штампует zip-записи моментом генерации (DOS, 2 с) — канонизация
+  // меток от `now` держит байты: пауза между генерациями ничего не меняет.
+  await new Promise((res) => setTimeout(res, 2100));
+  const b3 = Buffer.from(await writePlanBuffer(await buildPlanWorkbook(input), input.now));
+  assert.equal(Buffer.compare(b1, b3), 0, "генерация после паузы в 2+ с совпадает байт-в-байт");
+});

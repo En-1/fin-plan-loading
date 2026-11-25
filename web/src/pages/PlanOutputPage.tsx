@@ -1,6 +1,5 @@
 import {
   Alert,
-  Badge,
   Button,
   Group,
   Loader,
@@ -20,6 +19,7 @@ import {
   DeclaredConflictError,
   type ReleasePlanSnapshot,
 } from "../api";
+import { exportPlanExcel } from "../plan/exportExcel";
 import { BalancePanel } from "../plan/BalancePanel";
 import { CmpTable } from "../plan/CmpTable";
 import { buildTransferDraft, correctionValue, fmt } from "../plan/formulas";
@@ -534,6 +534,32 @@ export default function PlanOutputPage() {
     setSaveOpen(true);
   }, []);
 
+  /** «⤓ Excel» (П.3 часть 5, REQ-6): книга собирается на клиенте из СОСТОЯНИЯ
+   *  экрана — «что видно — то и выгружается» (месяцы, замки, фильтры строк);
+   *  серверного эндпоинта нет — файл операторский артефакт, не контрактный обмен. */
+  const handleExport = async () => {
+    if (!model || !vitrine) return;
+    try {
+      await exportPlanExcel({
+        model,
+        vitrine,
+        drafts,
+        selected,
+        locks,
+        ostCut,
+        filters,
+        basisLabel,
+        now: new Date(),
+      });
+    } catch (e) {
+      notifications.show({
+        message: `Выгрузка Excel не удалась: ${e instanceof Error ? e.message : String(e)}`,
+        color: "red",
+        autoClose: 5000,
+      });
+    }
+  };
+
   const resetDrafts = () => {
     setDrafts(EMPTY_DRAFTS);
     setBasisById({});
@@ -768,7 +794,7 @@ export default function PlanOutputPage() {
           draftCount={draftsN}
           onResetDrafts={() => setResetOpen(true)}
           onSave={handleSave}
-          onExport={() => toast("Выгрузка Excel — следующая часть окна 024")}
+          onExport={() => void handleExport()}
           canEdit
           saving={saveFlow === "saving"}
         />
@@ -834,9 +860,6 @@ export default function PlanOutputPage() {
             />
           )}
         </div>
-        <Badge variant="light" color="gray" style={{ alignSelf: "flex-start" }}>
-          экран в разработке: экспорт Excel — следующая часть окна 024
-        </Badge>
       </Stack>
 
       {built && (

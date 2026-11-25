@@ -145,7 +145,7 @@ export function PlanToolbar(props: ToolbarProps) {
           leftSection={<IconDownload size={14} />}
           onClick={props.onExport}
           disabled={!props.canEdit}
-          title="Выгрузка текущего экрана: «что видно — то выгружается» (реализация — следующая часть окна 024)"
+          title="Выгрузка текущего экрана: «что видно — то выгружается» — месяцы, замки, фильтры строк; xlsx собирается в браузере (exceljs), серверного запроса нет"
         >
           ⤓ Excel
         </Button>

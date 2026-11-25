@@ -29,6 +29,7 @@ export interface ToolbarProps {
   onSave: () => void;
   onExport: () => void;
   canEdit: boolean; // витрина жива (не loading/empty/error)
+  saving?: boolean; // запись пачки идёт (П.4): кнопка «Сохранить» в спиннере
 }
 
 /** Замки по чипам: месяц открыт/закрыт для ввода (ручной, без маркировки источника). */
@@ -151,7 +152,12 @@ export function PlanToolbar(props: ToolbarProps) {
         <Button size="xs" variant="default" onClick={props.onResetDrafts} disabled={props.draftCount === 0}>
           Сбросить черновики
         </Button>
-        <Button size="xs" onClick={props.onSave} disabled={!props.canEdit || props.draftCount === 0}>
+        <Button
+          size="xs"
+          onClick={props.onSave}
+          disabled={!props.canEdit || props.draftCount === 0}
+          loading={props.saving ?? false}
+        >
           Сохранить <span className="fp-badge-n">{props.draftCount}</span>
         </Button>
       </div>

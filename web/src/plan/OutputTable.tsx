@@ -12,6 +12,8 @@ import type { ScreenModel } from "./model";
 import type { Vitrine } from "./formulas";
 import { CellNum, cellCls } from "./Cells";
 import { COL_W, CUT_W, GridTable, GROUP_W_WIDE, INPUT_W, Th, type ColumnDef, InfoMark } from "./GridTable";
+import { transferIsCancelled, type Drafts } from "./drafts";
+import { TrfCell, type EditingCell } from "./InputCells";
 
 const monthShort = (key: string): string => monthMeta(key).short;
 
@@ -32,9 +34,30 @@ interface OutputTableProps {
   ostCut: number;
   onOstCutChange: (mi: number) => void;
   basisLabel: string;
+  input: OutputInputProps;
 }
 
-export function OutputTable({ model, vitrine, selected, locks, ostCut, onOstCutChange, basisLabel }: OutputTableProps) {
+/** Управляющие пропсы ввода таблицы выпуска (П.3): черновики + инлайн-клетка. */
+export interface OutputInputProps {
+  drafts: Drafts;
+  editing: EditingCell | null;
+  onTrfEdit: (key: { group: string; mi: number }) => void;
+  onTrfCommit: (key: { group: string; mi: number }, v: number) => void;
+  onInlineCancel: () => void;
+  onTrfEditor: (key: { group: string; mi: number }) => void;
+  onTrfRevert: (key: { group: string; mi: number }) => void;
+}
+
+export function OutputTable({
+  model,
+  vitrine,
+  selected,
+  locks,
+  ostCut,
+  onOstCutChange,
+  basisLabel,
+  input,
+}: OutputTableProps) {
   const months = model.months;
   const shown = selected;
   const allGroups = [...model.goldGroups, ...model.silverGroups];
@@ -210,31 +233,54 @@ export function OutputTable({ model, vitrine, selected, locks, ostCut, onOstCutC
             />,
           );
         } else if (f === "tr") {
-          const hasSaved = model.savedManual.transfers.some((t) => t.group === group && (t.from === months[mi] || t.to === months[mi]));
-          cells.push(
-            <div
-              key={`tr-${mi}`}
-              className={cellCls("fp-td", first && "gsep", isSilver && "locked")}
-              data-tip={
-                isSilver
-                  ? "Серебро-группа: перенос заблокирован (вопрос Q4 спеки)"
-                  : trCellTip(months[mi], c.tr, group, model, vitrine)
-              }
-            >
-              {isSilver ? (
-                fmt(c.tr)
-              ) : (
-                <button
-                  type="button"
-                  className={cellCls("fp-cellbtn", (c.tr !== 0 || hasSaved) && "set")}
-                  disabled
-                  aria-label={`Перенос, группа ${name}, ${monthShort(months[mi])}: ввод — следующая часть окна 024`}
-                >
-                  {c.tr === 0 && !hasSaved ? <span style={{ opacity: 0.6 }}>—</span> : fmt(c.tr)}
-                </button>
-              )}
-            </div>,
-          );
+          const month = months[mi];
+          const key = { group, mi };
+          if (isSilver) {
+            cells.push(
+              <div
+                key={`tr-${mi}`}
+                className={cellCls("fp-td", "locked", first && "gsep")}
+                data-tip="Серебро-группа: перенос заблокирован (вопрос Q4 спеки)"
+              >
+                {fmt(c.tr)}
+              </div>,
+            );
+          } else {
+            const isEditing =
+              input.editing?.kind === "trf" && input.editing.group === group && input.editing.mi === mi;
+            const outDraft =
+              input.drafts.transfers.find((t) => t.group === group && t.from === month) ?? null;
+            const touching = input.drafts.transfers.filter(
+              (t) => t.group === group && (t.from === month || t.to === month),
+            );
+            const savedActive = model.savedManual.transfers.some(
+              (t) =>
+                t.group === group &&
+                (t.from === month || t.to === month) &&
+                !transferIsCancelled(input.drafts, t.group, t.from, t.to) &&
+                !input.drafts.transfers.some(
+                  (dt) => dt.group === t.group && dt.from === t.from && dt.to === t.to,
+                ),
+            );
+            cells.push(
+              <TrfCell
+                key={`tr-${mi}`}
+                sep={first}
+                editing={isEditing}
+                tr={c.tr}
+                outDraft={outDraft}
+                draftsTouching={touching}
+                savedActive={savedActive}
+                ariaLabel={`Перенос, группа ${name}, ${monthMeta(month).label}, ${fmt(c.tr)}`}
+                tip={trCellTip(month, c.tr, group, model, outDraft)}
+                onEdit={() => input.onTrfEdit(key)}
+                onCommit={(v) => input.onTrfCommit(key, v)}
+                onCancel={input.onInlineCancel}
+                onOpenEditor={() => input.onTrfEditor(key)}
+                onRevert={() => input.onTrfRevert(key)}
+              />,
+            );
+          }
         } else {
           cells.push(
             <CellNum
@@ -271,15 +317,17 @@ export function OutputTable({ model, vitrine, selected, locks, ostCut, onOstCutC
   );
 }
 
-/** Тултип клетки «Перенос»: итог и состав (база ± запуск), П.3 добавит ввод. */
+/** Тултип клетки «Перенос»: итог и состав (база ± запуск черновика либо сохранённого). */
 function trCellTip(
   month: string,
   tr: number,
   group: string,
   model: ScreenModel,
-  _vitrine: Vitrine,
+  outDraft: { comp?: string } | null,
 ): string {
-  const comp = model.savedManual.transfers.find((t) => t.group === group && t.from === month)?.comp;
+  const comp =
+    outDraft?.comp ??
+    model.savedManual.transfers.find((t) => t.group === group && t.from === month)?.comp;
   return (
     `Итог ${fmt(tr)} г` +
     (comp ? ` · состав: ${comp}` : "") +

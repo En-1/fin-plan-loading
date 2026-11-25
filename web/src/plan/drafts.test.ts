@@ -1,0 +1,185 @@
+// Тесты стора черновиков (П.3 ввод): разбор числа, Q8 — замещение исходящих из
+// X (приходящие не трогает), FR-031 откат сохранённого переноса, эффективные
+// входы (черновик перекрывает сохранённый), основания из аудита. node:test —
+// чистая логика без DOM/API (паттерн planColumns.test.ts).
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type { ManualInputs } from "./formulas.ts";
+import {
+  attachAuditBasis,
+  cancelSavedTransfer,
+  corrKey,
+  draftCount,
+  effectiveManual,
+  EMPTY_DRAFTS,
+  numToInput,
+  parseNum,
+  putCorrectionDraft,
+  putTransferDraft,
+  removeCancelDraft,
+  removeCorrectionDraft,
+  removeOutgoingTransferDraft,
+  removeTransferDraft,
+  transferIsCancelled,
+  trfKey,
+  unnamedDrafts,
+} from "./drafts.ts";
+
+const M = ["2026-11-01", "2026-12-01", "2027-01-01"] as const;
+
+test("parseNum: пробелы/запятая/минус — число; не-число и переполнение — null", () => {
+  assert.equal(parseNum("−12 000,5"), null); // типографский минус — не число (U+2212)
+  assert.equal(parseNum("-12 000,5"), -12000.5);
+  assert.equal(parseNum("51000"), 51000);
+  assert.equal(parseNum("46 681,06"), 46681.06);
+  assert.equal(parseNum("0"), 0);
+  assert.equal(parseNum(""), null);
+  assert.equal(parseNum("abc"), null);
+  assert.equal(parseNum("1,2,3"), null);
+  assert.equal(parseNum("1e9"), null); // экспоненциальная запись — не формат оператора
+  assert.equal(parseNum("2000000000"), null); // > 1e9 — переполнение
+  assert.equal(numToInput(-12000.5), "-12000,5");
+});
+
+test("putCorrectionDraft: замещает черновик того же ключа, соседи живы", () => {
+  let d = EMPTY_DRAFTS;
+  d = putCorrectionDraft(d, { direction: "Розница", group: "00005", month: M[1], value: 8500 });
+  d = putCorrectionDraft(d, { direction: "Розница", group: "00005", month: M[1], value: 9000, basis: "согласовано" });
+  d = putCorrectionDraft(d, { direction: "Розница", group: "00005", month: M[2], value: 100 });
+  assert.equal(d.corrections.length, 2);
+  assert.equal(d.corrections.find((c) => c.month === M[1])?.value, 9000);
+  assert.equal(d.corrections.find((c) => c.month === M[1])?.basis, "согласовано");
+  assert.ok(d.corrections.every((c) => c.id.length > 0));
+
+  d = removeCorrectionDraft(d, "Розница", "00005", M[1]);
+  assert.equal(d.corrections.length, 1);
+  assert.equal(d.corrections[0].month, M[2]);
+});
+
+test("Q8: итог-абсолют замещает исходящие черновики из X, приходящие +M не трогает", () => {
+  let d = EMPTY_DRAFTS;
+  // исходящий черновик из X(дек) и приходящий в дек из ноя
+  d = putTransferDraft(d, { group: "00002", from: M[1], to: M[2], mass: 40000 });
+  d = putTransferDraft(d, { group: "00002", from: M[0], to: M[1], mass: 15000 });
+  // другая группа — исходящий из того же X
+  d = putTransferDraft(d, { group: "00005", from: M[1], to: M[2], mass: 5000 });
+  assert.equal(d.transfers.length, 3);
+
+  // новый итог-абсолют X(дек)→X+1: замещает ТОЛЬКО исходящие из X группы 00002
+  d = putTransferDraft(d, { group: "00002", from: M[1], to: M[2], mass: 51000, comp: "База 0 + запуск +51 000,00" });
+  assert.equal(d.transfers.length, 3);
+  const dec = d.transfers.filter((t) => t.group === "00002" && t.from === M[1]);
+  assert.equal(dec.length, 1);
+  assert.equal(dec[0].mass, 51000);
+  assert.equal(dec[0].comp, "База 0 + запуск +51 000,00");
+  // приходящий +M в дек — не тронут
+  const inc = d.transfers.find((t) => t.group === "00002" && t.to === M[1] && t.from === M[0]);
+  assert.ok(inc != null && inc.mass === 15000);
+  // чужая группа — не тронута
+  assert.ok(d.transfers.some((t) => t.group === "00005" && t.mass === 5000));
+
+  // снятие исходящего из X маркером ●: клетка возвращается к сохранённому
+  d = removeOutgoingTransferDraft(d, "00002", M[1]);
+  assert.ok(!d.transfers.some((t) => t.group === "00002" && t.from === M[1]));
+  assert.ok(d.transfers.some((t) => t.group === "00002" && t.from === M[0]));
+});
+
+test("FR-031: откат сохранённого переноса — отменяющая запись, идемпотентен", () => {
+  let d = EMPTY_DRAFTS;
+  d = cancelSavedTransfer(d, "00005", M[0], M[1], "Откат: согласовано ПДО");
+  d = cancelSavedTransfer(d, "00005", M[0], M[1]); // повтор — не дублирует
+  d = cancelSavedTransfer(d, "00005", M[1], M[2]);
+  assert.equal(d.cancels.length, 2);
+  assert.equal(transferIsCancelled(d, "00005", M[0], M[1]), true);
+  assert.equal(transferIsCancelled(d, "00005", M[1], M[2]), true);
+  assert.equal(transferIsCancelled(d, "00005", M[2], M[1]), false);
+  // откат отката до «Сохранить»: сохранённый перенос возвращается
+  d = removeCancelDraft(d, "00005", M[0], M[1]);
+  assert.equal(transferIsCancelled(d, "00005", M[0], M[1]), false);
+  assert.equal(d.cancels.length, 1);
+
+  d = removeTransferDraft(d, "dt0"); // несуществующий id — no-op
+  assert.equal(d.transfers.length, 0);
+  // остался один откат-запись (M[1]→M[2]): корректировок и переносов нет
+  assert.equal(draftCount(d), 1);
+});
+
+test("effectiveManual: черновик перекрывает сохранённое; откат и замещение гасят сохранённый перенос", () => {
+  const saved: ManualInputs = {
+    corrections: [
+      { direction: "Клиенты Сетевики", group: "00002", month: M[1], value: -12000 },
+    ],
+    transfers: [
+      { group: "00005", from: M[0], to: M[1], mass: 85000 },
+      { group: "00002", from: M[1], to: M[2], mass: 40000 },
+    ],
+  };
+  // черновик корректировки того же ключа — действующая; переносной черновик
+  // замещает сохранённый полного ключа; откат гасит сохранённый 85 000
+  const d = putTransferDraft(
+    cancelSavedTransfer(EMPTY_DRAFTS, "00005", M[0], M[1]),
+    { group: "00002", from: M[1], to: M[2], mass: 51000 },
+  );
+  const d2 = putCorrectionDraft(d, {
+    direction: "Клиенты Сетевики",
+    group: "00002",
+    month: M[1],
+    value: 15000,
+  });
+  const eff = effectiveManual(saved, d2);
+
+  // корректировка: одна, черновик (действующая), помечен isDraft
+  assert.equal(eff.corrections.length, 1);
+  assert.equal(eff.corrections[0].value, 15000);
+  assert.equal(eff.corrections[0].isDraft, true);
+
+  // переносы: 85 000 (откат) исчез; 40 000 замещён итогом 51 000
+  assert.equal(eff.transfers.length, 1);
+  assert.equal(eff.transfers[0].group, "00002");
+  assert.equal(eff.transfers[0].mass, 51000);
+  assert.equal(eff.transfers[0].isDraft, true);
+  // пустые черновики — сохранённые как есть
+  const eff0 = effectiveManual(saved, EMPTY_DRAFTS);
+  assert.equal(eff0.transfers.length, 2);
+  assert.equal(eff0.corrections.length, 1);
+});
+
+test("unnamedDrafts: основание — минимум 3 символа; draftCount считает и откат-записи", () => {
+  let d = EMPTY_DRAFTS;
+  d = putCorrectionDraft(d, { direction: "Розница", group: "00005", month: M[1], value: 8500, basis: "  ок (Ткачук)  " });
+  d = putTransferDraft(d, { group: "00005", from: M[0], to: M[1], mass: 5000, basis: "12" });
+  d = cancelSavedTransfer(d, "00002", M[0], M[1]);
+  assert.equal(draftCount(d), 3);
+  const unnamed = unnamedDrafts(d);
+  assert.equal(unnamed.length, 2); // перенос «12» и откат без основания
+  assert.ok(unnamed.some((u) => "mass" in u && u.mass === 5000));
+});
+
+test("attachAuditBasis: основание действующей строки — первая (свежая) запись ключа", () => {
+  const saved: ManualInputs = {
+    corrections: [
+      { direction: "Клиенты Сетевики", group: "00002", month: M[1], value: -12000 },
+    ],
+    transfers: [{ group: "00005", from: M[0], to: M[1], mass: 85000 }],
+  };
+  // свежими первыми: вторая запись ключа (старая) — не основание действующей
+  const audit = [
+    { period: M[1], request_period: M[1], direction_code: "Сети", analytic_group_code: "00002", external_ref: "новая правка" },
+    { period: M[1], request_period: M[1], direction_code: "Сети", analytic_group_code: "00002", external_ref: "старая правка" },
+    { period: M[1], request_period: M[0], direction_code: "Итого", analytic_group_code: "00005", external_ref: "недовыпуск цеха" },
+  ];
+  const eff = attachAuditBasis(saved, audit, { "Сети": "Клиенты Сетевики" });
+  assert.equal(eff.corrections[0].basis, "новая правка");
+  assert.equal(eff.transfers[0].basis, "недовыпуск цеха");
+  // без аудита — оснований нет (строки тултипа стр. 2 не выводятся)
+  const eff0 = attachAuditBasis(saved, [], { "Сети": "Клиенты Сетевики" });
+  assert.equal(eff0.corrections[0].basis, undefined);
+});
+
+test("ключи стора стабильны (corrKey/trfKey)", () => {
+  assert.equal(corrKey("a", "b", "c"), "a|b|c");
+  assert.equal(trfKey("g", "f", "t"), "g|f|t");
+});
+

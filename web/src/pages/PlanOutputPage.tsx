@@ -1,23 +1,65 @@
-import { Alert, Badge, Button, Group, Loader, Paper, Stack, Text } from "@mantine/core";
+import {
+  Alert,
+  Badge,
+  Button,
+  Group,
+  Loader,
+  Modal,
+  Paper,
+  Stack,
+  Text,
+} from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconAlertCircle, IconRefresh } from "@tabler/icons-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
+  getDeclaredAudit,
   getReleasePlan,
   type ReleasePlanSnapshot,
 } from "../api";
 import { BalancePanel } from "../plan/BalancePanel";
 import { CmpTable } from "../plan/CmpTable";
-import type { ManualInputs } from "../plan/formulas";
+import { buildTransferDraft, correctionValue, fmt } from "../plan/formulas";
 import "../plan/screen.css";
-import { computeVitrine, buildScreenModel, type ScreenModel } from "../plan/model";
-import { currentMonthKey, dateShort, monthMeta } from "../plan/months";
+import {
+  buildScreenModel,
+  CODE_TO_VITRINE,
+  computeVitrine,
+  vitrineDirectionCode,
+  type ScreenModel,
+} from "../plan/model";
+import { addMonths, currentMonthKey, dateShort, monthMeta } from "../plan/months";
 import { OrdersTable } from "../plan/OrdersTable";
 import { OutputTable } from "../plan/OutputTable";
 import { PlanToolbar, basisSelectOptions } from "../plan/Toolbar";
+import type { EditingCell } from "../plan/InputCells";
+import {
+  attachAuditBasis,
+  cancelSavedTransfer,
+  draftCount,
+  effectiveManual,
+  EMPTY_DRAFTS,
+  putCorrectionDraft,
+  putTransferDraft,
+  removeCancelDraft,
+  removeCorrectionDraft,
+  removeOutgoingTransferDraft,
+  removeTransferDraft,
+  type AuditBasisItem,
+  type Drafts,
+} from "../plan/drafts";
+import {
+  CorrectionFormModal,
+  TransferEditorModal,
+  TransferListModal,
+  type TrfListItem,
+} from "../plan/dialogs";
 
-const EMPTY_MANUAL: ManualInputs = { corrections: [], transfers: [] };
+/** Клетка корректировки (таблица заказов). */
+type CorrKey = { direction: string; group: string; mi: number };
+/** Клетка переноса (таблица выпуска): правка X → X+1. */
+type TrfKey = { group: string; mi: number };
 
 /** DEV-ONLY: мок слоя данных (фикстуры прототипа 023) — включается флагом
  *  localStorage «fp_mock_screen=1»; в прод-сборке ветка вырезается (import.meta.env.DEV). */
@@ -29,9 +71,72 @@ async function fetchSnapshot(params: { start?: string; horizon: number; basis_ba
   return getReleasePlan({ ...params, horizon: params.horizon });
 }
 
+/** DEV-ONLY: мок аудита (основания сохранённых входов для тултипов стр. 2). */
+async function fetchAuditBasis(monthsList: string[]): Promise<AuditBasisItem[]> {
+  if (import.meta.env.DEV && localStorage.getItem("fp_mock_screen") === "1") {
+    const { mockDeclaredAudit } = await import("../plan/mock");
+    return mockDeclaredAudit(monthsList);
+  }
+  const calls = monthsList.flatMap((m) => [
+    getDeclaredAudit({ period: m, limit: 1000 }),
+    getDeclaredAudit({ request_period: m, limit: 1000 }),
+  ]);
+  const results = await Promise.all(calls);
+  return results.flatMap((r) => r.items);
+}
+
+/** Состояния записи входов (хвост I.12): триггеры — П.4 (REQ-5), каркас — здесь. */
+type SaveFlow = "idle" | "saving" | "saved" | "stale" | "conflict";
+
+function SaveFlowBanner({
+  flow,
+  onRefresh,
+  onDismiss,
+}: {
+  flow: SaveFlow;
+  onRefresh: () => void;
+  onDismiss: () => void;
+}) {
+  if (flow === "stale") {
+    return (
+      <div className="fp-banner stale">
+        <span>⚠ Слепок-основа или базис сменились: подтверди правки на свежем снимке (черновики живы).</span>
+        <span className="grow" />
+        <Button size="xs" variant="light" onClick={onRefresh}>
+          Обновить и переподтвердить
+        </Button>
+      </div>
+    );
+  }
+  if (flow === "conflict") {
+    return (
+      <div className="fp-banner stale">
+        <span>⚠ Конфликт записи: такая пачка уже записана другим сеансом.</span>
+        <span className="grow" />
+        <Button size="xs" variant="light" onClick={onDismiss}>
+          Начать новую пачку
+        </Button>
+      </div>
+    );
+  }
+  if (flow === "saved") {
+    return (
+      <div className="fp-banner ok">
+        <span>✓ Входы записаны. Витрина пересчитана на свежем снимке.</span>
+        <span className="grow" />
+        <Button size="xs" variant="subtle" onClick={onDismiss}>
+          Закрыть
+        </Button>
+      </div>
+    );
+  }
+  return null; // idle/saving — спиннер на кнопке «Сохранить» (П.4)
+}
+
 /** Экран «План выпуска» (Э2-1, REQ-3): стр. 1 «Планирование» (заказы + выпуск +
  *  контроль балансов) и стр. 2 «Сравнение итогов». Данные — согласованный снимок
- *  операндов GET /planning/release-plan; формулы — клиент (REQ-4). */
+ *  операндов GET /planning/release-plan; формулы — клиент (REQ-4); черновики —
+ *  стор П.3 (живой пересчёт), запись пачкой — П.4 (REQ-5). */
 export default function PlanOutputPage() {
   // ── параметры среза (тулбар) ──
   const [start, setStart] = useState<string | null>(null); // null = текущий месяц (ФД §6)
@@ -48,8 +153,18 @@ export default function PlanOutputPage() {
   const [lockOverrides, setLockOverrides] = useState<Record<string, boolean>>({});
   const [ostCutOverride, setOstCutOverride] = useState<number | null>(null);
   const [filters, setFilters] = useState({ pod: false, silver: false });
-  // Черновики (П.3) — пока пусты: таблицы показывают операнды снимка.
-  const drafts = EMPTY_MANUAL;
+
+  // ── ввод (П.3): черновики, инлайн-клетка, диалоги ──
+  const [drafts, setDrafts] = useState<Drafts>(EMPTY_DRAFTS);
+  const [editing, setEditing] = useState<EditingCell | null>(null);
+  const [corrForm, setCorrForm] = useState<CorrKey | null>(null);
+  const [trfEd, setTrfEd] = useState<TrfKey | null>(null);
+  const [trfForm, setTrfForm] = useState<TrfKey | null>(null);
+  const [trfFormFrom, setTrfFormFrom] = useState<string | null>(null);
+  const [resetOpen, setResetOpen] = useState(false);
+  /** Основания сохранённых входов (GET /audit, фон) — тултипы стр. 2 и формы. */
+  const [auditItems, setAuditItems] = useState<AuditBasisItem[]>([]);
+  const [saveFlow, setSaveFlow] = useState<SaveFlow>("idle"); // триггеры — П.4
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -61,9 +176,14 @@ export default function PlanOutputPage() {
         basis_batch_id: basisId ?? undefined,
       });
       setSnapshot(data);
-      // Смена окна — производные состояния к дефолтам (выбор/замки/срез остатков).
+      // Смена окна — производные состояния к дефолтам (выбор/замки/срез остатков);
+      // черновики НЕ сбрасываются (ФД §8: stale/смена окна — черновики живы).
       setSelectedOverride(null);
       setOstCutOverride(null);
+      setEditing(null);
+      setCorrForm(null);
+      setTrfEd(null);
+      setTrfForm(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -74,6 +194,24 @@ export default function PlanOutputPage() {
   useEffect(() => {
     void reload();
   }, [reload, reloadTick]);
+
+  // фон: основания действующих входов (аудит) — по месяцам окна, «свежими первыми»
+  useEffect(() => {
+    if (!snapshot) return;
+    let alive = true;
+    setAuditItems([]);
+    fetchAuditBasis(snapshot.window)
+      .then((items) => {
+        if (alive) setAuditItems(items);
+      })
+      .catch((e) => {
+        // не гейтит экран: тултипы стр. 2 покажут только черновики с основанием
+        console.debug("аудит недоступен — основания сохранённых входов не показаны", e);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [snapshot]);
 
   const months = snapshot?.window ?? [];
   const locks = useMemo(
@@ -102,10 +240,19 @@ export default function PlanOutputPage() {
     () => (model ? computeVitrine(model, drafts, locks) : null),
     [model, drafts, locks],
   );
+  /** Сохранённые входы с основаниями (аудит) — тултипы стр. 2, форма переноса. */
+  const savedWithBasis = useMemo(
+    () => (model ? attachAuditBasis(model.savedManual, auditItems, CODE_TO_VITRINE) : null),
+    [model, auditItems],
+  );
+  const effManual = useMemo(
+    () => (savedWithBasis ? effectiveManual(savedWithBasis, drafts) : null),
+    [savedWithBasis, drafts],
+  );
 
   const todayShort = snapshot?.snapshot ? dateShort(snapshot.snapshot.as_of).slice(0, 5) : "";
   const basisLabel = snapshot?.basis.selected ? `v${snapshot.basis.selected.load_batch_id}` : "—";
-  const draftCount = 0;
+  const draftsN = draftCount(drafts);
 
   const toast = (message: string) => {
     notifications.show({ message, color: "gray", autoClose: 2600 });
@@ -134,6 +281,234 @@ export default function PlanOutputPage() {
       autoClose: 2600,
     });
   };
+
+  // ── инлайн-ввод:_commit/cancel (клетка знает ключ, стор — страница) ──
+
+  const commitCorr = (key: CorrKey, v: number) => {
+    setEditing(null);
+    setDrafts((d) =>
+      putCorrectionDraft(d, {
+        direction: key.direction,
+        group: key.group,
+        month: months[key.mi],
+        value: v,
+      }),
+    );
+    toast(
+      `Черновик: ${key.direction} × ${model?.groupName.get(key.group) ?? key.group} = ${fmt(v)} · ` +
+        "основание понадобится при «Сохранить» (⋯ — форма)",
+    );
+  };
+
+  const commitTrf = (key: TrfKey, v: number) => {
+    setEditing(null);
+    const from = months[key.mi];
+    const to = addMonths(from, 1);
+    setDrafts((d) =>
+      putTransferDraft(d, {
+        group: key.group,
+        from,
+        to,
+        mass: v,
+        base: 0,
+        delta: v,
+        comp: "",
+      }),
+    );
+    toast(
+      `Черновик переноса (итог): ${model?.groupName.get(key.group) ?? key.group} ` +
+        `${from.slice(2)} → ${to.slice(2)} · ${fmt(v)} г (− в ${monthMeta(from).short}, + в ${monthMeta(to).short})` +
+        (months.includes(to) ? "" : ` · ${monthMeta(to).short} вне окна`) +
+        " · основание — до «Сохранить»",
+    );
+  };
+
+  const revertCorr = (key: CorrKey) => {
+    setDrafts((d) => removeCorrectionDraft(d, key.direction, key.group, months[key.mi]));
+    toast("Черновик откачен к прежнему значению");
+  };
+
+  const revertTrf = (key: TrfKey) => {
+    setDrafts((d) => removeOutgoingTransferDraft(d, key.group, months[key.mi]));
+    toast("Черновик переноса (исходящий) убран");
+  };
+
+  // ── диалоги ──
+
+  const openCorrForm = (key: CorrKey) => {
+    setEditing(null);
+    setCorrForm(key);
+  };
+  const openTrfEditor = (key: TrfKey) => {
+    setEditing(null);
+    setTrfEd(key);
+  };
+  const openTrfForm = (key: TrfKey) => {
+    setEditing(null);
+    setTrfEd(null);
+    setTrfForm(key);
+    setTrfFormFrom(months[key.mi]);
+  };
+
+  const submitCorrForm = (key: CorrKey, v: number, basis: string) => {
+    setCorrForm(null);
+    setDrafts((d) =>
+      putCorrectionDraft(d, {
+        direction: key.direction,
+        group: key.group,
+        month: months[key.mi],
+        value: v,
+        basis,
+      }),
+    );
+    toast(
+      `Черновик корректировки записан (с основанием): ${key.direction} × ` +
+        `${model?.groupName.get(key.group) ?? key.group}`,
+    );
+  };
+
+  const submitTrfEditor = (key: TrfKey, base: number, delta: number) => {
+    const t = buildTransferDraft(base, delta); // итог ≤ 0 — не записывается
+    if (!t) {
+      toast("Итог переноса должен быть больше 0 (убрать черновик — маркер ●)");
+      return;
+    }
+    const from = months[key.mi];
+    const to = addMonths(from, 1);
+    setDrafts((d) =>
+      putTransferDraft(d, {
+        group: key.group,
+        from,
+        to,
+        mass: t.mass,
+        comp: t.comp,
+        base,
+        delta,
+      }),
+    );
+    setTrfEd(null);
+    toast(`Черновик переноса: ${t.comp} = ${fmt(t.mass)} · ${from.slice(2)} → ${to.slice(2)}`);
+  };
+
+  const submitTrfList = (group: string, from: string, mass: number, basis: string) => {
+    const to = addMonths(from, 1);
+    setDrafts((d) =>
+      putTransferDraft(d, { group, from, to, mass, basis, base: 0, delta: mass, comp: "" }),
+    );
+    setTrfForm(null);
+    toast(
+      `Черновик переноса: ${from.slice(2)} → ${to.slice(2)} (−${fmt(mass)} / +${fmt(mass)})` +
+        (basis ? "" : " · основание понадобится при «Сохранить»"),
+    );
+  };
+
+  // ── «Сохранить»/сброс: каркас П.4 (запись входов), сброс черновиков — 2 шага ──
+
+  const handleSave = useCallback(() => {
+    // TODO(П.4, REQ-5): шаг 1 предпросмотр → шаг 2 основания у безымянных →
+    // postDeclaredLoad (client_ref); 409 stale_basis → setSaveFlow("stale"),
+    // 409 client_ref_conflict → setSaveFlow("conflict"), успех → setSaveFlow("saved")
+    // + черновики погашены. До П.4 — заглушка-тост.
+    toast("Запись входов — следующая часть окна 024 (П.4)");
+  }, [toast]);
+
+  const handleStaleRefresh = useCallback(() => {
+    // живая часть каркаса: черновики не теряются, снимок обновляется
+    setSaveFlow("idle");
+    setReloadTick((t) => t + 1);
+  }, []);
+
+  const resetDrafts = () => {
+    setDrafts(EMPTY_DRAFTS);
+    setEditing(null);
+    setResetOpen(false);
+    toast("Черновики сброшены");
+  };
+
+  // ── данные диалогов ──
+
+  const corrFormData = useMemo(() => {
+    if (!corrForm || !model || !effManual || !vitrine) return null;
+    const month = months[corrForm.mi];
+    const cur = correctionValue(effManual, corrForm.direction, corrForm.group, month);
+    const rc = vitrine.rowCalc.get(`${corrForm.direction}|${corrForm.group}`)?.[corrForm.mi];
+    return {
+      meta: {
+        direction: corrForm.direction,
+        directionCode: vitrineDirectionCode(corrForm.direction),
+        group: corrForm.group,
+        groupName: model.groupName.get(corrForm.group) ?? corrForm.group,
+        monthKey: month,
+        monthLabel: monthMeta(month).label,
+        monthOpen: locks[corrForm.mi],
+      },
+      current: { value: cur?.value ?? null, basis: cur?.basis ?? "" },
+      preview: { ez: rc?.ez ?? 0, pn: rc?.pn ?? 0 },
+    };
+  }, [corrForm, model, effManual, vitrine, months, locks]);
+
+  const trfEdData = useMemo(() => {
+    if (!trfEd || !model || !vitrine) return null;
+    const from = months[trfEd.mi];
+    const to = addMonths(from, 1);
+    const out = drafts.transfers.find((t) => t.group === trfEd.group && t.from === from);
+    return {
+      meta: {
+        group: trfEd.group,
+        groupName: model.groupName.get(trfEd.group) ?? trfEd.group,
+        from,
+        fromShort: monthMeta(from).short,
+        to,
+        toShort: monthMeta(to).short,
+        toOutsideWindow: !months.includes(to),
+        ost: vitrine.groups.get(trfEd.group)?.[trfEd.mi]?.ost ?? null,
+      },
+      prefill: out && out.base != null && out.delta != null ? { base: out.base, delta: out.delta } : null,
+    };
+  }, [trfEd, model, vitrine, months, drafts]);
+
+  const trfFormData = useMemo(() => {
+    if (!trfForm || !trfFormFrom || !model || !savedWithBasis) return null;
+    const fromSel = trfFormFrom;
+    const active = (t: { group: string; from: string; to: string }): boolean =>
+      !drafts.cancels.some(
+        (c) => c.group === t.group && c.from === t.from && c.to === t.to,
+      ) &&
+      !drafts.transfers.some(
+        (dt) => dt.group === t.group && dt.from === t.from && dt.to === t.to,
+      );
+    const savedList: TrfListItem[] = savedWithBasis.transfers
+      .filter((t) => t.group === trfForm.group && (t.from === fromSel || t.to === fromSel))
+      .filter(active)
+      .map((t) => ({
+        key: `sv|${t.group}|${t.from}|${t.to}`,
+        from: t.from,
+        to: t.to,
+        mass: t.mass,
+        comp: t.comp,
+        basis: t.basis,
+        isDraft: false,
+      }));
+    const draftList: TrfListItem[] = drafts.transfers
+      .filter((t) => t.group === trfForm.group && (t.from === fromSel || t.to === fromSel))
+      .map((t) => ({
+        key: t.id,
+        from: t.from,
+        to: t.to,
+        mass: t.mass,
+        comp: t.comp,
+        basis: t.basis,
+        isDraft: true,
+      }));
+    return {
+      group: trfForm.group,
+      groupName: model.groupName.get(trfForm.group) ?? trfForm.group,
+      list: [...draftList, ...savedList],
+      pendingCancels: drafts.cancels
+        .filter((c) => c.group === trfForm.group)
+        .map((c) => ({ from: c.from, to: c.to })),
+    };
+  }, [trfForm, trfFormFrom, model, savedWithBasis, drafts]);
 
   const header = (
     <div className="fp-pghead">
@@ -202,7 +577,7 @@ export default function PlanOutputPage() {
     );
   }
 
-  if (!snapshot?.snapshot || !model || !vitrine) {
+  if (!snapshot?.snapshot || !model || !vitrine || !effManual) {
     return (
       <div className="fp-screen">
         <Stack gap="sm">
@@ -248,6 +623,11 @@ export default function PlanOutputPage() {
             </Group>
           </Alert>
         )}
+        <SaveFlowBanner
+          flow={saveFlow}
+          onRefresh={handleStaleRefresh}
+          onDismiss={() => setSaveFlow("idle")}
+        />
         <PlanToolbar
           tab={tab}
           onTabChange={setTab}
@@ -263,11 +643,12 @@ export default function PlanOutputPage() {
           onToggleMonth={toggleMonth}
           locks={locks}
           onToggleLock={toggleLock}
-          draftCount={draftCount}
-          onResetDrafts={() => toast("Черновиков нет — сбросывать нечего")}
-          onSave={() => toast("Запись входов — следующая часть окна 024")}
+          draftCount={draftsN}
+          onResetDrafts={() => setResetOpen(true)}
+          onSave={handleSave}
           onExport={() => toast("Выгрузка Excel — следующая часть окна 024")}
           canEdit
+          saving={saveFlow === "saving"}
         />
         {loading && (
           <Group gap="sm" mb="sm">
@@ -291,6 +672,15 @@ export default function PlanOutputPage() {
                 basisLabel={basisLabel}
                 snapshotId={snapshot.snapshot.capture_id}
                 todayShort={todayShort}
+                input={{
+                  drafts,
+                  editing,
+                  onCorrEdit: (key) => setEditing({ kind: "corr", ...key }),
+                  onCorrCommit: commitCorr,
+                  onInlineCancel: () => setEditing(null),
+                  onCorrForm: openCorrForm,
+                  onCorrRevert: revertCorr,
+                }}
               />
               <OutputTable
                 model={model}
@@ -300,6 +690,15 @@ export default function PlanOutputPage() {
                 ostCut={ostCut}
                 onOstCutChange={setOstCutOverride}
                 basisLabel={basisLabel}
+                input={{
+                  drafts,
+                  editing,
+                  onTrfEdit: (key) => setEditing({ kind: "trf", ...key }),
+                  onTrfCommit: commitTrf,
+                  onInlineCancel: () => setEditing(null),
+                  onTrfEditor: openTrfEditor,
+                  onTrfRevert: revertTrf,
+                }}
               />
               <BalancePanel vitrine={vitrine} />
             </>
@@ -308,17 +707,91 @@ export default function PlanOutputPage() {
               model={model}
               vitrine={vitrine}
               selected={selected}
-              manual={drafts}
+              manual={effManual}
               todayShort={todayShort}
             />
           )}
         </div>
-        {/* фильтры строк подключаются вместе с вводом (П.3): демо-панель прототипа
-            в продукт не входит (чек-лист I.16) */}
         <Badge variant="light" color="gray" style={{ alignSelf: "flex-start" }}>
-          экран в разработке: ввод черновиков, запись входов и экспорт Excel — следующие части окна 024
+          экран в разработке: запись входов и экспорт Excel — следующие части окна 024
         </Badge>
       </Stack>
+
+      {corrFormData && corrForm && (
+        <CorrectionFormModal
+          opened
+          onClose={() => setCorrForm(null)}
+          meta={corrFormData.meta}
+          current={corrFormData.current}
+          preview={corrFormData.preview}
+          onSubmit={(v, basis) => submitCorrForm(corrForm, v, basis)}
+        />
+      )}
+
+      {trfEdData && trfEd && (
+        <TransferEditorModal
+          opened
+          onClose={() => setTrfEd(null)}
+          onOpenList={() => openTrfForm(trfEd)}
+          meta={trfEdData.meta}
+          prefill={trfEdData.prefill}
+          onSubmit={(base, delta) => submitTrfEditor(trfEd, base, delta)}
+        />
+      )}
+
+      {trfFormData && trfForm && trfFormFrom && (
+        <TransferListModal
+          opened
+          onClose={() => setTrfForm(null)}
+          meta={{
+            group: trfFormData.group,
+            groupName: trfFormData.groupName,
+            months: months.map((m) => ({ key: m, label: monthMeta(m).label, short: monthMeta(m).short })),
+          }}
+          currentFrom={trfFormFrom}
+          list={trfFormData.list}
+          pendingCancels={trfFormData.pendingCancels}
+          onSubmit={(from, mass, basis) => submitTrfList(trfForm.group, from, mass, basis)}
+          onFromChange={setTrfFormFrom}
+          onRemoveDraft={(id) => {
+            setDrafts((d) => removeTransferDraft(d, id));
+            toast("Черновик переноса убран");
+          }}
+          onRevertSaved={(from, to) => {
+            setDrafts((d) => cancelSavedTransfer(d, trfForm.group, from, to));
+            toast("Черновик отката переноса (FR-031: новая правка)");
+          }}
+          onUncancel={(from, to) => {
+            setDrafts((d) => removeCancelDraft(d, trfForm.group, from, to));
+            toast("Откат отменён — перенос возвращён");
+          }}
+        />
+      )}
+
+      <Modal
+        opened={resetOpen}
+        onClose={() => setResetOpen(false)}
+        title="Сбросить черновики?"
+        trapFocus
+        closeOnEscape
+        returnFocus
+        size={440}
+      >
+        <Stack gap="sm">
+          <Text size="sm">
+            Будет сброшено черновиков: <b>{draftsN}</b>. Витрина вернётся к сохранённым входам
+            (снимок + declared). Действие нельзя отменить.
+          </Text>
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setResetOpen(false)}>
+              Отменить
+            </Button>
+            <Button color="red" onClick={resetDrafts}>
+              Сбросить
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
     </div>
   );
 }

@@ -13,6 +13,9 @@ import type { OrdersRowInput, Vitrine } from "./formulas";
 import { CellNum, CellText, cellCls } from "./Cells";
 import { CUT_W, COL_W, DIR_W, GROUP_W, GridTable, INPUT_W, Th, type ColumnDef } from "./GridTable";
 import { InfoMark } from "./GridTable";
+import { corrKey, type Drafts } from "./drafts";
+import { CorrCell, type EditingCell } from "./InputCells";
+import { draftBase } from "./model";
 
 const monthShort = (key: string): string => monthMeta(key).short;
 
@@ -31,6 +34,17 @@ export interface OrdersFilters {
   silver: boolean;
 }
 
+/** Управляющие пропсы ввода таблицы заказов (П.3): черновики + инлайн-клетка. */
+export interface OrdersInputProps {
+  drafts: Drafts;
+  editing: EditingCell | null;
+  onCorrEdit: (key: { direction: string; group: string; mi: number }) => void;
+  onCorrCommit: (key: { direction: string; group: string; mi: number }, v: number) => void;
+  onInlineCancel: () => void;
+  onCorrForm: (key: { direction: string; group: string; mi: number }) => void;
+  onCorrRevert: (key: { direction: string; group: string; mi: number }) => void;
+}
+
 interface OrdersTableProps {
   model: ScreenModel;
   vitrine: Vitrine;
@@ -42,6 +56,7 @@ interface OrdersTableProps {
   basisLabel: string;
   snapshotId: number | null;
   todayShort: string; // «19.11» — дата слепка для одномоментной колонки
+  input: OrdersInputProps;
 }
 
 type Row =
@@ -85,6 +100,7 @@ export function OrdersTable({
   basisLabel,
   snapshotId,
   todayShort,
+  input,
 }: OrdersTableProps) {
   const months = model.months;
   const shown = selected;
@@ -307,21 +323,48 @@ export function OrdersTable({
         } else if (f === "zu") {
           cells.push(<CellNum key={`zu-${mi}`} v={c.zu} sep={first} tip={`Факт утверждённых заказов, слепок #${snapshotId}`} />);
         } else if (f === "km") {
-          cells.push(
-            <div
-              key={`km-${mi}`}
-              className={cellCls("fp-td", first && "gsep", isSilver && "locked")}
-              data-tip={isSilver ? "Серебро-строка: ввод корректировки заблокирован (вопрос Q4 спеки)" : "Коррект ручная — ввод в клетке появится в следующая часть окна 024"}
-            >
-              {isSilver ? (
-                "—"
-              ) : (
-                <button type="button" className="fp-cellbtn" disabled aria-label="Корректировка: ввод — следующая часть окна 024">
-                  <span style={{ opacity: 0.6 }}>ввести…</span>
-                </button>
-              )}
-            </div>,
-          );
+          if (isSilver) {
+            cells.push(
+              <div
+                key={`km-${mi}`}
+                className={cellCls("fp-td", "locked", first && "gsep")}
+                data-tip="Серебро-строка: ввод корректировки заблокирован (вопрос Q4 спеки)"
+              >
+                —
+              </div>,
+            );
+          } else {
+            const key = { direction: row.direction, group: row.group, mi };
+            const month = months[mi];
+            const isEditing =
+              input.editing?.kind === "corr" &&
+              input.editing.direction === row.direction &&
+              input.editing.group === row.group &&
+              input.editing.mi === mi;
+            const draft =
+              input.drafts.corrections.find((dc) =>
+                corrKey(dc.direction, dc.group, dc.month) === corrKey(row.direction, row.group, month),
+              ) ?? null;
+            const savedValue = draftBase(model, row.direction, row.group, month);
+            cells.push(
+              <CorrCell
+                key={`km-${mi}`}
+                sep={first}
+                editing={isEditing}
+                value={c.km}
+                oldValue={savedValue}
+                draft={draft}
+                ariaLabel={`Корректировка объёма заказов · ${row.direction} × ${
+                  model.groupName.get(row.group) ?? row.group
+                } · ${monthMeta(month).label}${c.km == null ? " · не задано" : ` · ${fmt(c.km)} г`}`}
+                onEdit={() => input.onCorrEdit(key)}
+                onCommit={(v) => input.onCorrCommit(key, v)}
+                onCancel={input.onInlineCancel}
+                onOpenForm={() => input.onCorrForm(key)}
+                onRevert={() => input.onCorrRevert(key)}
+              />,
+            );
+          }
         } else if (f === "ez") {
           cells.push(
             <CellNum

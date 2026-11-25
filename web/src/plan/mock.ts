@@ -8,6 +8,7 @@
 //   localStorage.setItem('fp_mock_screen', '1') и перезагрузка.
 
 import type {
+  DeclaredAuditItem,
   DeclaredCorrectionItem,
   DeclaredTransferItem,
   FactItem,
@@ -323,4 +324,82 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
     }));
   }
   return snapshot;
+}
+
+/** DEV-ONLY: мок аудита declared-входов — основания сохранённых строк снимка
+ *  (тултипы стр. 2 и тултипы черновиков в мок-режиме). Свежие первыми; у ключа
+ *  «Сети 00002» две записи — свежая задаёт основание действующей строки. */
+export function mockDeclaredAudit(monthsList: string[]): DeclaredAuditItem[] {
+  const a = (i: number): string => monthsList[i] ?? addMonths(monthsList[0], i);
+  const rows: DeclaredAuditItem[] = [];
+  const put = (o: Omit<DeclaredAuditItem, "loaded_by"> & { who: string }): void => {
+    const { who, ...rest } = o;
+    rows.push({ ...rest, loaded_by: who });
+  };
+  put({
+    batch_id: 614,
+    period: a(2),
+    request_period: a(2),
+    direction_code: "Сети",
+    analytic_group_code: "00002",
+    old_mass_g: "-8000.000",
+    new_mass_g: "-12000.000",
+    external_ref: "Сети: приоритезация января, согласовано ПДО 18.11",
+    reverts_batch_id: null,
+    loaded_at: "2026-11-18T14:20:00",
+    who: "ivanova",
+  });
+  put({
+    batch_id: 612,
+    period: a(2),
+    request_period: a(2),
+    direction_code: "Сети",
+    analytic_group_code: "00002",
+    old_mass_g: null,
+    new_mass_g: "-8000.000",
+    external_ref: "Сети: снижение Утв по письму от 12.11",
+    reverts_batch_id: null,
+    loaded_at: "2026-11-12T10:05:00",
+    who: "ivanova",
+  });
+  put({
+    batch_id: 615,
+    period: a(3),
+    request_period: a(3),
+    direction_code: "Розница",
+    analytic_group_code: "00005",
+    old_mass_g: null,
+    new_mass_g: "8500.000",
+    external_ref: "Розница: акция «Ювелирный экспресс», согласовано 19.11",
+    reverts_batch_id: null,
+    loaded_at: "2026-11-19T09:30:00",
+    who: "petrov",
+  });
+  put({
+    batch_id: 620,
+    period: a(2),
+    request_period: a(1),
+    direction_code: "Итого",
+    analytic_group_code: "00005",
+    old_mass_g: null,
+    new_mass_g: "85000.000",
+    external_ref: "Цепи: недовыпуск участка литья (брак форм)",
+    reverts_batch_id: null,
+    loaded_at: "2026-11-17T11:00:00",
+    who: "pdo",
+  });
+  put({
+    batch_id: 621,
+    period: a(3),
+    request_period: a(2),
+    direction_code: "Итого",
+    analytic_group_code: "00002",
+    old_mass_g: null,
+    new_mass_g: "40000.000",
+    external_ref: "Массовка: перенос запуска на январь (ПДО)",
+    reverts_batch_id: null,
+    loaded_at: "2026-11-16T16:40:00",
+    who: "pdo",
+  });
+  return rows;
 }

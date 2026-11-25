@@ -25,6 +25,7 @@ import {
   type Vitrine,
 } from "./formulas";
 import { compareMonths } from "./months";
+import { effectiveManual, type Drafts } from "./drafts";
 
 /** Витрина (имя PQ) → код dict_plan_direction — для записи входов (Р-8). */
 const VITRINE_TO_CODE: Record<string, string> = {
@@ -39,7 +40,7 @@ const VITRINE_TO_CODE: Record<string, string> = {
 };
 
 /** Код dict_plan_direction → имя направления витрины (обратный канон). */
-const CODE_TO_VITRINE: Record<string, string> = Object.fromEntries(
+export const CODE_TO_VITRINE: Record<string, string> = Object.fromEntries(
   Object.entries(VITRINE_TO_CODE).map(([name, code]) => [code, name]),
 );
 
@@ -230,12 +231,8 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
 }
 
 /** Витрина экрана: сохранённые входы + черновики поверх (черновики после — перекрывают). */
-export function computeVitrine(model: ScreenModel, manual: ManualInputs, locks: boolean[]): Vitrine {
-  const combined: ManualInputs = {
-    corrections: [...model.savedManual.corrections, ...manual.corrections],
-    transfers: [...model.savedManual.transfers, ...manual.transfers],
-  };
-  return computeAll(model.input, combined, locks);
+export function computeVitrine(model: ScreenModel, drafts: Drafts, locks: boolean[]): Vitrine {
+  return computeAll(model.input, effectiveManual(model.savedManual, drafts), locks);
 }
 
 /** Действующее значение ключа черновика: базовое (снимок) либо черновик. */

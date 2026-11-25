@@ -12,6 +12,7 @@ import { monthMeta } from "./months";
 import type { ScreenModel } from "./model";
 import { cellCls } from "./Cells";
 import { GridTable, GROUP_W_WIDE, Th, type ColumnDef, InfoMark } from "./GridTable";
+import { JsTip, type JsTipAnchorProps } from "./JsTip";
 
 const monthShort = (key: string): string => monthMeta(key).short;
 
@@ -141,6 +142,25 @@ export function CmpTable({ model, vitrine, selected, manual, todayShort }: CmpTa
       const izg = god != null ? r2(last - god) : null;
       const izd = r2(pz - last);
       const lines = tipLines(manual, group, gold, month);
+      const noLinesTip =
+        group == null
+          ? "Изменения по направлениям и переносы с комментарием — нет"
+          : `Изм от «${todayShort}» = срез заявок − Оперативный. Изменений с комментарием нет`;
+      const izdCell = (p: Partial<JsTipAnchorProps> = {}) => (
+        <div
+          className={cellCls("fp-td", "num", "gsep")}
+          style={{ color: izd < 0 ? "var(--fp-danger)" : "var(--fp-ok)", fontWeight: 600 }}
+          tabIndex={0}
+          aria-label={`Изм от «${todayShort}»${
+            lines ? `: ${lines.replace(/\n/g, "; ")}` : " — изменений с комментарием нет"
+          }`}
+          data-tip={lines ? undefined : noLinesTip}
+          {...p}
+        >
+          {fmt(izd)}
+          {lines ? " ◆" : ""}
+        </div>
+      );
       cells.push(
         <div
           key={`god-${mi}`}
@@ -160,15 +180,13 @@ export function CmpTable({ model, vitrine, selected, manual, todayShort }: CmpTa
         >
           {fmt(izg)}
         </div>,
-        <div
-          key={`izd-${mi}`}
-          className={cellCls("fp-td", "num", "gsep")}
-          style={{ color: izd < 0 ? "var(--fp-danger)" : "var(--fp-ok)", fontWeight: 600 }}
-          data-tip={lines ? lines : `Изм от «${todayShort}» = срез заявок − Оперативный. Изменений с комментарием нет`}
-        >
-          {fmt(izd)}
-          {lines ? " ◆" : ""}
-        </div>,
+        lines ? (
+          <JsTip key={`izd-${mi}`} content={<div className="fp-jt-lines">{lines}</div>}>
+            {(p) => izdCell(p)}
+          </JsTip>
+        ) : (
+          izdCell()
+        ),
       );
     });
     return cells;

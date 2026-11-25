@@ -454,3 +454,210 @@ export async function downloadPlanTemplate(planKind: string, indicator: string):
   const p = new URLSearchParams({ plan_kind: planKind, indicator });
   await fetchAndDownload(`${API}/plan-output/template?${p.toString()}`, "shablon.xlsx");
 }
+
+// ─── План выпуска: экран «Планирование» (Э2-1, окно 024) ─────────────────────────
+
+/** Метаданные версии плана (агрегирующий GET отдаёт их в basis.versions/annual_batch). */
+export interface PlanBatchInfo {
+  load_batch_id: number;
+  loaded_at: string;
+  param_year: number;
+  param_plan_kind: string;
+  as_of: string | null;
+  source_file: string;
+  capture_id: number | null;
+}
+
+/** Слепок-основа (последний принятый summary): основа среза и будущей записи (F18). */
+export interface SnapshotInfo {
+  capture_id: number;
+  as_of: string;
+  row_count: number;
+  grain: string;
+}
+
+export interface DirectionRef {
+  channel: string;
+  name: string;
+}
+
+export interface GroupRef {
+  code: string;
+  name: string;
+  metal: string;
+}
+
+/** Факт слепка: сумма mass_g по (направление × группа × месяц × вид). */
+export interface FactItem {
+  direction: string;
+  analytic_group_code: string;
+  period: string;
+  source_code: string;
+  mass_g: string;
+}
+
+/** Действующая корректировка (period = request_period, оси совпадают). */
+export interface DeclaredCorrectionItem {
+  direction_code: string;
+  analytic_group_code: string;
+  period: string;
+  mass_g: string;
+}
+
+/** Действующий перенос: request_period = X (исходящий), period = X+1 (приходящий). */
+export interface DeclaredTransferItem {
+  direction_code: string;
+  analytic_group_code: string;
+  period: string;
+  request_period: string;
+  mass_g: string;
+}
+
+export interface PlanRowItem {
+  direction_code: string;
+  analytic_group_code: string;
+  period: string;
+  mass_g: string;
+}
+
+/** Согласованный снимок операндов экрана (GET /planning/release-plan, REQ-2).
+ *  Массы — строками: масштаб — часть контракта мер (захват/входы — 3 знака, план — 2). */
+export interface ReleasePlanSnapshot {
+  snapshot: SnapshotInfo | null;
+  window: string[];
+  basis: { selected: PlanBatchInfo | null; versions: PlanBatchInfo[] };
+  annual_batch: PlanBatchInfo | null;
+  directions: DirectionRef[];
+  groups: GroupRef[];
+  facts: FactItem[];
+  declared_current: DeclaredCorrectionItem[];
+  transfers: DeclaredTransferItem[];
+  basis_plan: PlanRowItem[];
+  annual_plan: PlanRowItem[];
+}
+
+export interface ReleasePlanParams {
+  start?: string;
+  horizon?: number;
+  basis_batch_id?: number;
+}
+
+/** Снимок операндов на окно: одна сессия чтения, один ответ. */
+export async function getReleasePlan(params: ReleasePlanParams = {}): Promise<ReleasePlanSnapshot> {
+  const p = new URLSearchParams();
+  if (params.start) p.set("start", params.start);
+  if (params.horizon != null) p.set("horizon", String(params.horizon));
+  if (params.basis_batch_id != null) p.set("basis_batch_id", String(params.basis_batch_id));
+  const qs = p.toString();
+  return apiGet<ReleasePlanSnapshot>(`${API}/planning/release-plan${qs ? `?${qs}` : ""}`);
+}
+
+/** Строка аудита declared-входов (история правок ключа): old NULL = первая правка. */
+export interface DeclaredAuditItem {
+  batch_id: number;
+  period: string;
+  request_period: string;
+  direction_code: string;
+  analytic_group_code: string;
+  old_mass_g: string | null;
+  new_mass_g: string;
+  external_ref: string;
+  reverts_batch_id: number | null;
+  loaded_at: string;
+  loaded_by: string;
+}
+
+export interface DeclaredAuditQuery {
+  period?: string;
+  request_period?: string;
+  direction_code?: string;
+  analytic_group_code?: string;
+  limit?: number;
+}
+
+/** История правок полного ключа — для дровера в форме корректировки/переноса. */
+export async function getDeclaredAudit(
+  query: DeclaredAuditQuery = {},
+): Promise<{ items: DeclaredAuditItem[]; total: number; limit: number; offset: number }> {
+  const p = new URLSearchParams();
+  if (query.period) p.set("period", query.period);
+  if (query.request_period) p.set("request_period", query.request_period);
+  if (query.direction_code) p.set("direction_code", query.direction_code);
+  if (query.analytic_group_code) p.set("analytic_group_code", query.analytic_group_code);
+  if (query.limit != null) p.set("limit", String(query.limit));
+  const qs = p.toString();
+  return apiGet(`${API}/declared-inputs/audit${qs ? `?${qs}` : ""}`);
+}
+
+/** Строка пачки записи входов: DeclaredRowIn окна 019 (масса — строкой с 3 знаками). */
+export interface DeclaredRowIn {
+  period: string;
+  request_period: string;
+  direction_code: string;
+  analytic_group_code: string;
+  mass_g: string;
+  origin: "manual";
+  capture_id: number;
+  load_batch_id: number;
+  external_ref: string;
+}
+
+export interface DeclaredLoadPayload {
+  client_ref: string;
+  rows: DeclaredRowIn[];
+}
+
+export interface DeclaredLoadAccepted {
+  batch_id: number;
+  created: boolean;
+  client_ref: string;
+  row_count: number;
+  status: string;
+  loaded_at: string;
+  loaded_by: string;
+}
+
+/** 409 записи входов: stale_basis (базис сменился) или client_ref_conflict. */
+export class DeclaredConflictError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+    readonly freshOperands?: unknown,
+  ) {
+    super(message);
+    this.name = "DeclaredConflictError";
+  }
+}
+
+/**
+ * Записать пачку входов (POST /declared-inputs/load). 409 разбирается структурно:
+ * apiPost отдаёт текст без кода, а экрану нужны ветки stale_basis / client_ref_conflict.
+ * Идемпотентный повтор (тот же client_ref и тело) возвращает существующую версию.
+ */
+export async function postDeclaredLoad(
+  payload: DeclaredLoadPayload,
+): Promise<DeclaredLoadAccepted> {
+  const r = await fetch(`${API}/declared-inputs/load`, {
+    method: "POST",
+    headers: authHeaders(true),
+    body: JSON.stringify(payload),
+  });
+  if (r.status === 401) {
+    clearToken();
+    window.location.href = "/login";
+    throw new Error("Требуется вход");
+  }
+  if (r.status === 409) {
+    const data = (await r.json().catch(() => null)) as {
+      detail?: { code?: string; detail?: string; fresh_operands?: unknown };
+    } | null;
+    const detail = data?.detail ?? {};
+    throw new DeclaredConflictError(
+      typeof detail.detail === "string" ? detail.detail : "Конфликт записи входов",
+      detail.code ?? "unknown",
+      detail.fresh_operands,
+    );
+  }
+  if (!r.ok) throw new Error(await errorText(r));
+  return (await r.json()) as DeclaredLoadAccepted;
+}

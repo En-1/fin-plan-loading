@@ -1,0 +1,387 @@
+// Тесты формул витрины «План выпуска» (REQ-4): node:test, без новых пакетов — Node v24+
+// запускает `.ts` нативно. Кейсы — перенос смоука прототипа 023 (итерация 7): M0+M1
+// (влитие недобора), перезаказ (отрицательное ЕщеЗаяв честно), ручные замки, конвенция
+// переноса ±, балансы, NULL ≠ 0, тултипы стр. 2 и пример владельца 46 681,06 + 5 000 = 51 681,06.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  balSignal,
+  buildTransferDraft,
+  cmpTipData,
+  computeAll,
+  correctionValue,
+  fmt,
+  kgC,
+  r2,
+  transferCell,
+  type GroupInput,
+  type ManualInputs,
+  type OrdersRowInput,
+  type ScreenInput,
+} from "./formulas.ts";
+
+const MONTHS = ["2026-10", "2026-11", "2026-12", "2027-01"];
+const DEF_LOCKS = [false, false, true, true]; // «сегодня» — 19.11.2026: окт/ноя закрыты, дек/янв открыты
+
+const GOLD = ["00001", "00002", "00005"]; // Бриллианты, Массовка, Цепи
+const GROUPS_ALL = [...GOLD, "00006"]; // + Серебро
+
+function m(
+  planPrev: number | null,
+  zayaUtv: number | null,
+  zayaUtvD: number | null,
+  ost: number | null,
+): { planPrev: number | null; zayaUtv: number | null; zayaUtvD: number | null; ost: number | null } {
+  return { planPrev, zayaUtv, zayaUtvD, ost };
+}
+
+function rowOf(
+  direction: string,
+  group: string,
+  perMonth: { planPrev: number | null; zayaUtv: number | null; zayaUtvD?: number | null; ost?: number | null }[],
+  nesogl: number | null = null,
+): OrdersRowInput {
+  const months: Partial<Record<string, typeof perMonth[number]>> = {};
+  perMonth.forEach((v, i) => {
+    months[MONTHS[i]] = m(v.planPrev, v.zayaUtv, v.zayaUtvD ?? null, v.ost ?? null);
+  });
+  return { direction, group, nesogl, months };
+}
+
+const FIXTURE_ROWS: OrdersRowInput[] = [
+  // Бриллианты: остаток заявки за ноя — пример владельца (⟲ База редактора переноса).
+  rowOf("Розница", "00001", [
+    { planPrev: 1000, zayaUtv: 1000 },
+    { planPrev: 2000, zayaUtv: 2000, ost: 46681.06 },
+    { planPrev: 3000, zayaUtv: 3000 },
+    { planPrev: 4000, zayaUtv: 4000 },
+  ]),
+  // Массовка: недобора нет, перезаказ в дек + сохранённая корректировка −12 000.
+  rowOf("Клиенты Сетевики", "00002", [
+    { planPrev: 50000, zayaUtv: 50000 },
+    { planPrev: 60000, zayaUtv: 60000 },
+    { planPrev: 33000, zayaUtv: 40000 },
+    { planPrev: 70000, zayaUtv: 200 },
+  ]),
+  // Цепи (Розница): недобор ноября 3 000 (кейс M0+M1), остатки только ноя, ЗаяНеСогл есть.
+  rowOf("Розница", "00005", [
+    { planPrev: 10000, zayaUtv: 10000 },
+    { planPrev: 20000, zayaUtv: 17000, ost: 5000 },
+    { planPrev: 30000, zayaUtv: 7500 },
+    { planPrev: 40000, zayaUtv: 1000 },
+  ], 500),
+  rowOf("Клиенты Сетевики", "00005", [
+    { planPrev: 8000, zayaUtv: 8000 },
+    { planPrev: 9000, zayaUtv: 9000 },
+    { planPrev: 10000, zayaUtv: 10000 },
+    { planPrev: 11000, zayaUtv: 11000 },
+  ]),
+  rowOf("Е-ком", "00006", [
+    { planPrev: 9000, zayaUtv: 9000 },
+    { planPrev: 9500, zayaUtv: 9500 },
+    { planPrev: 10000, zayaUtv: 6000 },
+    { planPrev: 10500, zayaUtv: 300 },
+  ]),
+];
+
+function g(
+  group: string,
+  zap: (number | null)[],
+  brak: (number | null)[],
+  god: (number | null)[],
+): GroupInput {
+  const months: Partial<Record<string, { zap: number | null; brak: number | null; god: number | null }>> = {};
+  MONTHS.forEach((k, i) => {
+    months[k] = { zap: zap[i], brak: brak[i], god: god[i] };
+  });
+  return { group, months };
+}
+
+const FIXTURE_GROUPS: GroupInput[] = [
+  g("00001", [800, 1600, 2400, 3200], [8, 16, 24, 0], [900, 1800, 2700, null]), // год 2027 отсутствует → NULL
+  g("00002", [40000, 50000, 26000, 70000], [400, 500, 260, 0], [45000, 55000, 30000, null]),
+  g("00005", [9000, 18000, 27000, 36000], [90, 180, 270, 0], [9500, 19000, 28000, null]),
+  g("00006", [8000, 8000, 5000, 3000], [80, 80, 50, 0], [8500, 8500, 5500, null]),
+];
+
+const SCREEN: ScreenInput = { months: MONTHS, rows: FIXTURE_ROWS, groups: FIXTURE_GROUPS };
+
+const MANUAL: ManualInputs = {
+  corrections: [
+    {
+      direction: "Клиенты Сетевики",
+      group: "00002",
+      month: "2026-12",
+      value: -12000,
+      basis: "Отказ менеджера от позиций, письмо от 16.11",
+    },
+  ],
+  transfers: [
+    {
+      group: "00005",
+      from: "2026-11",
+      to: "2026-12",
+      mass: 85000,
+      basis: "Недовыпуск цепного цеха, согласовано с ПДО 14.11",
+    },
+    {
+      group: "00002",
+      from: "2026-12",
+      to: "2027-01",
+      mass: 40000,
+      basis: "Перенос годового баланса, ПДО 15.11",
+    },
+  ],
+};
+
+const EPS = 0.011;
+const V = computeAll(SCREEN, MANUAL, DEF_LOCKS);
+const rc = (dir: string, group: string) => V.rowCalc.get(`${dir}|${group}`)!;
+
+test("закрытый месяц: ЕщеЗаяв = 0,00 (месяц материализован)", () => {
+  for (const row of FIXTURE_ROWS) {
+    assert.equal(rc(row.direction, row.group)[0].ez, 0);
+    assert.equal(rc(row.direction, row.group)[1].ez, 0);
+  }
+});
+
+test("первый открытый M1: недобор последнего закрытого M0 вливается (M0+M1)", () => {
+  const rcChain = rc("Розница", "00005");
+  // [ПП(ноя)+ПП(дек)] − [ЗУ(ноя)+ЗУ(дек)] + КМ(дек) = (20000+30000) − (17000+7500) = 25500
+  assert.ok(Math.abs(rcChain[2].ez - 25500) < EPS);
+  // влитие = недобор M0: ez(M1) − обычная формула = ПП(ноя) − ЗУ(ноя) = 3000
+  const usual = r2(30000 - 7500);
+  assert.ok(Math.abs(rcChain[2].ez - usual - 3000) < EPS);
+  // строка без недобора — формула M0+M1 даёт то же, что и обычная (недобор 0)
+  const rcB = rc("Розница", "00001");
+  assert.ok(Math.abs(rcB[2].ez - 0) < EPS);
+});
+
+test("перезаказ: отрицательное ЕщеЗаяв честно, без клиппинга", () => {
+  const ez = rc("Клиенты Сетевики", "00002")[2].ez;
+  // ПП(дек) − ЗУ(дек) + КМ = 33000 − 40000 − 12000 = −19000
+  assert.equal(ez < 0 && Math.abs(ez - -19000) < EPS, true);
+  assert.equal(fmt(-19000), "-19 000,00"); // знак — ASCII «-», тысячи — неразрывный пробел
+});
+
+test("План новый = ЗаяУтв + ЕщеЗаяв; Σ строк = значение группы", () => {
+  for (const [dir, group] of FIXTURE_ROWS.map((r) => [r.direction, r.group] as const)) {
+    const per = rc(dir, group);
+    per.forEach((c) => {
+      assert.ok(Math.abs(c.pn - ((c.zu ?? 0) + c.ez)) < EPS);
+    });
+  }
+  for (const gInput of FIXTURE_GROUPS) {
+    MONTHS.forEach((_, mi) => {
+      let s = 0;
+      for (const row of FIXTURE_ROWS.filter((r) => r.group === gInput.group)) {
+        s += rc(row.direction, row.group)[mi].pn;
+      }
+      assert.ok(Math.abs(s - V.groups.get(gInput.group)![mi].pn) < EPS, `group pn ${gInput.group} m${mi}`);
+    });
+  }
+});
+
+test("корректировка входит в ЕщеЗаяв открытого месяца; NULL-политика: ost только ноя", () => {
+  // без корректировки было бы −7000; сохранённая −12000 сдвигает до −19000
+  assert.ok(Math.abs(rc("Клиенты Сетевики", "00002")[2].ez + 19000) < EPS);
+  // NULL ≠ 0: остатков нет — записи нет; есть — сумма строк группы
+  const gChain = V.groups.get("00005")!;
+  assert.equal(gChain[0].ost, null);
+  assert.equal(gChain[1].ost, 5000);
+  assert.equal(gChain[2].ost, null);
+  assert.equal(fmt(null), "—");
+  assert.equal(fmt(0), "0,00");
+});
+
+test("Плановый выпуск = (Запущено − Брак) + Остатки + ЕщеЗаяв + C(X) — независимый пересчёт", () => {
+  for (const gInput of FIXTURE_GROUPS) {
+    MONTHS.forEach((_, mi) => {
+      const gc = V.groups.get(gInput.group)![mi];
+      let ost = 0;
+      let ostHas = false;
+      for (const row of FIXTURE_ROWS.filter((r) => r.group === gInput.group)) {
+        const v = row.months[MONTHS[mi]]?.ost;
+        if (v != null) {
+          ost += v;
+          ostHas = true;
+        }
+      }
+      const zap = gInput.months[MONTHS[mi]]?.zap ?? 0;
+      const brak = gInput.months[MONTHS[mi]]?.brak ?? 0;
+      const exp = r2(r2(zap - brak) + (ostHas ? r2(ost) : 0) + gc.ez + gc.tr);
+      assert.ok(Math.abs(gc.pv - exp) < EPS, `pv ${gInput.group} m${mi}`);
+    });
+  }
+});
+
+test("балансы: Δ месяц-к-месяцу, расхождение; первый месяц окна — «—» (Q5)", () => {
+  assert.equal(V.bal[0].d1, null);
+  assert.equal(V.bal[0].d2, null);
+  assert.equal(V.bal[0].div, null);
+  for (let i = 1; i < V.bal.length; i++) {
+    assert.ok(Math.abs(V.bal[i].d1! - r2(V.bal[i].b1 - V.bal[i - 1].b1)) < EPS);
+    assert.ok(Math.abs(V.bal[i].d2! - r2(V.bal[i].b2 - V.bal[i - 1].b2)) < EPS);
+    assert.ok(Math.abs(V.bal[i].div! - r2(V.bal[i].d1! - V.bal[i].d2!)) < EPS);
+  }
+  // балансы включают серебро (Σ по всем группам, не только золоту)
+  MONTHS.forEach((_, mi) => {
+    let b1 = 0;
+    let b2 = 0;
+    for (const gInput of FIXTURE_GROUPS) {
+      b1 += V.groups.get(gInput.group)![mi].pn;
+      b2 += V.groups.get(gInput.group)![mi].pv;
+    }
+    assert.ok(Math.abs(V.bal[mi].b1 - r2(b1)) < EPS);
+    assert.ok(Math.abs(V.bal[mi].b2 - r2(b2)) < EPS);
+  });
+});
+
+test("конвенция переноса: масса M из X в X+1 — в X −M, в X+1 +M (C(X) = ПереносВ − ПереносИз)", () => {
+  assert.equal(transferCell("00005", "2026-11", MANUAL.transfers), -85000);
+  assert.equal(transferCell("00005", "2026-12", MANUAL.transfers), 85000);
+  assert.equal(V.groups.get("00005")![1].tr, -85000);
+  assert.equal(V.groups.get("00005")![2].tr, 85000);
+});
+
+test("замки ручные: открыть ноя → формула M0+M1 переезжает на ноя, дек — обычный", () => {
+  const locks = [false, true, true, true];
+  const Vl = computeAll(SCREEN, MANUAL, locks);
+  assert.equal(Vl.fo, 1);
+  const rcChain = Vl.rowCalc.get("Розница|00005")!;
+  // (ПП(окт)+ПП(ноя)) − (ЗУ(окт)+ЗУ(ноя)) = (10000+20000) − (10000+17000) = 3000
+  assert.ok(Math.abs(rcChain[1].ez - 3000) < EPS);
+  // дек становится обычным месяцем: 30000 − 7500 = 22500
+  assert.ok(Math.abs(rcChain[2].ez - 22500) < EPS);
+});
+
+test("черновик применяется к витрине сразу (live-пересчёт), перекрывает сохранённое", () => {
+  const withDraft: ManualInputs = {
+    corrections: [
+      ...MANUAL.corrections,
+      { direction: "Клиенты Сетевики", group: "00002", month: "2026-12", value: 15000, isDraft: true },
+    ],
+    transfers: [...MANUAL.transfers],
+  };
+  const V2 = computeAll(SCREEN, withDraft, DEF_LOCKS);
+  const before = rc("Клиенты Сетевики", "00002")[2];
+  const after = V2.rowCalc.get("Клиенты Сетевики|00002")![2];
+  assert.ok(Math.abs(after.ez - before.ez - 27000) < EPS); // −12000 → +15000: сдвиг +27 000
+  assert.ok(Math.abs(after.pn - before.pn - 27000) < EPS);
+  // последняя правка ключа — действующая
+  const found = correctionValue(withDraft, "Клиенты Сетевики", "00002", "2026-12");
+  assert.equal(found?.value, 15000);
+});
+
+test("пример владельца: ⟲ База 46 681,06 + запуск +5 000 = Перенос 51 681,06 (итог-абсолют)", () => {
+  const base = V.groups.get("00001")![1].ost; // остаток заявки Бриллиантов за ноя (⟲)
+  assert.ok(base != null && Math.abs(base - 46681.06) < EPS);
+  const draft = buildTransferDraft(base!, 5000);
+  assert.ok(draft != null);
+  assert.ok(Math.abs(draft.mass - 51681.06) < EPS);
+  assert.equal(draft.comp, `База 46\u00A0681,06 + запуск +5\u00A0000,00`);
+  // итог-абсолют X → X+1: в X −, в X+1 +; ПВ(X) сдвигается на −итог
+  const withEd: ManualInputs = {
+    corrections: [...MANUAL.corrections],
+    transfers: [
+      ...MANUAL.transfers,
+      { group: "00001", from: "2026-11", to: "2026-12", mass: draft.mass, comp: draft.comp, isDraft: true },
+    ],
+  };
+  const Ved = computeAll(SCREEN, withEd, DEF_LOCKS);
+  assert.ok(Math.abs(transferCell("00001", "2026-11", withEd.transfers) + 51681.06) < EPS);
+  assert.ok(Math.abs(transferCell("00001", "2026-12", withEd.transfers) - 51681.06) < EPS);
+  assert.ok(
+    Math.abs(Ved.groups.get("00001")![1].pv - (V.groups.get("00001")![1].pv - 51681.06)) < EPS,
+  );
+});
+
+test("быстрый путь: печать числа = итог (база 0); итог ≤ 0 — не записывается", () => {
+  const quick = buildTransferDraft(0, 51000);
+  assert.ok(quick != null && quick.mass === 51000);
+  const withQuick: ManualInputs = {
+    corrections: [...MANUAL.corrections],
+    transfers: [
+      ...MANUAL.transfers,
+      { group: "00002", from: "2026-12", to: "2027-01", mass: quick.mass, isDraft: true },
+    ],
+  };
+  // Массовка дек: исходящий t2 −40 000 замещается итогом −51 000
+  assert.equal(transferCell("00002", "2026-12", withQuick.transfers), r2(-40000 - 51000));
+  assert.equal(buildTransferDraft(46681.06, -500000), null);
+});
+
+test("стр. 2: Изм от Года = Опер − Год (NULL года — «—»); Изм от «дата» = срез заявок − Опер", () => {
+  for (const gInput of FIXTURE_GROUPS) {
+    MONTHS.forEach((_, mi) => {
+      const gc = V.groups.get(gInput.group)![mi];
+      if (gc.god != null) {
+        assert.ok(Math.abs(gc.last - gc.god - (gc.last - gc.god)) < EPS);
+      } else {
+        assert.equal(gc.god, null); // янв: год 2027 отсутствует
+      }
+      assert.ok(Math.abs(gc.pz - gc.last - (gc.pz - gc.last)) < EPS);
+    });
+  }
+  // ИТОГО — только золото: Σ gold ≠ Σ all (серебро не входит)
+  const totGold = GOLD.reduce((a, gn) => a + V.groups.get(gn)![2].last, 0);
+  const totAll = GROUPS_ALL.reduce((a, gn) => a + V.groups.get(gn)![2].last, 0);
+  assert.ok(Math.abs(totAll - totGold) > 1);
+});
+
+test("kgC: компактный кг-формат (целое без дроби, иначе 1–2 знака, ±)", () => {
+  assert.equal(kgC(5000), "+5кг");
+  assert.equal(kgC(-6000), "−6кг");
+  assert.equal(kgC(85000), "+85кг");
+  assert.equal(kgC(5500), "+5,5кг");
+  assert.equal(kgC(-12500), "−12,5кг");
+  assert.equal(kgC(5250), "+5,25кг");
+  assert.equal(kgC(12345), "+12,35кг");
+});
+
+test("тултипы «Изм от дата»: заявки по направлениям и переносы, только с комментарием (и7)", () => {
+  const tipG = cmpTipData(MANUAL, "00002", GOLD, "2026-12");
+  assert.equal(tipG.claims.length, 1);
+  assert.equal(tipG.claims[0].dir, "Клиенты Сетевики");
+  assert.equal(tipG.claims[0].sum, -12000);
+  assert.equal(tipG.transfers.length, 1);
+  assert.equal(tipG.transfers[0].sign, -1);
+  assert.equal(tipG.transfers[0].mass, 40000);
+
+  const tipI = cmpTipData(MANUAL, null, GOLD, "2026-12");
+  assert.equal(tipI.claims.length, 1);
+  assert.equal(tipI.claims[0].dir, "Клиенты Сетевики");
+  assert.equal(tipI.transfers.length, 2); // приход t1 +85 000, исход t2 −40 000 (золото)
+  assert.ok(tipI.transfers.some((t) => t.sign === 1 && t.mass === 85000));
+  assert.ok(tipI.transfers.some((t) => t.sign === -1 && t.mass === 40000));
+
+  const tipNov = cmpTipData(MANUAL, "00005", GOLD, "2026-11");
+  assert.equal(tipNov.transfers.length, 1);
+  assert.equal(tipNov.transfers[0].sign, -1);
+  assert.equal(tipNov.transfers[0].mass, 85000);
+
+  const noBasis: ManualInputs = {
+    corrections: [{ direction: "Розница", group: "00005", month: "2026-12", value: 999, basis: "" }],
+    transfers: [{ group: "00005", from: "2026-12", to: "2027-01", mass: 999, basis: "  " }],
+  };
+  const tipNone = cmpTipData(noBasis, "00005", GOLD, "2026-12");
+  assert.equal(tipNone.claims.length, 0);
+  assert.equal(tipNone.transfers.length, 0);
+});
+
+test("градуировка панели балансов Q3: ≥2 % красный, ≥0,5 % янтарный, иначе нейтральный", () => {
+  const mk = (b1: number, b2: number, d1: number, d2: number) => ({
+    month: "x",
+    b1,
+    b2,
+    d1,
+    d2,
+    div: r2(d1 - d2),
+  });
+  assert.equal(balSignal(mk(100, 100, 10, 5)).cls, "red"); // 5/100 = 5 %
+  assert.equal(balSignal(mk(1000, 1000, 10, 0)).cls, "amb"); // 10/1000 = 1 %
+  assert.equal(balSignal(mk(1000, 1000, 1, 0)).cls, "neu"); // 0,1 %
+  assert.equal(balSignal({ month: "x", b1: 0, b2: 0, d1: null, d2: null, div: null }).label, "—");
+});

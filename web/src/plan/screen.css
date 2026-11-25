@@ -805,3 +805,39 @@
 .fp-cancel-row td {
   background: #fff4e6;
 }
+
+/* ── П.4: предпросмотр «Сохранить» (теги типов, «было», miss-тег основания) ── */
+.fp-tag {
+  display: inline-block;
+  padding: 0 5px;
+  font-size: 10.5px;
+  border-radius: 3px;
+  border: 1px solid var(--fp-line);
+  background: var(--fp-svc-bg);
+  color: var(--fp-null);
+  white-space: nowrap;
+}
+.fp-tag.sv-corr {
+  border-color: #e4c588;
+  background: var(--fp-input-bg);
+  color: #7a4f00;
+}
+.fp-tag.sv-trf {
+  border-color: #a5d8ff;
+  background: #e7f5ff;
+  color: #1864ab;
+}
+.fp-tag.sv-cancel {
+  border-color: #ffd8a8;
+  background: #fff4e6;
+  color: var(--fp-warn);
+}
+.fp-tag.miss {
+  border-color: #ffd8a8;
+  background: #fff4e6;
+  color: var(--fp-warn);
+  font-weight: 600;
+}
+.fp-old {
+  color: var(--fp-null);
+}

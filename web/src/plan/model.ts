@@ -23,9 +23,9 @@ import {
   type OrdersRowInput,
   type ScreenInput,
   type Vitrine,
-} from "./formulas";
-import { compareMonths } from "./months";
-import { effectiveManual, type Drafts } from "./drafts";
+} from "./formulas.ts";
+import { compareMonths } from "./months.ts";
+import { effectiveManual, type Drafts } from "./drafts.ts";
 
 /** Витрина (имя PQ) → код dict_plan_direction — для записи входов (Р-8). */
 const VITRINE_TO_CODE: Record<string, string> = {

@@ -16,6 +16,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   getDeclaredAudit,
   getReleasePlan,
+  postDeclaredLoad,
+  DeclaredConflictError,
   type ReleasePlanSnapshot,
 } from "../api";
 import { BalancePanel } from "../plan/BalancePanel";
@@ -55,6 +57,14 @@ import {
   TransferListModal,
   type TrfListItem,
 } from "../plan/dialogs";
+import {
+  buildDeclaredBatch,
+  mapSaveOutcome,
+  newClientRef,
+  type FreshOperands,
+  type SaveOutcome,
+} from "../plan/saveflow";
+import { ConflictDialog, SaveModal, StaleDialog } from "../plan/SaveDialogs";
 
 /** Клетка корректировки (таблица заказов). */
 type CorrKey = { direction: string; group: string; mi: number };
@@ -90,17 +100,23 @@ type SaveFlow = "idle" | "saving" | "saved" | "stale" | "conflict";
 
 function SaveFlowBanner({
   flow,
+  message,
   onRefresh,
+  onNewBatch,
   onDismiss,
 }: {
   flow: SaveFlow;
+  message: string | null;
   onRefresh: () => void;
+  onNewBatch: () => void;
   onDismiss: () => void;
 }) {
   if (flow === "stale") {
     return (
       <div className="fp-banner stale">
-        <span>⚠ Слепок-основа или базис сменились: подтверди правки на свежем снимке (черновики живы).</span>
+        <span>
+          ⚠ {message ?? "Слепок-основа или базис сменились: подтверди правки на свежем снимке (черновики живы)."}
+        </span>
         <span className="grow" />
         <Button size="xs" variant="light" onClick={onRefresh}>
           Обновить и переподтвердить
@@ -111,9 +127,9 @@ function SaveFlowBanner({
   if (flow === "conflict") {
     return (
       <div className="fp-banner stale">
-        <span>⚠ Конфликт записи: такая пачка уже записана другим сеансом.</span>
+        <span>⚠ {message ?? "Конфликт записи: такая пачка уже записана другим сеансом."}</span>
         <span className="grow" />
-        <Button size="xs" variant="light" onClick={onDismiss}>
+        <Button size="xs" variant="light" onClick={onNewBatch}>
           Начать новую пачку
         </Button>
       </div>
@@ -122,7 +138,7 @@ function SaveFlowBanner({
   if (flow === "saved") {
     return (
       <div className="fp-banner ok">
-        <span>✓ Входы записаны. Витрина пересчитана на свежем снимке.</span>
+        <span>✓ {message ?? "Входы записаны. Витрина пересчитана на свежем снимке."}</span>
         <span className="grow" />
         <Button size="xs" variant="subtle" onClick={onDismiss}>
           Закрыть
@@ -130,7 +146,7 @@ function SaveFlowBanner({
       </div>
     );
   }
-  return null; // idle/saving — спиннер на кнопке «Сохранить» (П.4)
+  return null; // idle/saving — спиннер на кнопке «Сохранить»
 }
 
 /** Экран «План выпуска» (Э2-1, REQ-3): стр. 1 «Планирование» (заказы + выпуск +
@@ -165,6 +181,21 @@ export default function PlanOutputPage() {
   /** Основания сохранённых входов (GET /audit, фон) — тултипы стр. 2 и формы. */
   const [auditItems, setAuditItems] = useState<AuditBasisItem[]>([]);
   const [saveFlow, setSaveFlow] = useState<SaveFlow>("idle"); // триггеры — П.4
+
+  // ── запись входов (П.4, REQ-5): двухшаговый «Сохранить» → POST /declared-inputs/load ──
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [saveStep, setSaveStep] = useState<1 | 2>(1);
+  /** client_ref пачки: один на попытку записи; повтор POST той же пачки — тем же ключом. */
+  const [clientRef, setClientRef] = useState("");
+  /** Основания шага 2 по id черновика (draft.basis сильнее — заполнен формой ввода). */
+  const [basisById, setBasisById] = useState<Record<string, string>>({});
+  /** 422 {detail} / сеть — показывается в модали подтверждения. */
+  const [saveError, setSaveError] = useState<string | null>(null);
+  /** Текст баннера состояния (saved/stale/conflict) — с числом строк/причиной. */
+  const [saveMsg, setSaveMsg] = useState<string | null>(null);
+  const [staleOpen, setStaleOpen] = useState(false);
+  const [staleFresh, setStaleFresh] = useState<FreshOperands | null>(null);
+  const [conflictOpen, setConflictOpen] = useState(false);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -249,6 +280,24 @@ export default function PlanOutputPage() {
     () => (savedWithBasis ? effectiveManual(savedWithBasis, drafts) : null),
     [savedWithBasis, drafts],
   );
+  /** Витрина БЕЗ черновиков — «до» предпросмотра «Сохранить» (итоги до/после). */
+  const vitrineSaved = useMemo(
+    () => (model ? computeVitrine(model, EMPTY_DRAFTS, locks) : null),
+    [model, locks],
+  );
+  /** Пачка записи (предпросмотр + payload): сборка развязывает дубли полного
+   *  ключа (откат + черновик того же ключа) и несёт операнды снимка (Р-3). */
+  const built = useMemo(() => {
+    if (!saveOpen || !model || !snapshot) return null;
+    return buildDeclaredBatch({
+      drafts,
+      snapshot,
+      savedManual: model.savedManual,
+      directionCodeOf: vitrineDirectionCode,
+      basisById,
+      clientRef,
+    });
+  }, [saveOpen, model, snapshot, drafts, basisById, clientRef]);
 
   const todayShort = snapshot?.snapshot ? dateShort(snapshot.snapshot.as_of).slice(0, 5) : "";
   const basisLabel = snapshot?.basis.selected ? `v${snapshot.basis.selected.load_batch_id}` : "—";
@@ -402,24 +451,92 @@ export default function PlanOutputPage() {
     );
   };
 
-  // ── «Сохранить»/сброс: каркас П.4 (запись входов), сброс черновиков — 2 шага ──
+  // ── «Сохранить» (П.4, REQ-5): шаг 1 предпросмотр → шаг 2 основания → POST ──
 
   const handleSave = useCallback(() => {
-    // TODO(П.4, REQ-5): шаг 1 предпросмотр → шаг 2 основания у безымянных →
-    // postDeclaredLoad (client_ref); 409 stale_basis → setSaveFlow("stale"),
-    // 409 client_ref_conflict → setSaveFlow("conflict"), успех → setSaveFlow("saved")
-    // + черновики погашены. До П.4 — заглушка-тост.
-    toast("Запись входов — следующая часть окна 024 (П.4)");
-  }, [toast]);
+    if (draftsN === 0) return;
+    setClientRef(newClientRef()); // uuid на пачку: повтор той же пачки — тем же ключом
+    setSaveStep(1);
+    setSaveError(null);
+    setSaveOpen(true);
+  }, [draftsN]);
 
-  const handleStaleRefresh = useCallback(() => {
-    // живая часть каркаса: черновики не теряются, снимок обновляется
+  /** Шаг 2 → POST /declared-inputs/load. 409 — ветки stale/conflict (диалоги),
+   *  422/сеть — {detail} в модали (черновики живы), успех — погашение + снимок. */
+  const submitSave = async () => {
+    if (!built || !built.ok) return;
+    if (built.rows.some((r) => r.unnamed)) {
+      setSaveError("Основание обязательно у всех правок (мин. 3 символа)");
+      return;
+    }
+    setSaveError(null);
+    setSaveFlow("saving");
+    let outcome: SaveOutcome;
+    try {
+      const accepted = await postDeclaredLoad(built.payload);
+      outcome = { kind: "accepted", accepted };
+    } catch (e) {
+      if (e instanceof DeclaredConflictError && e.code === "stale_basis") {
+        setStaleFresh((e.freshOperands as FreshOperands | undefined) ?? null);
+        outcome = { kind: "stale", message: e.message };
+      } else if (e instanceof DeclaredConflictError && e.code === "client_ref_conflict") {
+        outcome = { kind: "conflict", message: e.message };
+      } else {
+        outcome = {
+          kind: "rejected",
+          message: e instanceof Error ? e.message : String(e),
+        };
+      }
+    }
+    const plan = mapSaveOutcome(outcome);    setSaveFlow(plan.flow);
+    setSaveMsg(plan.banner);
+    if (plan.flow === "saved") {
+      // успех: черновики погашены (сток очищается), витрина — со свежего снимка
+      setSaveOpen(false);
+      setBasisById({});
+      setDrafts(EMPTY_DRAFTS);
+      setReloadTick((t) => t + 1);
+      return;
+    }
+    if (plan.flow === "stale") {
+      setSaveOpen(false);
+      setStaleOpen(true); // диалог со свежими операндами + «Обновить и переподтвердить»
+      return;
+    }
+    if (plan.flow === "conflict") {
+      setSaveOpen(false);
+      setConflictOpen(true); // «Начать новую пачку»
+      return;
+    }
+    // 422/сеть: модаль жива с {detail}, черновики живы — повтор кнопкой
+    // пересоберёт ту же пачку (тот же client_ref — идемпотентный повтор)
+    setSaveError(plan.modalError);
+  };
+
+  /** 409 stale: черновики живы, снимок перечитывается, подтверждение (шаг 2) заново. */
+  const handleStaleConfirm = useCallback(() => {
+    setStaleOpen(false);
     setSaveFlow("idle");
+    setSaveMsg(null);
     setReloadTick((t) => t + 1);
+    setSaveStep(2);
+    setSaveOpen(true);
+  }, []);
+
+  /** 409 conflict: новая пачка — новый client_ref, шаг 1 заново (черновики живы). */
+  const handleConflictRestart = useCallback(() => {
+    setConflictOpen(false);
+    setSaveFlow("idle");
+    setSaveMsg(null);
+    setClientRef(newClientRef());
+    setSaveError(null);
+    setSaveStep(1);
+    setSaveOpen(true);
   }, []);
 
   const resetDrafts = () => {
     setDrafts(EMPTY_DRAFTS);
+    setBasisById({});
     setEditing(null);
     setResetOpen(false);
     toast("Черновики сброшены");
@@ -625,8 +742,13 @@ export default function PlanOutputPage() {
         )}
         <SaveFlowBanner
           flow={saveFlow}
-          onRefresh={handleStaleRefresh}
-          onDismiss={() => setSaveFlow("idle")}
+          message={saveMsg}
+          onRefresh={handleStaleConfirm}
+          onNewBatch={handleConflictRestart}
+          onDismiss={() => {
+            setSaveFlow("idle");
+            setSaveMsg(null);
+          }}
         />
         <PlanToolbar
           tab={tab}
@@ -713,9 +835,53 @@ export default function PlanOutputPage() {
           )}
         </div>
         <Badge variant="light" color="gray" style={{ alignSelf: "flex-start" }}>
-          экран в разработке: запись входов и экспорт Excel — следующие части окна 024
+          экран в разработке: экспорт Excel — следующая часть окна 024
         </Badge>
       </Stack>
+
+      {built && (
+        <SaveModal
+          opened={saveOpen}
+          step={saveStep}
+          onClose={() => setSaveOpen(false)}
+          onStepChange={(s) => {
+            setSaveStep(s);
+            setSaveError(null);
+          }}
+          rows={built.ok ? built.rows : []}
+          blockReason={built.ok ? null : built.error}
+          balances={{
+            before: vitrineSaved?.bal ?? [],
+            after: vitrine?.bal ?? [],
+          }}
+          captureId={snapshot.snapshot.capture_id}
+          basisLabel={basisLabel}
+          groupNameOf={(code) => model.groupName.get(code) ?? code}
+          basisById={basisById}
+          onBasisChange={(draftId, value) =>
+            setBasisById((m) => ({ ...m, [draftId]: value }))
+          }
+          error={saveError}
+          saving={saveFlow === "saving"}
+          onSubmit={() => void submitSave()}
+        />
+      )}
+
+      <StaleDialog
+        opened={staleOpen}
+        onClose={() => setStaleOpen(false)}
+        onConfirm={handleStaleConfirm}
+        message={saveMsg ?? "Базис записи устарел."}
+        fresh={staleFresh}
+        current={{ captureId: snapshot.snapshot.capture_id, basisLabel }}
+      />
+
+      <ConflictDialog
+        opened={conflictOpen}
+        onClose={() => setConflictOpen(false)}
+        onConfirm={handleConflictRestart}
+        message={saveMsg ?? "Пачка с этим client_ref уже записана другим составом."}
+      />
 
       {corrFormData && corrForm && (
         <CorrectionFormModal

@@ -1,0 +1,288 @@
+// Блок Б «Выпуск по группам» (спека §3.2): та же шапка и тот же фильтр месяцев;
+// порядок полей (решение владельца и4): Остатки (одна колонка среза, выбор месяца
+// в шапке) → Запущено → Брак → ЕщеЗаяв → Перенос (ввод) → Плановый выпуск —
+// формула читается слева направо по колонкам. Перенос из закрытого X доступен
+// (Q10): замки закрывают корректировки заказов, не переносы.
+
+import { type ReactNode } from "react";
+
+import { fmt } from "./formulas";
+import { monthMeta } from "./months";
+import type { ScreenModel } from "./model";
+import type { Vitrine } from "./formulas";
+import { CellNum, cellCls } from "./Cells";
+import { COL_W, CUT_W, GridTable, GROUP_W_WIDE, INPUT_W, Th, type ColumnDef, InfoMark } from "./GridTable";
+
+const monthShort = (key: string): string => monthMeta(key).short;
+
+const TIPS = {
+  os: "Остатки к запуску — срез одного месяца (по умолчанию последний закрытый). В формуле планового выпуска участвует только «своим» месяцом",
+  zap: "Запущено в производственные планы (ФактПлан)",
+  brak: "Брак запуска (ФактБрак)",
+  ez: "ЕщеЗаяв = План заказов − ЗаяУтв + Коррект ручная (агрегат строк группы)",
+  tr: "Перенос объёма выпуска: клик по клетке — быстрый ввод итога (Enter — черновик, Esc — отмена); ⋯/двойной клик — редактор «База (⟲ — остаток заявки группы за месяц) ± Плановый запуск = итог»; масса из месяца X в X+1 — в X минус, в X+1 плюс; в БД — итог-абсолют",
+  pv: "Плановый выпуск = (Запущено − Брак) + Остатки + ЕщеЗаяв − Перенос (= баланс «Выпуск»)",
+};
+
+interface OutputTableProps {
+  model: ScreenModel;
+  vitrine: Vitrine;
+  selected: number[];
+  locks: boolean[];
+  ostCut: number;
+  onOstCutChange: (mi: number) => void;
+  basisLabel: string;
+}
+
+export function OutputTable({ model, vitrine, selected, locks, ostCut, onOstCutChange, basisLabel }: OutputTableProps) {
+  const months = model.months;
+  const shown = selected;
+  const allGroups = [...model.goldGroups, ...model.silverGroups];
+
+  const cols: ColumnDef[] = [
+    { key: "group", w: GROUP_W_WIDE },
+    { key: "os", w: CUT_W },
+  ];
+  for (const f of ["zap", "brak", "ez", "tr", "pv"] as const) {
+    for (const mi of shown) {
+      cols.push({ key: `${f}-${mi}`, w: f === "tr" ? INPUT_W : COL_W });
+    }
+  }
+
+  const fieldTitles: Record<string, string> = {
+    zap: "Запущено",
+    brak: "Брак",
+    ez: "ЕщеЗаяв",
+    tr: "Перенос",
+    pv: "Плановый выпуск",
+  };
+
+  const header: ReactNode[] = [
+    <Th key="h-group" col={1} row="span2" className="h1 l" style={{ borderRight: "2px solid var(--fp-sep)" }}>
+      Группа
+    </Th>,
+    <Th key="h-os" col={2} row="span2" className="span2">
+      Остатки<InfoMark tip={TIPS.os} />
+      <span className="cutsub">
+        срез:{" "}
+        <select
+          className="thsel"
+          aria-label="Месяц среза остатков"
+          value={ostCut}
+          onChange={(e) => onOstCutChange(Number(e.target.value))}
+        >
+          {months.map((m, i) => (
+            <option key={m} value={i}>
+              {monthShort(m)}
+            </option>
+          ))}
+        </select>
+      </span>
+    </Th>,
+  ];
+  for (const f of ["zap", "brak", "ez", "tr", "pv"] as const) {
+    header.push(
+      <Th
+        key={`h-${f}`}
+        col={cols.findIndex((c) => c.key === `${f}-${shown[0]}`) + 1}
+        row="r1"
+        className="mh gsep"
+      >
+        {fieldTitles[f]}
+        <InfoMark tip={TIPS[f]} />
+      </Th>,
+    );
+  }
+  for (const f of ["zap", "brak", "ez", "tr", "pv"] as const) {
+    let first = true;
+    for (const mi of shown) {
+      header.push(
+        <Th
+          key={`hm-${f}-${mi}`}
+          col={cols.findIndex((c) => c.key === `${f}-${mi}`) + 1}
+          row="r2"
+          className={cellCls(locks[mi] || f === "tr" ? "mo" : "mc", first && "gsep")}
+          tip={
+            f === "tr" && !locks[mi]
+              ? "Перенос из этого месяца доступен и при закрытом (замки закрывают корректировки заказов, не переносы)"
+              : locks[mi]
+                ? "Месяц открыт"
+                : "Месяц закрыт"
+          }
+        >
+          {monthShort(months[mi])}
+        </Th>,
+      );
+      first = false;
+    }
+  }
+
+  const renderRow = (index: number): ReactNode => {
+    // Последняя строка — Итого (чистая, итерация 4).
+    if (index === allGroups.length) {
+      const cells: ReactNode[] = [
+        <div key="g" className="fp-td l rsep">
+          Итого
+        </div>,
+      ];
+      let ost = 0;
+      let ostHas = false;
+      for (const g of allGroups) {
+        const v = vitrine.groups.get(g)?.[ostCut]?.ost;
+        if (v != null) {
+          ost += v;
+          ostHas = true;
+        }
+      }
+      cells.push(
+        <div key="os" className={cellCls("fp-td", "num", !ostHas && "nullv")}>
+          {fmt(ostHas ? ost : null)}
+        </div>,
+      );
+      for (const f of ["zap", "brak", "ez", "tr", "pv"] as const) {
+        let first = true;
+        for (const mi of shown) {
+          let v: number | null = 0;
+          let has = f !== "tr";
+          for (const g of allGroups) {
+            const c = vitrine.groups.get(g)![mi];
+            if (f === "zap") v += c.zap ?? 0;
+            if (f === "brak") v += c.brak ?? 0;
+            if (f === "ez") v += c.ez;
+            if (f === "tr") {
+              v += c.tr;
+              has = has || c.tr !== 0;
+            }
+            if (f === "pv") v += c.pv;
+          }
+          cells.push(
+            <div
+              key={`${f}-${mi}`}
+              className={cellCls("fp-td", "num", first && "gsep", f === "ez" && "c-calc", f === "pv" && "c-calc", f === "pv" && (v ?? 0) < 0 && "neg")}
+              data-tip={f === "pv" ? "ПВ = (Запущено − Брак) + Остатки + ЕщеЗаяв − Перенос" : f === "ez" ? "ЕщеЗаяв = Σ строк группы" : undefined}
+            >
+              {fmt(has ? v : null)}
+            </div>,
+          );
+          first = false;
+        }
+      }
+      return cells;
+    }
+
+    const group = allGroups[index];
+    const name = model.groupName.get(group) ?? group;
+    const isSilver = model.groupMetal.get(group) === "Серебро";
+    const g = vitrine.groups.get(group)!;
+
+    const cells: ReactNode[] = [
+      <div key="g" className="fp-td l rsep">
+        {name}
+        {isSilver && (
+          <span className="fp-ag" data-tip="Серебро-группа (металл — производный имени, PQ)">
+            Ag
+          </span>
+        )}
+      </div>,
+      <CellNum
+        key="os"
+        v={g[ostCut]?.ost ?? null}
+        tip={(g[ostCut]?.ost ?? null) == null ? `Остатков нет (—); в формуле учтено как 0` : `Остатки к запуску, срез ${monthShort(months[ostCut])} — в формуле месяца участвует только «своим» месяцом`}
+      />,
+    ];
+    for (const f of ["zap", "brak", "ez", "tr", "pv"] as const) {
+      let first = true;
+      for (const mi of shown) {
+        const c = g[mi];
+        if (f === "zap") {
+          cells.push(<CellNum key={`zap-${mi}`} v={c.zap} sep={first} tip="Запущено в производственные планы (ФактПлан)" />);
+        } else if (f === "brak") {
+          cells.push(<CellNum key={`brak-${mi}`} v={c.brak} sep={first} tip="Брак запуска (ФактБрак)" />);
+        } else if (f === "ez") {
+          cells.push(
+            <CellNum
+              key={`ez-${mi}`}
+              v={c.ez}
+              calc
+              neg={c.ez < 0}
+              sep={first}
+              tip={locks[mi] ? "ЕщеЗаяв группы = Σ ЕщеЗаяв строк группы" : "Месяц закрыт: ЕщеЗаяв = 0 (месяц материализован)"}
+            />,
+          );
+        } else if (f === "tr") {
+          const hasSaved = model.savedManual.transfers.some((t) => t.group === group && (t.from === months[mi] || t.to === months[mi]));
+          cells.push(
+            <div
+              key={`tr-${mi}`}
+              className={cellCls("fp-td", first && "gsep", isSilver && "locked")}
+              data-tip={
+                isSilver
+                  ? "Серебро-группа: перенос заблокирован (вопрос Q4 спеки)"
+                  : trCellTip(months[mi], c.tr, group, model, vitrine)
+              }
+            >
+              {isSilver ? (
+                fmt(c.tr)
+              ) : (
+                <button
+                  type="button"
+                  className={cellCls("fp-cellbtn", (c.tr !== 0 || hasSaved) && "set")}
+                  disabled
+                  aria-label={`Перенос, группа ${name}, ${monthShort(months[mi])}: ввод — следующая часть окна 024`}
+                >
+                  {c.tr === 0 && !hasSaved ? <span style={{ opacity: 0.6 }}>—</span> : fmt(c.tr)}
+                </button>
+              )}
+            </div>,
+          );
+        } else {
+          cells.push(
+            <CellNum
+              key={`pv-${mi}`}
+              v={c.pv}
+              calc
+              neg={c.pv < 0}
+              sep={first}
+              tip={`ПВ = ${fmt(c.zmb)} + ${fmt(c.ost ?? 0)} + ${fmt(c.ez)} ${c.tr >= 0 ? "+" : "−"} ${fmt(Math.abs(c.tr))} (базис ${basisLabel})`}
+            />,
+          );
+        }
+        first = false;
+      }
+    }
+    return cells;
+  };
+
+  return (
+    <section className="fp-blk">
+      <div className="fp-blk-h">
+        <h2>Выпуск по группам</h2>
+        <span className="sub">граммы, 2 знака · агрегат по направлениям</span>
+        <span className="grow" />
+      </div>
+      <GridTable
+        cols={cols}
+        col1W={GROUP_W_WIDE}
+        header={header}
+        rowCount={allGroups.length + 1}
+        renderRow={renderRow}
+      />
+    </section>
+  );
+}
+
+/** Тултип клетки «Перенос»: итог и состав (база ± запуск), П.3 добавит ввод. */
+function trCellTip(
+  month: string,
+  tr: number,
+  group: string,
+  model: ScreenModel,
+  _vitrine: Vitrine,
+): string {
+  const comp = model.savedManual.transfers.find((t) => t.group === group && t.from === month)?.comp;
+  return (
+    `Итог ${fmt(tr)} г` +
+    (comp ? ` · состав: ${comp}` : "") +
+    " · клик — быстрый ввод итога (Enter — черновик) · ⋯/двойной клик — редактор «База ⟲ ± Плановый запуск»"
+  );
+}

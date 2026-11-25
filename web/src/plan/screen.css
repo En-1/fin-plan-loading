@@ -1,0 +1,623 @@
+/* Токены (спека 023 §6, после П.1-фиксов review 023: контраст ≥ 4,5:1) и таблицы
+   витрины «План выпуска». ЛОКАЛЬНО для экрана: всё под .fp-screen, глобальную тему
+   Mantine не трогаем. Геометрия: сетка-таблицы на CSS grid с виртуализацией строк. */
+
+.fp-screen {
+  --fp-ink: #1a1b1e;
+  --fp-calc: #3b5bdb;
+  --fp-calc-bg: #f1f3fb;
+  --fp-input: #8a5800;
+  --fp-input-bg: #fff8e6;
+  --fp-null: #5c5f66;
+  --fp-warn: #bf4a08;
+  --fp-danger: #c92a2a;
+  --fp-ok: #257a35;
+  --fp-line: #e9ecef;
+  --fp-sep: #ced4da; /* разделители блоков 1 уровня — 2px, gray.4 */
+  --fp-svc-bg: #f8f9fa;
+  --fp-locked-bg: #f4f4f5;
+  --fp-m-blue: #228be6;
+  --fp-m-blue-bg: #e7f5ff;
+  font-size: 14px;
+  color: var(--fp-ink);
+}
+
+.fp-screen :focus-visible {
+  outline: 2px solid var(--fp-m-blue);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
+/* ─── шапка страницы ─────────────────────────────────────────────────────────── */
+.fp-pghead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.fp-pghead h1 {
+  font-size: 19px;
+  font-weight: 700;
+  margin: 0;
+}
+.fp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 12px;
+  border: 1px solid var(--fp-line);
+  background: #fff;
+}
+.fp-chip .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fp-null);
+}
+.fp-chip.ok .dot {
+  background: var(--fp-ok);
+}
+.fp-chip.bad .dot {
+  background: var(--fp-danger);
+}
+
+/* ─── sticky-тулбар (спека §3.2): одна строка, перенос при <1280 ─────────────── */
+.fp-toolbar {
+  position: sticky;
+  top: 60px; /* под ФИКСИРОВАННОЙ шапкой AppShell (56 + зазор) */
+  z-index: 35;
+  background: #fff;
+  border: 1px solid var(--fp-line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  margin-bottom: 14px;
+}
+.fp-tsep {
+  width: 1px;
+  align-self: stretch;
+  background: var(--fp-line);
+  flex: none;
+}
+.fp-tspace {
+  flex: 1;
+}
+.fp-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex: none;
+}
+.fp-badge-n {
+  display: inline-flex;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: #fff;
+  color: var(--fp-m-blue);
+  border: 1px solid var(--fp-m-blue);
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* чипы месяцев: имя (показ/скрытие колонок, мультивыбор) + ручной замок */
+.fp-mchips {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.fp-mc2 {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--fp-line);
+  border-radius: 7px;
+  overflow: hidden;
+  background: #fff;
+  flex: none;
+}
+.fp-mc2 > button {
+  border: none;
+  background: none;
+  padding: 5px 9px;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--fp-null);
+  font-family: inherit;
+}
+.fp-mc2.sel > button:first-child {
+  background: var(--fp-m-blue-bg);
+  color: #1864ab;
+  font-weight: 700;
+}
+.fp-mc2 .lk {
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: var(--fp-null);
+  padding: 5px 7px;
+  font-size: 12px;
+  border-left: 1px solid var(--fp-line);
+}
+.fp-mc2 .lk:hover {
+  background: var(--fp-svc-bg);
+}
+.fp-mc2.open .lk {
+  color: var(--fp-ok);
+}
+
+/* фильтры строк блока (Подряд/Серебро) */
+.fp-fchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--fp-line);
+  background: #fff;
+  font-size: 12px;
+  color: var(--fp-null);
+  cursor: pointer;
+  font-family: inherit;
+}
+.fp-fchip[aria-pressed="true"] {
+  background: var(--fp-input-bg);
+  border-color: #e4c588;
+  color: #7a4f00;
+  font-weight: 600;
+}
+
+/* ─── блоки-карточки ─────────────────────────────────────────────────────────── */
+.fp-blk {
+  border: 1px solid var(--fp-line);
+  border-radius: 8px;
+  margin-bottom: 16px;
+  background: #fff;
+  overflow: hidden;
+}
+.fp-blk-h {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--fp-line);
+  background: #fff;
+}
+.fp-blk-h h2 {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 0;
+}
+.fp-blk-h .sub {
+  font-size: 12px;
+  color: var(--fp-null);
+}
+.fp-blk-h .grow {
+  flex: 1;
+}
+
+/* ─── таблицы: контейнер с собственной прокруткой, sticky шапка + левая колонка ── */
+/* Реализация: CSS grid (единая сетка колонок шапки и строк — «верхний ряд строго
+   по колонкам тела», итерация 4); строки позиционируются абсолютно — таблица
+   виртуализована (@tanstack/react-virtual). Лестница слоёв (итерация 4):
+   угловая 30 > шапка закреплённой колонки 20 > шапка (блок, 10) > закреплённые
+   данные 3 > строки; прокручиваемая часть заходит ПОД закреплённую. */
+.fp-tw {
+  overflow: auto;
+  overflow-y: scroll;
+  max-height: 64vh;
+  scrollbar-gutter: stable;
+}
+.fp-table {
+  position: relative;
+  font-size: 13px;
+}
+.fp-thead {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: grid;
+  background: #fff;
+}
+.fp-th {
+  background: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--fp-null);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  border-bottom: 1px solid var(--fp-line);
+  text-align: right;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 4px 9px;
+  white-space: nowrap;
+  overflow: visible;
+}
+.fp-th.l,
+.fp-th.mh {
+  text-align: center;
+  justify-content: center;
+}
+.fp-th.h1 {
+  position: sticky;
+  left: 0;
+  z-index: 30;
+  height: 52px;
+}
+.fp-th.h2 {
+  position: sticky;
+  left: var(--fp-col1-w);
+  z-index: 20;
+  height: 52px;
+}
+.fp-th.r1 {
+  grid-row: 1;
+  height: 26px;
+}
+.fp-th.r2 {
+  grid-row: 2;
+  height: 26px;
+}
+.fp-th.span2 {
+  grid-row: 1 / span 2;
+  height: 52px;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-end;
+}
+.fp-th.mh {
+  grid-row: 1;
+  height: 26px;
+  background: #f8f9fc;
+  color: #1864ab;
+}
+.fp-th.mo {
+  background: #f3fbf5;
+  color: #2b8a3e;
+}
+.fp-th.mc {
+  color: var(--fp-null);
+}
+.fp-th .cutsub {
+  display: block;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--fp-null);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.fp-th .thsel {
+  padding: 1px 4px;
+  border: 1px solid var(--fp-line);
+  border-radius: 4px;
+  font-size: 11px;
+  background: #fff;
+  font-family: inherit;
+}
+.fp-hinfo {
+  display: inline-flex;
+  margin-left: 2px;
+  color: #1864ab;
+  cursor: help;
+  font-size: 11px;
+  text-transform: none;
+}
+
+.fp-tbody {
+  position: relative;
+}
+.fp-tr {
+  position: absolute;
+  left: 0;
+  display: grid;
+  height: 36px;
+  align-items: center;
+}
+.fp-td {
+  padding: 0 9px;
+  border-bottom: 1px solid var(--fp-line);
+  white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  background: #fff;
+  overflow: hidden;
+}
+.fp-td.l {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  text-align: left;
+  justify-content: flex-start;
+  border-right: 1px solid var(--fp-line);
+}
+.fp-td.l2 {
+  position: sticky;
+  left: var(--fp-col1-w);
+  z-index: 3;
+  text-align: left;
+  justify-content: flex-start;
+  border-right: 2px solid var(--fp-sep);
+}
+/* блок Б и стр. 2: единая закреплённая колонка — граница блока 2px (прототип: td.l rsep) */
+.fp-td.l.rsep {
+  border-right: 2px solid var(--fp-sep);
+}
+.fp-td.num {
+  font-variant-numeric: tabular-nums;
+}
+.fp-td.nullv {
+  color: var(--fp-null);
+}
+.fp-td.c-calc {
+  background: var(--fp-calc-bg);
+  color: var(--fp-calc);
+  font-weight: 600;
+}
+.fp-td.neg {
+  color: var(--fp-danger);
+}
+.fp-td.locked {
+  background: var(--fp-locked-bg);
+  color: var(--fp-null);
+}
+.fp-tr.dirhead .fp-td {
+  background: #f8f9fc;
+  font-weight: 700;
+  border-top: 2px solid var(--fp-sep);
+}
+.fp-tr.dirhead .fp-td.c-calc {
+  background: #e8ebf8;
+}
+.fp-tr.sumrow .fp-td {
+  font-weight: 700;
+  border-top: 2px solid var(--fp-sep);
+  background: #fcfcfd;
+}
+.fp-tr.sumrow .fp-td.c-calc {
+  background: #e8ebf8;
+}
+.fp-tr.svc .fp-td {
+  background: var(--fp-svc-bg);
+  color: var(--fp-null);
+  font-size: 12.5px;
+}
+.fp-ag {
+  font-size: 10px;
+  color: #1864ab;
+  border: 1px solid #a5d8ff;
+  border-radius: 3px;
+  padding: 0 4px;
+  margin-left: 6px;
+}
+/* сквозные разделители блоков 1 уровня (2px, gray.4): оба ряда шапки + все строки */
+.fp-th.gsep,
+.fp-td.gsep {
+  border-left: 2px solid var(--fp-sep);
+}
+
+/* клетки ввода (инлайн) — П.3, стили готовы здесь */
+.fp-cellbtn {
+  width: 100%;
+  border: 1px dashed #d9c29a;
+  background: var(--fp-input-bg);
+  color: var(--fp-input);
+  border-radius: 5px;
+  padding: 3px 6px;
+  cursor: pointer;
+  text-align: right;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  font-family: inherit;
+  height: 100%;
+}
+.fp-cellbtn:hover:not(:disabled) {
+  border-style: solid;
+  border-color: var(--fp-input);
+  background: #fff1d6;
+}
+.fp-cellbtn.set {
+  border-style: solid;
+  border-color: #e4c588;
+  color: var(--fp-ink);
+  font-weight: 600;
+}
+.fp-cellbtn.draft {
+  border: 1px solid var(--fp-input);
+  background: #ffefc9;
+  color: #7a4f00;
+  font-weight: 700;
+}
+.fp-cellbtn .dmk {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fp-input);
+  margin-left: 6px;
+}
+.fp-cellbtn .dots {
+  border: none;
+  background: none;
+  color: var(--fp-input);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0 2px;
+  margin-left: 4px;
+  line-height: 1;
+}
+.fp-td.locked .fp-cellbtn:disabled {
+  cursor: not-allowed;
+  border-style: solid;
+  border-color: transparent;
+  background: transparent;
+  color: var(--fp-null);
+}
+
+/* ─── панель балансов ────────────────────────────────────────────────────────── */
+.fp-bal {
+  border: 1px solid var(--fp-line);
+  border-radius: 8px;
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+.fp-bal-h {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--fp-line);
+  flex-wrap: wrap;
+}
+.fp-bal-h h2 {
+  font-size: 15px;
+  margin: 0;
+}
+.fp-bal-h .sub {
+  font-size: 12px;
+  color: var(--fp-null);
+}
+.fp-balt {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.fp-balt th {
+  font-size: 11px;
+  text-transform: uppercase;
+  color: var(--fp-null);
+  text-align: right;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--fp-line);
+}
+.fp-balt td {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--fp-line);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.fp-balt td.l {
+  text-align: left;
+  font-weight: 600;
+}
+.fp-sig {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.fp-sig.neu {
+  background: var(--fp-svc-bg);
+  color: var(--fp-null);
+}
+.fp-sig.amb {
+  background: #fff4e6;
+  color: var(--fp-warn);
+}
+.fp-sig.red {
+  background: #fff0f0;
+  color: var(--fp-danger);
+}
+
+/* ─── состояния ──────────────────────────────────────────────────────────────── */
+.fp-banner {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.fp-banner.stale {
+  background: #fff4e6;
+  border: 1px solid #ffd8a8;
+  color: var(--fp-warn);
+}
+.fp-banner.ok {
+  background: #ebfbee;
+  border: 1px solid #b2f2bb;
+  color: var(--fp-ok);
+}
+.fp-banner .grow {
+  flex: 1;
+}
+.fp-skel {
+  border: 1px solid var(--fp-line);
+  border-radius: 8px;
+  padding: 14px;
+  margin-bottom: 16px;
+}
+.fp-sk {
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, #f1f3f5 25%, #e9ecef 50%, #f1f3f5 75%);
+  background-size: 200% 100%;
+  animation: fpsk 1.1s infinite;
+  margin-bottom: 10px;
+}
+@keyframes fpsk {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+.fp-reserved {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 14px;
+  color: var(--fp-null);
+  font-size: 13px;
+  border-top: 1px dashed var(--fp-line);
+}
+
+/* ─── CSS-тултипы (прототип: [data-tip], hover + focus-visible) ──────────────── */
+.fp-screen [data-tip] {
+  position: relative;
+}
+.fp-screen [data-tip]:hover::after,
+.fp-screen [data-tip]:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #212529;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 400;
+  padding: 6px 10px;
+  border-radius: 6px;
+  white-space: pre-line;
+  width: max-content;
+  max-width: 340px;
+  z-index: 60;
+  pointer-events: none;
+  text-transform: none;
+  letter-spacing: normal;
+}

@@ -1,0 +1,326 @@
+// DEV-ONLY мок слоя данных экрана (бриф 024: «мок на основе прототипа допустим для
+// локальной проверки, в прод не попадает»). Порт детерминированных фикстур
+// прототипа 023 (LCG-генератор, кейсы недобора M0/перезаказа, семена входов) на
+// контракт GET /planning/release-plan. Загружается ТОЛЬКО в dev (import.meta.env.DEV,
+// вырезается сборкой) и ТОЛЬКО по флагу localStorage «fp_mock_screen=1».
+//
+// Запуск: `cd web && npm run dev`, в консоли браузера
+//   localStorage.setItem('fp_mock_screen', '1') и перезагрузка.
+
+import type {
+  DeclaredCorrectionItem,
+  DeclaredTransferItem,
+  FactItem,
+  PlanRowItem,
+  ReleasePlanSnapshot,
+} from "../api";
+import { addMonths, currentMonthKey } from "./months";
+import { r2 } from "./formulas";
+
+type Rnd = () => number;
+
+function lcg(seed: number): Rnd {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+const DIR_META = [
+  { name: "Клиенты ВЭД", code: "ВЭД", silver: ["00007"], davalka: true },
+  { name: "Казахстан", code: "Казахстан", silver: [], davalka: true },
+  { name: "Клиенты ОСП", code: "ОПТ заявки", silver: ["00007"], davalka: true },
+  { name: "Клиенты Сетевики", code: "Сети", silver: [], davalka: true },
+  { name: "Остатки Выст", code: "ОСП", silver: ["00007"], davalka: false },
+  { name: "Остатки ОСП", code: "ОПТ остатки", silver: ["00006", "00007"], davalka: true },
+  { name: "Е-ком", code: "Е-ком", silver: ["00006", "00007"], davalka: false },
+  { name: "Розница", code: "Розница", silver: ["00006", "00010", "00007"], davalka: false },
+];
+
+const GOLD: [string, string][] = [
+  ["00001", "Бриллианты"],
+  ["00002", "Массовка"],
+  ["00003", "Обручалка - бескаменка"],
+  ["00004", "Обручальные кольца с брил"],
+  ["00005", "Цепи"],
+];
+const SILVER: [string, string][] = [
+  ["00006", "Серебро"],
+  ["00007", "Серебро цепи"],
+  ["00010", "Серебро акция"],
+  ["00375", "375 проба"],
+];
+
+const MAG: Record<string, [number, number]> = {
+  "00001": [8000, 45000],
+  "00002": [120000, 350000],
+  "00003": [90000, 260000],
+  "00004": [2000, 18000],
+  "00005": [60000, 300000],
+  "00006": [40000, 160000],
+  "00010": [5000, 60000],
+  "00007": [10000, 90000],
+  "00375": [15000, 80000],
+};
+
+interface MockRow {
+  dir: string;
+  code: string;
+  group: string;
+  isSilver: boolean;
+  planPrev: number[];
+  zayaUtv: number[];
+  zayaUtvD: number[];
+  ost: (number | null)[];
+  nesogl: number | null;
+}
+
+/** Снимок операндов на окно от месяца `start` (по умолчанию — текущий); id 102 —
+ *  демо-версия базиса v2 (−3 % на открытых месяцах). */
+export function mockReleasePlan(params: { start?: string; horizon?: number; basis_batch_id?: number } = {}): ReleasePlanSnapshot {
+  const rnd = lcg(20261117);
+  const start = params.start ?? addMonths(currentMonthKey(), -1); // окно как в прототипе: с прошлого
+  const months = [0, 1, 2, 3].map((d) => addMonths(start, d));
+  const cur = months[1]; // «сегодня» — второй месяц окна (аналог ноя в прототипе)
+
+  const rows: MockRow[] = [];
+  for (const meta of DIR_META) {
+    const groups = [...GOLD, ...SILVER.filter(([code]) => meta.silver.includes(code))];
+    for (const [gcode] of groups) {
+      const base = MAG[gcode][0] + rnd() * (MAG[gcode][1] - MAG[gcode][0]);
+      const dirF = 0.55 + rnd() * 1.35;
+      const season = [0.8 + rnd() * 0.25, 1.0 + rnd() * 0.3, 0.9 + rnd() * 0.3, 0.5 + rnd() * 0.35];
+      const isSilver = gcode.startsWith("00") && SILVER.some(([c]) => c === gcode);
+      const row: MockRow = {
+        dir: meta.name,
+        code: meta.code,
+        group: gcode,
+        isSilver,
+        planPrev: [],
+        zayaUtv: [],
+        zayaUtvD: [],
+        ost: [],
+        nesogl: null,
+      };
+      let shortNov = 0;
+      for (let m = 0; m < 4; m++) {
+        const pp = r2(base * dirF * season[m]);
+        row.planPrev.push(pp);
+        if (m === 0) row.zayaUtv.push(pp); // закрыт и материализован
+        else if (m === 1) {
+          // кейс недобора M0: ЗаяУтв(ноя) < ПланПрошлый(ноя) — вливается в M1
+          if (!isSilver && rnd() < 0.6) {
+            shortNov = r2(pp * (0.08 + rnd() * 0.16));
+            row.zayaUtv.push(r2(pp - shortNov));
+          } else row.zayaUtv.push(pp);
+        } else if (m === 2) {
+          // кейс перезаказа: ЗаяУтв(дек) > ПланПрошлый(дек) → ЕщеЗаяв < 0
+          if (shortNov === 0 && !isSilver && rnd() < 0.22) {
+            row.zayaUtv.push(r2(pp * (1.05 + rnd() * 0.12)));
+          } else row.zayaUtv.push(r2(pp * (0.25 + rnd() * 0.3)));
+        } else row.zayaUtv.push(r2(pp * rnd() * 0.1));
+        row.ost.push(m === 1 ? r2(row.planPrev[1] * (0.08 + rnd() * 0.22)) : null);
+        row.zayaUtvD.push(meta.davalka ? r2(row.zayaUtv[m] * (0.25 + rnd() * 0.1)) : 0);
+      }
+      if (rnd() < 0.3) row.nesogl = r2(row.planPrev[2] * (0.01 + rnd() * 0.05));
+      rows.push(row);
+    }
+  }
+
+  // Групповые факты: запущено/брак (агрегат по направлениям) + годовой ФП.
+  const allGroups = [...GOLD, ...SILVER];
+  const zap: Record<string, number[]> = {};
+  const brak: Record<string, number[]> = {};
+  const god: Record<string, (number | null)[]> = {};
+  for (const [gcode] of allGroups) {
+    zap[gcode] = [];
+    brak[gcode] = [];
+    god[gcode] = [];
+    for (let m = 0; m < 4; m++) {
+      let sumZu = 0;
+      let sumPp = 0;
+      for (const r of rows.filter((x) => x.group === gcode)) {
+        sumZu += r.zayaUtv[m];
+        sumPp += r.planPrev[m];
+      }
+      const share = m <= 1 ? 0.86 + rnd() * 0.12 : m === 2 ? 0.8 + rnd() * 0.15 : 0.6 + rnd() * 0.2;
+      const z = r2((m <= 1 ? sumZu : sumPp) * share);
+      zap[gcode].push(z);
+      brak[gcode].push(m === 3 ? 0 : r2(z * (0.005 + rnd() * 0.015)));
+      god[gcode].push(m === 3 ? null : r2(sumPp * (0.85 + rnd() * 0.3)));
+    }
+  }
+  zap["00375"] = zap["00375"].map(() => r2(15000 + rnd() * 70000));
+  brak["00375"] = zap["00375"].map((z) => r2(z * 0.008));
+  god["00375"] = [r2(20000 + rnd() * 40000), r2(15000 + rnd() * 30000), r2(8000 + rnd() * 20000), null];
+
+  // Пример владельца: остаток заявки Бриллиантов за ноя = 46 681,06.
+  const brill = rows.find((r) => r.group === "00001")!;
+  brill.ost[1] = 46681.06;
+
+  const facts: FactItem[] = [];
+  const push = (direction: string, group: string, period: string, source_code: string, mass: number) => {
+    if (mass !== 0) {
+      facts.push({ direction, analytic_group_code: group, period, source_code, mass_g: mass.toFixed(3) });
+    }
+  };
+  for (const r of rows) {
+    for (let m = 0; m < 4; m++) {
+      push(r.dir, r.group, months[m], "ЗаяУтв", r.zayaUtv[m]);
+      push(r.dir, r.group, months[m], "ЗаяУтвД", r.zayaUtvD[m]);
+      if (r.ost[m] != null) push(r.dir, r.group, months[m], "Остатки", r.ost[m]!);
+    }
+    if (r.nesogl != null) push(r.dir, r.group, cur, "ЗаяНеСогл", r.nesogl);
+  }
+  for (const [gcode] of allGroups) {
+    for (let m = 0; m < 4; m++) {
+      push("—", gcode, months[m], "ФактПлан", zap[gcode][m]);
+      push("—", gcode, months[m], "ФактБрак", brak[gcode][m]);
+    }
+  }
+  facts.sort((a, b) =>
+    [a.direction, a.analytic_group_code, a.period, a.source_code].join("|").localeCompare(
+      [b.direction, b.analytic_group_code, b.period, b.source_code].join("|"),
+    ),
+  );
+
+  // Базис v3 (текущий) и v2 (−3 % на открытых месяцах — демо-вариация).
+  const basisPlan: PlanRowItem[] = [];
+  const basisPlanV2: PlanRowItem[] = [];
+  for (const r of rows) {
+    for (let m = 0; m < 4; m++) {
+      basisPlan.push({
+        direction_code: r.code,
+        analytic_group_code: r.group,
+        period: months[m],
+        mass_g: r.planPrev[m].toFixed(2),
+      });
+      basisPlanV2.push({
+        direction_code: r.code,
+        analytic_group_code: r.group,
+        period: months[m],
+        mass_g: r2(m >= 2 ? r.planPrev[m] * 0.97 : r.planPrev[m]).toFixed(2),
+      });
+    }
+  }
+  const annualPlan: PlanRowItem[] = [];
+  for (const [gcode] of allGroups) {
+    for (let m = 0; m < 4; m++) {
+      if (god[gcode][m] != null) {
+        annualPlan.push({
+          direction_code: "—",
+          analytic_group_code: gcode,
+          period: months[m],
+          mass_g: (god[gcode][m] as number).toFixed(2),
+        });
+      }
+    }
+  }
+
+  const corrections: DeclaredCorrectionItem[] = [
+    {
+      direction_code: "Сети",
+      analytic_group_code: "00002",
+      period: months[2],
+      mass_g: "-12000.000",
+    },
+    {
+      direction_code: "Розница",
+      analytic_group_code: "00005",
+      period: months[3],
+      mass_g: "8500.000",
+    },
+  ];
+  const transfers: DeclaredTransferItem[] = [
+    // Перенос — групповая правка: направление словаря «Итого» (агрегатный код).
+    {
+      direction_code: "Итого",
+      analytic_group_code: "00005",
+      period: months[2],
+      request_period: months[1],
+      mass_g: "85000.000",
+    },
+    {
+      direction_code: "Итого",
+      analytic_group_code: "00002",
+      period: months[3],
+      request_period: months[2],
+      mass_g: "40000.000",
+    },
+  ];
+
+  const groups = allGroups.map(([code, name]) => ({
+    code,
+    name,
+    metal: SILVER.some(([c]) => c === code) ? "Серебро" : "Золото",
+  }));
+
+  const snapshot: ReleasePlanSnapshot = {
+    snapshot: {
+      capture_id: 412,
+      as_of: `${addMonths(cur, 0).slice(0, 8)}17T09:40:00`,
+      row_count: facts.length,
+      grain: "summary",
+    },
+    window: months,
+    basis: {
+      selected: {
+        load_batch_id: 103,
+        loaded_at: "2026-11-17T10:00:00",
+        param_year: 2027,
+        param_plan_kind: "Оперативный",
+        as_of: "2026-11-17",
+        source_file: "operational-103.xlsx",
+        capture_id: 412,
+      },
+      versions: [
+        {
+          load_batch_id: 103,
+          loaded_at: "2026-11-17T10:00:00",
+          param_year: 2027,
+          param_plan_kind: "Оперативный",
+          as_of: "2026-11-17",
+          source_file: "operational-103.xlsx",
+          capture_id: 412,
+        },
+        {
+          load_batch_id: 102,
+          loaded_at: "2026-11-03T10:00:00",
+          param_year: 2027,
+          param_plan_kind: "Оперативный",
+          as_of: "2026-11-03",
+          source_file: "operational-102.xlsx",
+          capture_id: 411,
+        },
+      ],
+    },
+    annual_batch: {
+      load_batch_id: 203,
+      loaded_at: "2026-05-01T08:00:00",
+      param_year: 2027,
+      param_plan_kind: "Годовой",
+      as_of: null,
+      source_file: "annual-203.xlsx",
+      capture_id: null,
+    },
+    directions: DIR_META.map((d) => ({ channel: d.code, name: d.name })),
+    groups,
+    facts,
+    declared_current: corrections,
+    transfers,
+    basis_plan: basisPlan,
+    annual_plan: annualPlan,
+  };
+
+  // Демо-вариация v2 (id 102): −3 % на открытых месяцах (как в прототипе).
+  if (params.basis_batch_id === 102) {
+    const monthsIdx = (period: string) => months.indexOf(period);
+    snapshot.basis = { selected: snapshot.basis.versions[1], versions: snapshot.basis.versions };
+    snapshot.basis_plan = snapshot.basis_plan.map((r) => ({
+      ...r,
+      mass_g: (Number(r.mass_g) * (monthsIdx(r.period) >= 2 ? 0.97 : 1)).toFixed(2),
+    }));
+  }
+  return snapshot;
+}

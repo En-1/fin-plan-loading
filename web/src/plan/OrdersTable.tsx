@@ -1,0 +1,382 @@
+// Блок А «Заказы по направлениям» (спека §3.2, ФД §7): двухуровневая шапка
+// (верх — блоки полей 1 уровня, низ — месяцы), одномоментные ЗаяНеСогл/Остатки
+// сразу после группы (объединённая ячейка на оба ряда), порядок блоков решения
+// владельца и4: ЗаяНеСогл → План прошлый → ЗаяУтв → Коррект ручная (только
+// незакрытые) → ЕщеЗаяв → План новый. «Коррект 1С» колонки НЕТ (решение 23.11).
+
+import { type ReactNode } from "react";
+
+import { fmt } from "./formulas";
+import { monthMeta } from "./months";
+import type { ScreenModel } from "./model";
+import type { OrdersRowInput, Vitrine } from "./formulas";
+import { CellNum, CellText, cellCls } from "./Cells";
+import { CUT_W, COL_W, DIR_W, GROUP_W, GridTable, INPUT_W, Th, type ColumnDef } from "./GridTable";
+import { InfoMark } from "./GridTable";
+
+const monthShort = (key: string): string => monthMeta(key).short;
+
+const TIPS = {
+  ns: "ЗаяНеСогл — факт несогласованных заказов, срез на дату слепка. Справочно (прогноз закрытия), в расчёт не входит",
+  os: "Остатки к запуску — срез одного месяца (по умолчанию последний закрытый). В формуле планового выпуска участвует только «своим» месяцом",
+  pp: "План прошлый — базис: оперативный план по прошлому ФП, выбранная версия",
+  zu: "ЗаяУтв — факт утверждённых заказов из слепка",
+  km: "Коррект ручная — абсолют в граммах, только по открытым месяцам. Клик по клетке — быстрый ввод, ⋯ или двойной клик — форма с основанием",
+  ez: "ЕщеЗаяв = План прошлый − ЗаяУтв + Коррект ручная; первый открытый месяц: недобор последнего закрытого вливается (M0+M1). Может быть отрицательным (перезаказ)",
+  pn: "План новый = ЗаяУтв + ЕщеЗаяв (баланс «Заказы»)",
+};
+
+export interface OrdersFilters {
+  pod: boolean;
+  silver: boolean;
+}
+
+interface OrdersTableProps {
+  model: ScreenModel;
+  vitrine: Vitrine;
+  selected: number[]; // индексы показанных месяцев
+  locks: boolean[];
+  ostCut: number; // индекс месяца среза остатков
+  filters: OrdersFilters;
+  onFiltersChange: (filters: OrdersFilters) => void;
+  basisLabel: string;
+  snapshotId: number | null;
+  todayShort: string; // «19.11» — дата слепка для одномоментной колонки
+}
+
+type Row =
+  | { kind: "dirhead"; direction: string; rows: OrdersRowInput[] }
+  | { kind: "group"; direction: string; row: OrdersRowInput; isSilver: boolean }
+  | { kind: "davalka"; direction: string; rows: OrdersRowInput[] };
+
+function ezFormulaTip(
+  row: OrdersRowInput,
+  mi: number,
+  months: string[],
+  locks: boolean[],
+  fo: number,
+  km: number | null,
+): string {
+  if (!locks[mi]) return "Месяц закрыт: ЕщеЗаяв = 0 (месяц материализован)";
+  const cur = row.months[months[mi]];
+  if (fo === mi && mi > 0) {
+    const prev = row.months[months[mi - 1]];
+    return (
+      `ЕщеЗаяв(${monthShort(months[mi])}) = [ПланПрошлый(${monthShort(months[mi - 1])}) ` +
+      `${fmt(prev?.planPrev ?? 0)} + ПланПрошлый(${monthShort(months[mi])}) ${fmt(cur?.planPrev ?? 0)}] − ` +
+      `[ЗаяУтв(${monthShort(months[mi - 1])}) ${fmt(prev?.zayaUtv ?? 0)} + ЗаяУтв(${monthShort(months[mi])}) ` +
+      `${fmt(cur?.zayaUtv ?? 0)}] + КорректРучная ${fmt(km ?? 0)} — недобор ${monthShort(months[mi - 1])} вливается (ФД §4)`
+    );
+  }
+  return (
+    `ЕщеЗаяв = План прошлый ${fmt(cur?.planPrev ?? 0)} − ЗаяУтв ${fmt(cur?.zayaUtv ?? 0)}` +
+    (km != null ? ` + Коррект ручная ${fmt(km)}` : " + Коррект ручная")
+  );
+}
+
+export function OrdersTable({
+  model,
+  vitrine,
+  selected,
+  locks,
+  ostCut,
+  filters,
+  onFiltersChange,
+  basisLabel,
+  snapshotId,
+  todayShort,
+}: OrdersTableProps) {
+  const months = model.months;
+  const shown = selected;
+  const openShown = shown.filter((i) => locks[i]);
+
+  // Колонки: Направление | Группа | ЗаяНеСогл | Остатки | поля × месяцы (итерация 4:
+  // тело идёт в порядке блоков шапки). Коррект ручная — только незакрытые месяцы.
+  const cols: ColumnDef[] = [
+    { key: "dir", w: DIR_W },
+    { key: "group", w: GROUP_W },
+    { key: "ns", w: CUT_W },
+    { key: "os", w: CUT_W },
+  ];
+  for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
+    for (const mi of f === "km" ? openShown : shown) {
+      cols.push({ key: `${f}-${mi}`, w: f === "km" ? INPUT_W : COL_W });
+    }
+  }
+
+  // Строки: заголовок направления с итогом → золото-группы → серебро (фильтр) →
+  // «В тч подряд» = ЗаяУтвД (фильтр). Итог направления включает скрытое серебро.
+  const rows: Row[] = [];
+  for (const direction of model.dirOrder) {
+    const rowsOfDir = model.input.rows.filter((r) => r.direction === direction);
+    if (!rowsOfDir.length) continue;
+    const gold = rowsOfDir.filter((r) => model.groupMetal.get(r.group) !== "Серебро");
+    const silver = rowsOfDir.filter((r) => model.groupMetal.get(r.group) === "Серебро");
+    rows.push({ kind: "dirhead", direction, rows: rowsOfDir });
+    for (const row of gold) rows.push({ kind: "group", direction, row, isSilver: false });
+    if (filters.silver) {
+      for (const row of silver) rows.push({ kind: "group", direction, row, isSilver: true });
+    }
+    const hasDavalka = rowsOfDir.some((r) =>
+      months.some((m) => (r.months[m]?.zayaUtvD ?? 0) !== 0 || r.months[m]?.zayaUtvD != null),
+    );
+    if (filters.pod && hasDavalka) rows.push({ kind: "davalka", direction, rows: rowsOfDir });
+  }
+
+  // ── шапка ──
+  const header: ReactNode[] = [];
+  header.push(
+    <Th key="h-dir" col={1} row="span2" className="h1 l" tip="Направление витрины (PQ-переработка канала)">
+      Направление
+    </Th>,
+    <Th key="h-group" col={2} row="span2" className="h2 l" style={{ borderRight: "2px solid var(--fp-sep)" }}>
+      Группа
+    </Th>,
+    <Th key="h-ns" col={3} row="span2" className="span2">
+      ЗаяНеСогл<InfoMark tip={TIPS.ns} />
+      <span className="cutsub">на {todayShort}</span>
+    </Th>,
+    <Th key="h-os" col={4} row="span2" className="span2 gsep">
+      Остатки<InfoMark tip={TIPS.os} />
+      <span className="cutsub">срез: {monthShort(months[ostCut])}</span>
+    </Th>,
+  );
+  let col = 5;
+  for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
+    const n = f === "km" ? openShown.length : shown.length;
+    if (n === 0) continue;
+    header.push(
+      <Th key={`h-${f}`} col={col} row="r1" className={`mh gsep ${f === "km" ? "" : ""}`}>
+        {f === "pp" ? "План прошлый" : f === "zu" ? "ЗаяУтв" : f === "km" ? "Коррект ручная" : f === "ez" ? "ЕщеЗаяв" : "План новый"}
+        <InfoMark tip={TIPS[f]} />
+      </Th>,
+    );
+    col += n;
+  }
+  for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
+    let first = true;
+    for (const mi of f === "km" ? openShown : shown) {
+      const month = months[mi];
+      const cls = cellCls("r2", f === "km" || locks[mi] ? "mo" : "mc", first && "gsep");
+      header.push(
+        <Th
+          key={`hm-${f}-${mi}`}
+          col={cols.findIndex((c) => c.key === `${f}-${mi}`) + 1}
+          row="r2"
+          className={cls}
+          tip={locks[mi] ? "Месяц открыт" : "Месяц закрыт: ввод недоступен"}
+        >
+          {monthShort(month)}
+        </Th>,
+      );
+      first = false;
+    }
+  }
+
+  // ── тело ──
+  const renderRow = (index: number): ReactNode => {
+    const r = rows[index];
+    const rc = (dir: string, group: string) => vitrine.rowCalc.get(`${dir}|${group}`)!;
+
+    if (r.kind === "dirhead") {
+      const all = r.rows;
+      const cells: ReactNode[] = [];
+      let ns: number | null = null;
+      let os = 0;
+      let osHas = false;
+      for (const row of all) {
+        if (row.nesogl != null) ns = (ns ?? 0) + row.nesogl;
+        const ost = row.months[months[ostCut]]?.ost;
+        if (ost != null) {
+          os += ost;
+          osHas = true;
+        }
+      }
+      cells.push(
+        <div key="d" className="fp-td l" style={{ gridColumn: "1 / span 2" }}>
+          {r.direction}
+        </div>,
+        <div key="ns" className={cellCls("fp-td", "num", ns == null && "nullv")} data-tip="ЗаяНеСогл, сумма направления (вкл. скрытое серебро)">
+          {fmt(ns)}
+        </div>,
+        <div key="os" className={cellCls("fp-td", "num", "gsep", !osHas && "nullv")} data-tip="Остатки к запуску, срез месяца — сумма направления (вкл. скрытое серебро)">
+          {fmt(osHas ? os : null)}
+        </div>,
+      );
+      for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
+        let first = true;
+        for (const mi of f === "km" ? openShown : shown) {
+          let v: number | null = null;
+          let has = false;
+          for (const row of all) {
+            const c = rc(row.direction, row.group)[mi];
+            if (f === "pp") v = (v ?? 0) + (c.pp ?? 0);
+            if (f === "zu") v = (v ?? 0) + (c.zu ?? 0);
+            if (f === "ez") v = (v ?? 0) + c.ez;
+            if (f === "pn") v = (v ?? 0) + c.pn;
+            if (f === "km" && c.km != null) {
+              v = (v ?? 0) + c.km;
+              has = true;
+            }
+          }
+          if (f === "pp" || f === "zu" || f === "ez" || f === "pn") has = true;
+          cells.push(
+            <div
+              key={`${f}-${mi}`}
+              className={cellCls("fp-td", "num", first && "gsep", f !== "zu" && f !== "pp" && "c-calc", f === "km" && !has && "nullv", f === "pn" && (v ?? 0) < 0 && "neg")}
+              data-tip={f === "ez" ? "ЕщеЗаяв = Σ строк направления (вкл. скрытое серебро)" : f === "pn" ? "План новый = ЗаяУтв + ЕщеЗаяв" : f === "pp" ? `План прошлый (базис ${basisLabel})` : f === "zu" ? `Факт утверждённых заказов, слепок #${snapshotId}` : "Коррект ручная, сумма направления"}
+            >
+              {fmt(has ? v : null)}
+            </div>,
+          );
+          first = false;
+        }
+      }
+      return cells;
+    }
+
+    if (r.kind === "davalka") {
+      const cells: ReactNode[] = [
+        <div key="d" className="fp-td l" />,
+        <div key="g" className="fp-td l2">
+          В тч подряд <span className="fp-ag" data-tip="ЗаяУтвД: ЗаяУтв с видом договора «Д» (давальческое)">Д</span>
+        </div>,
+        <div key="ns" className="fp-td num nullv" data-tip="Несогласованных заказов в срезе нет (—)">
+          —
+        </div>,
+        <div key="os" className="fp-td num gsep nullv">
+          —
+        </div>,
+      ];
+      for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
+        let first = true;
+        for (const mi of f === "km" ? openShown : shown) {
+          let v: number | null = null;
+          if (f === "zu") {
+            for (const row of r.rows) v = (v ?? 0) + (row.months[months[mi]]?.zayaUtvD ?? 0);
+          }
+          cells.push(
+            <div
+              key={`${f}-${mi}`}
+              className={cellCls("fp-td", "num", first && "gsep", f !== "zu" && "nullv", f === "zu" && "svc")}
+              data-tip={f === "zu" ? "ЗаяУтвД — давальческие договоры, справочно (не входит в расчёт)" : undefined}
+            >
+              {f === "zu" ? fmt(v) : "—"}
+            </div>,
+          );
+          first = false;
+        }
+      }
+      return cells;
+    }
+
+    // group row
+    const row = r.row;
+    const per = rc(row.direction, row.group);
+    const isSilver = r.isSilver;
+    const cells: ReactNode[] = [
+      <CellText key="d" variant="l">
+        {isSilver ? "" : row.direction}
+      </CellText>,
+      <CellText key="g" variant="l2">
+        {model.groupName.get(row.group) ?? row.group}
+        {isSilver && (
+          <span className="fp-ag" data-tip="Серебро-группа: металл — производный группы (PQ)">
+            Ag
+          </span>
+        )}
+      </CellText>,
+      <CellNum
+        key="ns"
+        v={row.nesogl}
+        tip={row.nesogl == null ? "Несогласованных заказов в срезе нет (—)" : `Справочно: прогноз закрытия несогласованных, срез на ${todayShort}`}
+      />,
+      <CellNum
+        key="os"
+        v={row.months[months[ostCut]]?.ost ?? null}
+        sep
+        tip={(row.months[months[ostCut]]?.ost ?? null) == null ? `Остатков к запуску в срезе ${monthShort(months[ostCut])} нет (—)` : `Остатки к запуску, срез ${monthShort(months[ostCut])}`}
+      />,
+    ];
+    for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
+      let first = true;
+      for (const mi of f === "km" ? openShown : shown) {
+        const c = per[mi];
+        if (f === "pp") {
+          cells.push(<CellNum key={`pp-${mi}`} v={c.pp} sep={first} tip={`План прошлый (базис ${basisLabel})`} />);
+        } else if (f === "zu") {
+          cells.push(<CellNum key={`zu-${mi}`} v={c.zu} sep={first} tip={`Факт утверждённых заказов, слепок #${snapshotId}`} />);
+        } else if (f === "km") {
+          cells.push(
+            <div
+              key={`km-${mi}`}
+              className={cellCls("fp-td", first && "gsep", isSilver && "locked")}
+              data-tip={isSilver ? "Серебро-строка: ввод корректировки заблокирован (вопрос Q4 спеки)" : "Коррект ручная — ввод в клетке появится в следующая часть окна 024"}
+            >
+              {isSilver ? (
+                "—"
+              ) : (
+                <button type="button" className="fp-cellbtn" disabled aria-label="Корректировка: ввод — следующая часть окна 024">
+                  <span style={{ opacity: 0.6 }}>ввести…</span>
+                </button>
+              )}
+            </div>,
+          );
+        } else if (f === "ez") {
+          cells.push(
+            <CellNum
+              key={`ez-${mi}`}
+              v={c.ez}
+              calc
+              neg={c.ez < 0}
+              sep={first}
+              tip={ezFormulaTip(row, mi, months, locks, vitrine.fo, c.km)}
+            />,
+          );
+        } else {
+          cells.push(
+            <CellNum
+              key={`pn-${mi}`}
+              v={c.pn}
+              calc
+              neg={c.pn < 0}
+              sep={first}
+              tip={`План новый = ЗаяУтв ${fmt(c.zu ?? 0)} + ЕщеЗаяв ${fmt(c.ez)}`}
+            />,
+          );
+        }
+        first = false;
+      }
+    }
+    return cells;
+  };
+
+  return (
+    <section className="fp-blk">
+      <div className="fp-blk-h">
+        <h2>Заказы по направлениям</h2>
+        <span className="sub">граммы, 2 знака</span>
+        <span className="grow" />
+        <button
+          type="button"
+          className="fp-fchip"
+          aria-pressed={filters.pod}
+          onClick={() => onFiltersChange({ ...filters, pod: !filters.pod })}
+          data-tip="Показать строки «В тч подряд» — ЗаяУтвД: утверждённые заказы с видом договора «Д» (давальческое)"
+        >
+          Подряд
+        </button>
+        <button
+          type="button"
+          className="fp-fchip"
+          aria-pressed={filters.silver}
+          onClick={() => onFiltersChange({ ...filters, silver: !filters.silver })}
+          data-tip="Показать серебро-группы направления (металл — производный от группы; входит в итог направления)"
+        >
+          Серебро
+        </button>
+      </div>
+      <GridTable cols={cols} col1W={DIR_W} header={header} rowCount={rows.length} renderRow={renderRow} />
+    </section>
+  );
+}

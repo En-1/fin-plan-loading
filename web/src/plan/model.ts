@@ -1,0 +1,254 @@
+// Адаптер снимка операндов (GET /planning/release-plan) → вход формул витрины
+// (REQ-3): факты по видам ФД §2, действующие declared-входы, базис и годовой планы.
+//
+// НЕСОВМЕСТИМОСТЬ ОСЕЙ, которую адаптер сглаживает (задокументирована в П.2 брифа 024):
+// факты несут ИМЕНА направлений витрины (PQ-переработка channel), а declared-входы и
+// строки планов — КОДЫ справочника dict_plan_direction. Соответствие — предмет
+// владельца: GET коды проходит как есть и отображение не изобретает. Экран несёт
+// каноническую таблицу до решения; «Остатки Выст» ↔ «ОСП» — открытая пара
+// (канон PQ не даёт однозначного кода) — вопрос владельцу, не молчаливое решение.
+
+import type {
+  DeclaredCorrectionItem,
+  DeclaredTransferItem,
+  FactItem,
+  PlanRowItem,
+  ReleasePlanSnapshot,
+} from "../api";
+import {
+  computeAll,
+  correctionValue,
+  type ManualInputs,
+  type OrdersMonthInput,
+  type OrdersRowInput,
+  type ScreenInput,
+  type Vitrine,
+} from "./formulas";
+import { compareMonths } from "./months";
+
+/** Витрина (имя PQ) → код dict_plan_direction — для записи входов (Р-8). */
+const VITRINE_TO_CODE: Record<string, string> = {
+  "Клиенты ВЭД": "ВЭД",
+  "Клиенты Сетевики": "Сети",
+  "Клиенты ОСП": "ОПТ заявки",
+  "Розница": "Розница",
+  "Е-ком": "Е-ком",
+  "Казахстан": "Казахстан",
+  "Остатки ОСП": "ОПТ остатки", // миграция 0003: «Остатки ОСП» → «ОПТ остатки»
+  "Остатки Выст": "ОСП", // открытая пара — кода канала «Выст» в справочнике нет
+};
+
+/** Код dict_plan_direction → имя направления витрины (обратный канон). */
+const CODE_TO_VITRINE: Record<string, string> = Object.fromEntries(
+  Object.entries(VITRINE_TO_CODE).map(([name, code]) => [code, name]),
+);
+
+/** Имя витрины → код справочника (запись входов); null — кода нет, правка блокируется. */
+export function vitrineDirectionCode(name: string): string | null {
+  return VITRINE_TO_CODE[name] ?? null;
+}
+
+function factIndex(facts: FactItem[]): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const f of facts) {
+    const key = `${f.direction}|${f.analytic_group_code}|${f.period}|${f.source_code}`;
+    map.set(key, (map.get(key) ?? 0) + Number(f.mass_g));
+  }
+  return map;
+}
+
+function planIndex(rows: PlanRowItem[]): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const r of rows) {
+    const key = `${r.direction_code}|${r.analytic_group_code}|${r.period}`;
+    map.set(key, (map.get(key) ?? 0) + Number(r.mass_g));
+  }
+  return map;
+}
+
+/** Модель экрана: вход формул + справочники + сохранённые входы (черновики — сверху). */
+export interface ScreenModel {
+  months: string[];
+  /** Вход computeAll (REQ-4). */
+  input: ScreenInput;
+  /** Действующие declared-входы (снимок): корректировки + переносы. */
+  savedManual: ManualInputs;
+  /** Направления витрины в порядке показа (канон directions, затем прочие по алфавиту). */
+  dirOrder: string[];
+  /** Группы в порядке показа: золото (по коду), затем серебро. */
+  goldGroups: string[];
+  silverGroups: string[];
+  /** код → имя группы. */
+  groupName: Map<string, string>;
+  /** код → металл («Золото»/«Серебро») — производный имени (PQ). */
+  groupMetal: Map<string, string>;
+  /** Снимок операндов как получен (для экспорта и записи: capture_id, load_batch_id). */
+  snapshot: ReleasePlanSnapshot;
+}
+
+/** Сборка модели из снимка. */
+export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
+  const months = snapshot.window;
+  const facts = factIndex(snapshot.facts);
+  const basis = planIndex(snapshot.basis_plan);
+  const annual = planIndex(snapshot.annual_plan);
+
+  const groupName = new Map(snapshot.groups.map((g) => [g.code, g.name]));
+  const groupMetal = new Map(snapshot.groups.map((g) => [g.code, g.metal]));
+
+  // Порядок направлений: канон directions, затем неизвестные витрине — по алфавиту.
+  const known = snapshot.directions.map((d) => d.name);
+  const seen = new Set<string>();
+  const dirOrder: string[] = [];
+  for (const name of known) {
+    if (!seen.has(name)) {
+      seen.add(name);
+      dirOrder.push(name);
+    }
+  }
+  for (const f of snapshot.facts) {
+    const rowKinds = f.source_code !== "ФактПлан" && f.source_code !== "ФактБрак";
+    if (!rowKinds) continue;
+    if (!seen.has(f.direction)) {
+      seen.add(f.direction);
+      dirOrder.push(f.direction);
+    }
+  }
+  const rest = dirOrder.splice(known.length);
+  rest.sort();
+  dirOrder.push(...rest);
+
+  // Группы: золото по коду, затем серебро (порядок строк стр. 1/2 и ИТОГО стр. 2).
+  const goldGroups: string[] = [];
+  const silverGroups: string[] = [];
+  for (const g of snapshot.groups) {
+    if (g.metal === "Серебро") silverGroups.push(g.code);
+    else goldGroups.push(g.code);
+  }
+
+  // Строки заказов: пары (направление × группа) из фактов ∪ базиса ∪ входов
+  // (вход на строке без фактов — строка остаётся видимой). Групповые виды
+  // (ФактПлан/ФактБрак) строк не порождают: заказы читают ЗаяУтв/ЗаяНеСогл/Остатки.
+  const pairs = new Map<string, { direction: string; group: string }>();
+  const addPair = (direction: string, group: string) => {
+    const key = `${direction}|${group}`;
+    if (!pairs.has(key)) pairs.set(key, { direction, group });
+  };
+  for (const f of snapshot.facts) {
+    if (f.source_code !== "ФактПлан" && f.source_code !== "ФактБрак") {
+      addPair(f.direction, f.analytic_group_code);
+    }
+  }
+  for (const [key] of basis) {
+    const [code, group] = key.split("|");
+    addPair(CODE_TO_VITRINE[code] ?? code, group);
+  }
+  const declaredRows: DeclaredCorrectionItem[] = snapshot.declared_current;
+  const declaredTransfers: DeclaredTransferItem[] = snapshot.transfers;
+  for (const c of declaredRows) {
+    addPair(CODE_TO_VITRINE[c.direction_code] ?? c.direction_code, c.analytic_group_code);
+  }
+  // Переносы — групповые (блок Б), направление строки не порождают.
+
+  // Строки в порядке направлений, внутри — по коду группы.
+  const rowList: OrdersRowInput[] = [];
+  for (const direction of dirOrder) {
+    const ofDir = [...pairs.values()]
+      .filter((p) => p.direction === direction)
+      .sort((a, b) => compareMonths(a.group, b.group));
+    for (const p of ofDir) {
+      // ЗаяНеСогл — срез на дату: в регистре вид по периодам, витрина берёт одну
+      // цифру на строку — сумма фактов окна (обычно слепок несёт один месяц вида).
+      let nesogl: number | null = null;
+      for (const m of months) {
+        const v = facts.get(`${direction}|${p.group}|${m}|ЗаяНеСогл`);
+        if (v != null) nesogl = (nesogl ?? 0) + v;
+      }
+      const monthsData: Partial<Record<string, OrdersMonthInput>> = {};
+      for (const m of months) {
+        const zu = facts.get(`${direction}|${p.group}|${m}|ЗаяУтв`) ?? null;
+        const code = VITRINE_TO_CODE[direction] ?? direction;
+        monthsData[m] = {
+          planPrev: basis.get(`${code}|${p.group}|${m}`) ?? null,
+          zayaUtv: zu,
+          zayaUtvD: facts.get(`${direction}|${p.group}|${m}|ЗаяУтвД`) ?? null,
+          ost: facts.get(`${direction}|${p.group}|${m}|Остатки`) ?? null,
+        };
+      }
+      rowList.push({ direction, group: p.group, nesogl, months: monthsData });
+    }
+  }
+
+  // Группы: запущено/брак — суммы фактов по группам; годовой — суммы строк плана.
+  const groupInputs = [...goldGroups, ...silverGroups].map((group) => {
+    const monthsData: Partial<Record<string, { zap: number | null; brak: number | null; god: number | null }>> = {};
+    for (const m of months) {
+      let zap: number | null = null;
+      let brak: number | null = null;
+      for (const direction of dirOrder) {
+        const z = facts.get(`${direction}|${group}|${m}|ФактПлан`);
+        const b = facts.get(`${direction}|${group}|${m}|ФактБрак`);
+        if (z != null) zap = (zap ?? 0) + z;
+        if (b != null) brak = (brak ?? 0) + b;
+      }
+      let god: number | null = null;
+      for (const [key, mass] of annual) {
+        const [, g, period] = key.split("|");
+        if (g === group && period === m) god = (god ?? 0) + mass;
+      }
+      monthsData[m] = { zap, brak, god };
+    }
+    return { group, months: monthsData };
+  });
+
+  const savedManual: ManualInputs = {
+    corrections: declaredRows.map((c) => ({
+      direction: CODE_TO_VITRINE[c.direction_code] ?? c.direction_code,
+      group: c.analytic_group_code,
+      month: c.period,
+      value: Number(c.mass_g),
+    })),
+    transfers: declaredTransfers.map((t) => ({
+      group: t.analytic_group_code,
+      from: t.request_period, // Р-8: request_period = X (исходящий)
+      to: t.period, // period = X+1 (приходящий)
+      mass: Number(t.mass_g),
+    })),
+  };
+
+  return {
+    months,
+    input: { months, rows: rowList, groups: groupInputs },
+    savedManual,
+    dirOrder,
+    goldGroups,
+    silverGroups,
+    groupName,
+    groupMetal,
+    snapshot,
+  };
+}
+
+/** Витрина экрана: сохранённые входы + черновики поверх (черновики после — перекрывают). */
+export function computeVitrine(model: ScreenModel, manual: ManualInputs, locks: boolean[]): Vitrine {
+  const combined: ManualInputs = {
+    corrections: [...model.savedManual.corrections, ...manual.corrections],
+    transfers: [...model.savedManual.transfers, ...manual.transfers],
+  };
+  return computeAll(model.input, combined, locks);
+}
+
+/** Действующее значение ключа черновика: базовое (снимок) либо черновик. */
+export function draftBase(
+  model: ScreenModel,
+  direction: string,
+  group: string,
+  month: string,
+): number | null {
+  return correctionValue(model.savedManual, direction, group, month)?.value ?? null;
+}
+
+/** Итоговая ширина/высота и геометрия таблиц витрины — общий модуль для таблиц П.2. */
+export function metalOf(model: ScreenModel, group: string): "Au" | "Ag" {
+  return model.groupMetal.get(group) === "Серебро" ? "Ag" : "Au";
+}

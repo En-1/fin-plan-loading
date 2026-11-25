@@ -241,15 +241,15 @@ scaffolding spec-kit — в `.specify/` (шаблоны, скрипты, `memory
 
 ## Команды проверки
 
-Всё гоняем в контейнере, на хост ничего не ставим:
+Контейнера нет и не будет — проверки в проектном `.venv` (решение владельца 2026-11-25;
+глобально на хост пакеты не ставим, зависимости уже в `.venv`):
 
 ```bash
-docker compose -f docker-compose.dev.yml exec app pytest -q
-docker compose -f docker-compose.dev.yml exec app ruff check src tests
-docker compose -f docker-compose.dev.yml --profile migrate run --rm migrate
+.venv/Scripts/python -m pytest -q
+.venv/Scripts/python -m ruff check src tests
 ```
 
-Перед коммитом обязаны проходить и линтер, и тесты.
+Миграции на копии БД и деплой — человек (runbooks). Перед коммитом обязаны проходить и линтер, и тесты.
 
 **Одна команда — одно число.** Число зелёных тестов записывается в артефакт заморозки, в вердикт гейта и
 в `tasks.md` фичи — везде одинаковое; «всё чисто» без числа не считается. Изменилось — объяснить состав

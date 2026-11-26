@@ -516,21 +516,22 @@ function buildCmpSheet(ws: Worksheet, input: PlanExportInput): void {
     const universe = isItogo ? model.goldGroups : [group!];
     spec.forEach((s, i) => {
       let god: number | null = null;
-      let last = 0;
+      let oper = 0;
       let pz = 0;
       for (const g of universe) {
         const c = vitrine.groups.get(g)?.[s.mi];
         if (c) {
           if (c.god != null) god = (god ?? 0) + c.god;
-          last += c.last;
+          // В7/П.6: «Оперативный ФП» = плановый выпуск живого расчёта
+          oper += c.pv;
           pz += c.pz;
         }
       }
       const cell = ws.getCell(r, 2 + i);
       if (s.field === "god") massCell(cell, god);
-      else if (s.field === "oper") massCell(cell, r2(last));
-      else if (s.field === "izg") massCell(cell, god != null ? r2(last - god) : null);
-      else massCell(cell, r2(pz - last));
+      else if (s.field === "oper") massCell(cell, r2(oper));
+      else if (s.field === "izg") massCell(cell, god != null ? r2(oper - god) : null);
+      else massCell(cell, r2(pz - oper));
     });
     r += 1;
   }

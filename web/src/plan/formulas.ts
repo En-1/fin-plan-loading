@@ -138,8 +138,6 @@ export interface GroupMonthCalc {
   pv: number;
   /** Годовой ФП. */
   god: number | null;
-  /** «Оперативный ФП» стр. 2 = Σ План прошлый строк группы. */
-  last: number;
   /** «Срез заявок на дату» стр. 2 = Σ ЗаяУтв строк группы. */
   pz: number;
 }
@@ -284,7 +282,6 @@ export function computeAll(
       const key = months[mi];
       let ost = 0;
       let ostHas = false;
-      let ppSum = 0;
       let zuSum = 0;
       let ez = 0;
       let pn = 0;
@@ -294,7 +291,6 @@ export function computeAll(
           ost += cur.ost;
           ostHas = true;
         }
-        ppSum += cur?.planPrev ?? 0;
         zuSum += cur?.zayaUtv ?? 0;
         const rc = rowCalc.get(`${row.direction}|${row.group}`)?.[mi];
         if (rc) {
@@ -321,7 +317,6 @@ export function computeAll(
         tr,
         pv,
         god: gm?.god ?? null,
-        last: r2(ppSum),
         pz: r2(zuSum),
       });
     }

@@ -419,14 +419,18 @@ test("Сравнение итогов: Год ФП / Оперативный / И
   const rBr = findRow(ws, "Бриллианты", 1);
   assert.ok(rBr > 0);
   assert.equal(ws.getCell(rBr, 6).value, 50000); // Год ФП дек
-  assert.equal(ws.getCell(rBr, 7).value, 52681.06); // Оперативный = Σ ПП строк группы
-  assert.equal(ws.getCell(rBr, 8).value, 2681.06); // Изм от Года
-  const izd = ws.getCell(rBr, 9); // Изм от «19.11» = Σ ЗУ − Σ ПП
-  assert.equal(izd.value, -17681.06);
+  // В7/П.6: Оперативный = pv живого расчёта (то же, что Итого «Выпуска по группам»)
+  assert.equal(ws.getCell(rBr, 7).value, 58181.06);
+  assert.equal(ws.getCell(rBr, 8).value, 8181.06); // Изм от Года = Опер − Год
+  const izd = ws.getCell(rBr, 9); // Изм от «даты» = срез заявок − Оперативный
+  assert.equal(izd.value, -23181.06);
   assert.equal(izd.numFmt, "#,##0.00");
   const rIt = findRow(ws, "ИТОГО", 1);
   assert.ok(rIt > 0, "строка ИТОГО (только золото)");
   assert.equal(ws.getCell(rIt, 6).value, 64000);
+  // ИТОГО Опер = Итого ПВ золота (72981.06, П.4) — «как в Сравнении Итогов»
+  assert.equal(ws.getCell(rIt, 7).value, 72981.06);
+  assert.equal(ws.getCell(rIt, 8).value, 8981.06);
   assert.ok(findRow(ws, "Серебро", 1) > 0, "серебро-группы после ИТОГО");
 });
 

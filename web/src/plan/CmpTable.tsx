@@ -2,6 +2,8 @@
 // после золото-групп строка ИТОГО (только золото, чистая), затем серебро;
 // шапка: верх — МЕСЯЦ (блок 1 уровня), второй — поля (Год ФП · Оперативный ФП ·
 // Изм от Года · Изм от «дата»); комментарий — тултип на «Изм от "дата"» (не поле).
+// В7/П.6: «Оперативный ФП» = ИТОГО планового выпуска текущего расчёта — живое
+// число, то же, что Итого «Выпуска по группам» (изменения черновиков видны сразу).
 // Тултипы — строки изменений по направлениям (заявки) и переносы выпуска с
 // комментарием, числа в кг (итерация 7): без служебной подписи внутри тултипа.
 
@@ -21,7 +23,7 @@ const FIELDS = ["god", "oper", "izg", "izd"] as const;
 
 const TIPS = {
   god: "Год ФП — план с plan_kind «годовой»",
-  oper: "Оперативный ФП — базис стр. 1 (выбранная версия)",
+  oper: "Оперативный ФП — ИТОГО планового выпуска текущего расчёта: живое число, то же, что Итого «Выпуска по группам» (В7)",
   izg: "Изм от Года = Оперативный − Год",
   izd: "Изм от «даты» = срез заявок на дату − Оперативный. Наведи — строки: изменения по направлениям (заявки) и переносы, кг, только с комментарием",
 };
@@ -126,7 +128,7 @@ export function CmpTable({ model, vitrine, selected, manual, todayShort }: CmpTa
     shown.forEach((mi, j) => {
       const month = months[mi];
       let god: number | null = null;
-      let last = 0;
+      let oper = 0;
       let pz = 0;
       const universe = group == null ? gold : [group];
       for (const g of universe) {
@@ -135,12 +137,14 @@ export function CmpTable({ model, vitrine, selected, manual, todayShort }: CmpTa
           if (c.god != null) {
             god = (god ?? 0) + c.god;
           }
-          last += c.last;
+          // В7/П.6: «Оперативный ФП» = плановый выпуск живого расчёта (то же
+          // число, что Итого «Выпуска по группам»; ИТОГО — только золото).
+          oper += c.pv;
           pz += c.pz;
         }
       }
-      const izg = god != null ? r2(last - god) : null;
-      const izd = r2(pz - last);
+      const izg = god != null ? r2(oper - god) : null;
+      const izd = r2(pz - oper);
       const lines = tipLines(manual, group, gold, month);
       const noLinesTip =
         group == null
@@ -170,7 +174,7 @@ export function CmpTable({ model, vitrine, selected, manual, todayShort }: CmpTa
           {fmt(god)}
         </div>,
         <div key={`oper-${mi}`} className="fp-td num gsep" data-tip={TIPS.oper}>
-          {fmt(last)}
+          {fmt(oper)}
         </div>,
         <div
           key={`izg-${mi}`}

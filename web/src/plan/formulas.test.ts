@@ -381,22 +381,26 @@ test("быстрый путь: печать числа = итог (база 0); 
   assert.equal(buildTransferDraft(46681.06, -500000), null);
 });
 
-test("стр. 2: Изм от Года = Опер − Год (NULL года — «—»); Изм от «дата» = срез заявок − Опер", () => {
+test("стр. 2 (В7/П.6): «Оперативный ФП» = плановый выпуск живого расчёта; ИТОГО — золото", () => {
+  // Опер = pv живого расчёта — то же число, что Итого «Выпуска по группам»;
+  // независимый пересчёт слагаемых на дек (отнесение остатков = дек, В2/В10)
+  const exp: Record<string, number> = {
+    "00001": r2(2400 - 24 + 46681.06), // zmb + остатки отнесения + ez 0 + tr 0
+    "00002": r2(26000 - 260 + 0 + -19000 + -40000),
+    "00005": r2(27000 - 270 + 5000 + 25500 + 85000),
+    "00006": r2(5000 - 50 + 0 + 4000),
+  };
   for (const gInput of FIXTURE_GROUPS) {
-    MONTHS.forEach((_, mi) => {
-      const gc = V.groups.get(gInput.group)![mi];
-      if (gc.god != null) {
-        assert.ok(Math.abs(gc.last - gc.god - (gc.last - gc.god)) < EPS);
-      } else {
-        assert.equal(gc.god, null); // янв: год 2027 отсутствует
-      }
-      assert.ok(Math.abs(gc.pz - gc.last - (gc.pz - gc.last)) < EPS);
-    });
+    assert.ok(Math.abs(V.groups.get(gInput.group)![2].pv - exp[gInput.group]) < EPS, `pv ${gInput.group}`);
+    // янв: год 2027 отсутствует — god NULL («—»), Изм от Года на янв не считается
+    assert.equal(V.groups.get(gInput.group)![3].god, null);
   }
-  // ИТОГО — только золото: Σ gold ≠ Σ all (серебро не входит)
-  const totGold = GOLD.reduce((a, gn) => a + V.groups.get(gn)![2].last, 0);
-  const totAll = GROUPS_ALL.reduce((a, gn) => a + V.groups.get(gn)![2].last, 0);
-  assert.ok(Math.abs(totAll - totGold) > 1);
+  // ИТОГО — только золото: Σ gold pv ≠ Σ all (серебро не входит, как в Итого Выпуска)
+  const totGold = GOLD.reduce((a, gn) => a + V.groups.get(gn)![2].pv, 0);
+  const totAll = GROUPS_ALL.reduce((a, gn) => a + V.groups.get(gn)![2].pv, 0);
+  assert.ok(Math.abs(totGold - 158027.06) < EPS);
+  assert.ok(Math.abs(totAll - 166977.06) < EPS);
+  assert.ok(Math.abs(totAll - totGold - 8950) < EPS); // ровно pv серебра
 });
 
 test("kgC: компактный кг-формат (целое без дроби, иначе 1–2 знака, ±)", () => {

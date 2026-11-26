@@ -350,11 +350,12 @@ function buildOutputSheet(ws: Worksheet, input: PlanExportInput): void {
     r += 1;
   }
 
-  // Итого: чистая строка (как на экране); «Перенос» — «—», если всех групп 0.
+  // Итого: чистая строка (как на экране); золото-группы (В4/П.4 — серебро видно
+  // строками, в ИТОГО не входит); «Перенос» — «—», если всех золото-групп 0.
   leftCell(ws.getCell(r, 1), "Итого", true);
   let ost = 0;
   let ostHas = false;
-  for (const group of allGroups) {
+  for (const group of model.goldGroups) {
     const v = vitrine.groups.get(group)?.[0]?.ostTotal;
     if (v != null) {
       ost += v;
@@ -365,7 +366,7 @@ function buildOutputSheet(ws: Worksheet, input: PlanExportInput): void {
   spec.forEach((s, i) => {
     let v = 0;
     let has = s.field !== "tr";
-    for (const group of allGroups) {
+    for (const group of model.goldGroups) {
       const c = vitrine.groups.get(group)![s.mi];
       if (s.field === "zap") v += c.zap ?? 0;
       if (s.field === "brak") v += c.brak ?? 0;

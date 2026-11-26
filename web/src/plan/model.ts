@@ -226,7 +226,8 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
 
   return {
     months,
-    input: { months, rows: rowList, groups: groupInputs },
+    // gold — золото-группы (после скрытия): балансы/ИТОГО без серебра (В4/П.4)
+    input: { months, rows: rowList, groups: groupInputs, gold: goldGroups },
     savedManual,
     dirOrder,
     goldGroups,

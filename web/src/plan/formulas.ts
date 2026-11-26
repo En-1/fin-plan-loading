@@ -63,6 +63,10 @@ export interface ScreenInput {
   months: MonthKey[];
   rows: OrdersRowInput[];
   groups: GroupInput[];
+  /** Золото-группы (после скрытия — 00001–00005; В4/П.4): балансы «Заказы»/
+   *  «Выпуск» и Δ — только они, «как в Сравнении Итогов»; серебро-строки видимы,
+   *  в ИТОГО/балансы не входят. Нет поля — все группы (фикстуры). */
+  gold?: string[];
 }
 
 // ─── Ручные входы (declared; сохранённые и черновики одним списком — черновик ПОСЛЕ
@@ -142,9 +146,9 @@ export interface GroupMonthCalc {
 
 export interface BalanceMonth {
   month: MonthKey;
-  /** Баланс «Заказы» = Σ ПланНовый (все группы, вкл. серебро). */
+  /** Баланс «Заказы» = Σ ПланНовый (золото-группы, В4/П.4). */
   b1: number;
-  /** Баланс «Выпуск» = Σ ПлановыйВыпуск. */
+  /** Баланс «Выпуск» = Σ ПлановыйВыпуск (золото-группы, В4/П.4). */
   b2: number;
   /** ΔЗаказы = b1 − b1(X−1); первый месяц окна — NULL («—», Q5). */
   d1: number | null;
@@ -327,7 +331,11 @@ export function computeAll(
   const bal: BalanceMonth[] = months.map((month, mi) => {
     let b1 = 0;
     let b2 = 0;
+    // В4/П.4: балансы и Δ — золото-группы («как в Сравнении Итогов»); серебро
+    // остаётся видимым в таблицах, но в балансы не входит.
+    const balGroups = new Set(input.gold ?? input.groups.map((g) => g.group));
     for (const g of input.groups) {
+      if (!balGroups.has(g.group)) continue;
       const gc = groups.get(g.group)?.[mi];
       if (gc) {
         b1 += gc.pn;

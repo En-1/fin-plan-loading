@@ -145,13 +145,13 @@ export function OutputTable({
     // Последняя строка — Итого (чистая, итерация 4).
     if (index === allGroups.length) {
       const cells: ReactNode[] = [
-        <div key="g" className="fp-td l rsep">
+        <div key="g" className="fp-td l rsep" data-tip="Итого — золото-группы (В4): серебро видно строками, в ИТОГО не входит">
           Итого
         </div>,
       ];
       let ost = 0;
       let ostHas = false;
-      for (const g of allGroups) {
+      for (const g of model.goldGroups) {
         const v = vitrine.groups.get(g)?.[0]?.ostTotal;
         if (v != null) {
           ost += v;
@@ -168,7 +168,7 @@ export function OutputTable({
         for (const mi of shown) {
           let v: number | null = 0;
           let has = f !== "tr";
-          for (const g of allGroups) {
+          for (const g of model.goldGroups) {
             const c = vitrine.groups.get(g)![mi];
             if (f === "zap") v += c.zap ?? 0;
             if (f === "brak") v += c.brak ?? 0;

@@ -262,6 +262,29 @@ test("В3 (дефект 2400): pv(X) несёт остатки ⇔ X = меся�
   assert.ok(Math.abs(vNull.groups.get("00001")![2].pv - 3000) < EPS);
 });
 
+test("П.4/В4: балансы и Δ — золото-группы; серебро видно, в ИТОГО не входит", () => {
+  const vGold = computeAll({ ...SCREEN, gold: GOLD }, MANUAL, DEF_LOCKS, "2026-12");
+  const vAll = computeAll(SCREEN, MANUAL, DEF_LOCKS, "2026-12");
+  for (let mi = 0; mi < MONTHS.length; mi++) {
+    let b1 = 0;
+    let b2 = 0;
+    for (const code of GOLD) {
+      const c = vAll.groups.get(code)![mi];
+      b1 += c.pn;
+      b2 += c.pv;
+    }
+    assert.ok(Math.abs(vGold.bal[mi].b1 - r2(b1)) < EPS, `b1 m${mi}`);
+    assert.ok(Math.abs(vGold.bal[mi].b2 - r2(b2)) < EPS, `b2 m${mi}`);
+  }
+  // серебро (00006) вносит ненулевые pn/pv → балансы «все группы» различаются
+  // с золото-балансами (проверка, что фильтр реально отсекает)
+  assert.notEqual(vGold.bal[2].b2, vAll.bal[2].b2);
+  assert.notEqual(vGold.bal[2].b1, vAll.bal[2].b1);
+  // Δ и расхождение — производные золото-балансов (месяц-к-месяцу)
+  assert.ok(Math.abs(vGold.bal[2].d2 - r2(vGold.bal[2].b2 - vGold.bal[1].b2)) < EPS);
+  assert.ok(Math.abs(vGold.bal[2].div - r2(vGold.bal[2].d1 - vGold.bal[2].d2)) < EPS);
+});
+
 test("балансы: Δ месяц-к-месяцу, расхождение; первый месяц окна — «—» (Q5)", () => {
   assert.equal(V.bal[0].d1, null);
   assert.equal(V.bal[0].d2, null);

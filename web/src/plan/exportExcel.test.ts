@@ -275,7 +275,8 @@ test("Выпуск: плановый выпуск и Итого — числа; 
   assert.equal(pv.numFmt, "#,##0.00");
   const rIt = findRow(ws, "Итого", 1);
   assert.ok(rIt > 0, "строка Итого");
-  assert.equal(ws.getCell(rIt, 16).value, 73981.06); // + остатки 500+300 отнесением дек
+  // П.4/В4: Итого — золото-группы: без серебра (pv Серебра дек = 1000)
+  assert.equal(ws.getCell(rIt, 16).value, 72981.06);
 });
 
 test("П.2/В2: экспорт — остатки одной суммой и месяц отнесения (как на экране)", async () => {
@@ -320,7 +321,7 @@ test("П.3/В4: группы 00000/_Комплектующие/Услуги ск
   assert.equal(input.vitrine.groups.has("00000"), false);
   assert.equal(input.vitrine.groups.has("00008"), false);
   assert.equal(input.vitrine.groups.has("00009"), false);
-  assert.equal(input.vitrine.bal[2].b2, 73981.06); // = Итого ПВ дек без скрытых
+  assert.equal(input.vitrine.bal[2].b2, 72981.06); // ПВ дек: золото, без скрытых и серебра (П.4)
   // экспорт: строки скрытых групп нет ни на «Заказах», ни на «Выпуске»
   const wb = await buildPlanWorkbook(input);
   for (const ws of [wb.getWorksheet("Заказы")!, wb.getWorksheet("Выпуск")!]) {
@@ -330,6 +331,23 @@ test("П.3/В4: группы 00000/_Комплектующие/Услуги ск
       }
     }
   }
+});
+
+test("П.4/В4: Итого и балансы — золото-группы; серебро видно строкой, в итоги не входит", async () => {
+  const input = buildInput();
+  const out = (await buildPlanWorkbook(input)).getWorksheet("Выпуск")!;
+  // Серебро-группа остаётся видимой строкой (pv дек = 1000)…
+  const rAg = findRow(out, "Серебро", 1);
+  assert.ok(rAg > 0, "серебро-группа видна строкой");
+  assert.equal(out.getCell(rAg, 16).value, 1000);
+  // …но в Итого не входит: 58181.06 (Бриллианты) + 14800 (Цепи), без 1000 серебра
+  const rIt = findRow(out, "Итого", 1);
+  assert.ok(rIt > 0);
+  assert.equal(out.getCell(rIt, 16).value, 72981.06);
+  // Итого «Остатки» — тоже золото: 500 + 300 (у серебра остатков нет)
+  assert.equal(out.getCell(rIt, 2).value, 800);
+  // Балансы — те же правила (В4): b2 дек = Итого ПВ золота
+  assert.equal(input.vitrine.bal[2].b2, 72981.06);
 });
 
 test("Правки: черновики — строка, месяц, старое → новое, основание", async () => {

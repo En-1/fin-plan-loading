@@ -27,6 +27,10 @@ import {
 import { compareMonths } from "./months.ts";
 import { effectiveManual, type Drafts } from "./drafts.ts";
 
+/** Группы, скрытые из всех таблиц, экспорта, ИТОГО и балансов (В4, ФД §7):
+ *  00000, «_Комплектующие» (00008), «Услуги» (00009). */
+const HIDDEN_GROUPS = new Set(["00000", "00008", "00009"]);
+
 /** Витрина (имя PQ) → код dict_plan_direction — для записи входов (Р-8). */
 const VITRINE_TO_CODE: Record<string, string> = {
   "Клиенты ВЭД": "ВЭД",
@@ -120,9 +124,11 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
   dirOrder.push(...rest);
 
   // Группы: золото по коду, затем серебро (порядок строк стр. 1/2 и ИТОГО стр. 2).
+  // 00000/_Комплектующие/Услуги — скрыты (В4): не входят ни в таблицы, ни в ИТОГО.
   const goldGroups: string[] = [];
   const silverGroups: string[] = [];
   for (const g of snapshot.groups) {
+    if (HIDDEN_GROUPS.has(g.code)) continue;
     if (g.metal === "Серебро") silverGroups.push(g.code);
     else goldGroups.push(g.code);
   }
@@ -132,6 +138,7 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
   // (ФактПлан/ФактБрак) строк не порождают: заказы читают ЗаяУтв/ЗаяНеСогл/Остатки.
   const pairs = new Map<string, { direction: string; group: string }>();
   const addPair = (direction: string, group: string) => {
+    if (HIDDEN_GROUPS.has(group)) return; // скрытые группы строк не порождают (В4)
     const key = `${direction}|${group}`;
     if (!pairs.has(key)) pairs.set(key, { direction, group });
   };

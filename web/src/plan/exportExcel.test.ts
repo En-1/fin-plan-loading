@@ -62,6 +62,10 @@ function snapshotFixture(): ReleasePlanSnapshot {
       { code: "00001", name: "Бриллианты", metal: "Золото" },
       { code: "00005", name: "Цепи", metal: "Золото" },
       { code: "00006", name: "Серебро", metal: "Серебро" },
+      // скрытые группы (В4): в слепке есть, экран/экспорт/ИТОГО их не показывают
+      { code: "00000", name: "Прочее", metal: "Золото" },
+      { code: "00008", name: "_Комплектующие", metal: "Золото" },
+      { code: "00009", name: "Услуги", metal: "Золото" },
     ],
     facts: [
       f("Клиенты ВЭД", "00001", "2026-12-01", "ЗаяУтв", "30000"),
@@ -79,6 +83,10 @@ function snapshotFixture(): ReleasePlanSnapshot {
       f("Розница", "00001", "2027-01-01", "ФактБрак", "500"),
       f("Розница", "00005", "2026-12-01", "ФактПлан", "12000"),
       f("Розница", "00006", "2026-12-01", "ФактПлан", "9000"),
+      // факты скрытых групп (В4): не должны нигде проявиться
+      f("Клиенты ВЭД", "00000", "2026-12-01", "ЗаяУтв", "7777"),
+      f("Клиенты ВЭД", "00008", "2026-11-01", "Остатки", "9999"),
+      f("Розница", "00009", "2026-12-01", "ФактПлан", "5555"),
     ],
     declared_current: [
       { direction_code: "ВЭД", analytic_group_code: "00001", period: "2026-12-01", mass_g: "1000" },
@@ -294,6 +302,34 @@ test("П.2/В2: экспорт — остатки одной суммой и м�
   assert.equal(out.getCell(rCe, 13).value, -2500); // tr дек
   // pv янв = только перенос +2500: сумма остатков 300 НЕ входит молча (В3)
   assert.equal(out.getCell(rCe, 17).value, 2500);
+});
+
+test("П.3/В4: группы 00000/_Комплектующие/Услуги скрыты — модель, экспорт, ИТОГО, балансы", async () => {
+  const input = buildInput();
+  // модель: скрытых нет ни в золоте, ни в серебре, ни в строках заказов
+  for (const code of ["00000", "00008", "00009"]) {
+    assert.ok(!input.model.goldGroups.includes(code), `${code} не в золоте`);
+    assert.ok(!input.model.silverGroups.includes(code), `${code} не в серебре`);
+  }
+  assert.ok(
+    input.model.input.rows.every((r) => !["00000", "00008", "00009"].includes(r.group)),
+    "строк скрытых групп нет",
+  );
+  // витрина: группы не считаются; их массы (ЗаяУтв 7777, ФактПлан 5555) и
+  // остатки (9999) не входят ни в pv/ИТОГО, ни в балансы
+  assert.equal(input.vitrine.groups.has("00000"), false);
+  assert.equal(input.vitrine.groups.has("00008"), false);
+  assert.equal(input.vitrine.groups.has("00009"), false);
+  assert.equal(input.vitrine.bal[2].b2, 73981.06); // = Итого ПВ дек без скрытых
+  // экспорт: строки скрытых групп нет ни на «Заказах», ни на «Выпуске»
+  const wb = await buildPlanWorkbook(input);
+  for (const ws of [wb.getWorksheet("Заказы")!, wb.getWorksheet("Выпуск")!]) {
+    for (const name of ["Прочее", "_Комплектующие", "Услуги"]) {
+      for (const col of [1, 2]) {
+        assert.equal(findRow(ws, name, col), -1, `лист ${ws.name}, кол. ${col}: ${name} скрыт`);
+      }
+    }
+  }
 });
 
 test("Правки: черновики — строка, месяц, старое → новое, основание", async () => {

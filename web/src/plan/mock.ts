@@ -53,6 +53,14 @@ const SILVER: [string, string][] = [
   ["00375", "375 проба"],
 ];
 
+// Скрытые группы (В4): есть в слепке (как в бою), но не видны нигде —
+// модель вырезает их из таблиц/экспорта/ИТОГО/балансов (model.ts, HIDDEN_GROUPS).
+const HIDDEN: [string, string][] = [
+  ["00000", "Прочее"],
+  ["00008", "_Комплектующие"],
+  ["00009", "Услуги"],
+];
+
 const MAG: Record<string, [number, number]> = {
   "00001": [8000, 45000],
   "00002": [120000, 350000],
@@ -63,6 +71,9 @@ const MAG: Record<string, [number, number]> = {
   "00010": [5000, 60000],
   "00007": [10000, 90000],
   "00375": [15000, 80000],
+  "00000": [5000, 60000],
+  "00008": [3000, 40000],
+  "00009": [2000, 30000],
 };
 
 interface MockRow {
@@ -87,7 +98,12 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
 
   const rows: MockRow[] = [];
   for (const meta of DIR_META) {
-    const groups = [...GOLD, ...SILVER.filter(([code]) => meta.silver.includes(code))];
+    const groups = [
+      ...GOLD,
+      ...SILVER.filter(([code]) => meta.silver.includes(code)),
+      // скрытые группы — в фактах двух направлений (как в бою; экран их не покажет)
+      ...(meta.code === "ВЭД" || meta.code === "Розница" ? HIDDEN : []),
+    ];
     for (const [gcode] of groups) {
       const base = MAG[gcode][0] + rnd() * (MAG[gcode][1] - MAG[gcode][0]);
       const dirF = 0.55 + rnd() * 1.35;
@@ -261,7 +277,8 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
     },
   ];
 
-  const groups = allGroups.map(([code, name]) => ({
+  // Группы справочника снимка: видимые + скрытые (скрытие — правило экрана, В4).
+  const groups = [...allGroups, ...HIDDEN].map(([code, name]) => ({
     code,
     name,
     metal: SILVER.some(([c]) => c === code) ? "Серебро" : "Золото",

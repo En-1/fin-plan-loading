@@ -473,8 +473,10 @@ const CMP_FIELDS: CmpField[] = ["god", "oper", "izg", "izd"];
 function buildCmpSheet(ws: Worksheet, input: PlanExportInput): void {
   const { model, vitrine, selected } = input;
   const months = model.months;
-  const snap = model.snapshot.snapshot;
-  const todayShort = snap ? dateShort(snap.as_of).slice(0, 5) : "—";
+
+  // В8/П.7: дата «Изм от …» — as_of базисной версии; базиса нет — без даты.
+  const basisAsOf = model.snapshot.basis.selected?.as_of ?? null;
+  const izdTitle = basisAsOf ? `Изм от «${dateShort(basisAsOf).slice(0, 5)}»` : "Изм от";
 
   const spec: { field: CmpField; mi: number }[] = [];
   for (const mi of selected) {
@@ -488,7 +490,7 @@ function buildCmpSheet(ws: Worksheet, input: PlanExportInput): void {
     god: "Год ФП",
     oper: "Оперативный ФП",
     izg: "Изм от Года",
-    izd: `Изм от «${todayShort}»`,
+    izd: izdTitle,
   };
   selected.forEach((mi, j) => {
     const col = 2 + j * CMP_FIELDS.length;

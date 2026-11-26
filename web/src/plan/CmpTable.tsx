@@ -33,7 +33,8 @@ interface CmpTableProps {
   vitrine: Vitrine;
   selected: number[];
   manual: ManualInputs; // действующие входы (снимок + черновики) — для строк тултипов
-  todayShort: string;
+  /** В8/П.7: as_of базисной версии («05.11»); пусто — базиса нет (ГФП-фолбэк). */
+  basisAsOfShort: string;
 }
 
 /** Строки тултипа «Изм от "дата"» (итерация 7 — состав итерации 5 п.(а)–(б)):
@@ -55,16 +56,18 @@ function tipLines(
   return lines.join("\n");
 }
 
-export function CmpTable({ model, vitrine, selected, manual, todayShort }: CmpTableProps) {
+export function CmpTable({ model, vitrine, selected, manual, basisAsOfShort }: CmpTableProps) {
   const months = model.months;
   const shown = selected;
   const gold = model.goldGroups;
   const silver = model.silverGroups;
+  // В8/П.7: дата в заголовке — as_of базисной версии; базиса нет — поле без даты
+  const izdTitle = basisAsOfShort ? `Изм от «${basisAsOfShort}»` : "Изм от";
   const fieldTitles: Record<(typeof FIELDS)[number], string> = {
     god: "Год ФП",
     oper: "Оперативный ФП",
     izg: "Изм от Года",
-    izd: `Изм от «${todayShort}»`,
+    izd: izdTitle,
   };
 
   const cols: ColumnDef[] = [{ key: "group", w: GROUP_W_WIDE }];
@@ -149,13 +152,13 @@ export function CmpTable({ model, vitrine, selected, manual, todayShort }: CmpTa
       const noLinesTip =
         group == null
           ? "Изменения по направлениям и переносы с комментарием — нет"
-          : `Изм от «${todayShort}» = срез заявок − Оперативный. Изменений с комментарием нет`;
+          : `${izdTitle} = срез заявок − Оперативный. Изменений с комментарием нет`;
       const izdCell = (p: Partial<JsTipAnchorProps> = {}) => (
         <div
           className={cellCls("fp-td", "num", "gsep")}
           style={{ color: izd < 0 ? "var(--fp-danger)" : "var(--fp-ok)", fontWeight: 600 }}
           tabIndex={0}
-          aria-label={`Изм от «${todayShort}»${
+          aria-label={`${izdTitle}${
             lines ? `: ${lines.replace(/\n/g, "; ")}` : " — изменений с комментарием нет"
           }`}
           data-tip={lines ? undefined : noLinesTip}

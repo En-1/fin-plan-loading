@@ -47,7 +47,7 @@ function snapshotFixture(): ReleasePlanSnapshot {
         loaded_at: "2026-11-20T10:00:00",
         param_year: 2026,
         param_plan_kind: "оперативный",
-        as_of: "2026-11-19",
+        as_of: "2026-11-05",
         source_file: "fp-op.xlsx",
         capture_id: 42,
       },
@@ -382,6 +382,9 @@ test("П.5/В6: ГФП-фолбэк «План прошлый» — нет ба�
   assert.equal(ws.getCell(rr, 5).value, "—"); // ПП ноя: нет ГФП
   assert.equal(ws.getCell(rr, 6).value, 50000); // ПП дек: из ГФП
   assert.equal(ws.getCell(rr, 7).value, 45000); // ПП янв: из ГФП
+  // В8/П.7: базиса нет — «Изм от …» без даты
+  const cmp = (await buildPlanWorkbook(input)).getWorksheet("Сравнение итогов")!;
+  assert.equal(cmp.getCell(3, 9).value, "Изм от");
 });
 
 test("Правки: черновики — строка, месяц, старое → новое, основание", async () => {
@@ -425,6 +428,8 @@ test("Сравнение итогов: Год ФП / Оперативный / И
   const izd = ws.getCell(rBr, 9); // Изм от «даты» = срез заявок − Оперативный
   assert.equal(izd.value, -23181.06);
   assert.equal(izd.numFmt, "#,##0.00");
+  // В8/П.7: дата в заголовке — as_of базисной версии (05.11), не дата слепка (19.11)
+  assert.equal(ws.getCell(3, 9).value, "Изм от «05.11»");
   const rIt = findRow(ws, "ИТОГО", 1);
   assert.ok(rIt > 0, "строка ИТОГО (только золото)");
   assert.equal(ws.getCell(rIt, 6).value, 64000);

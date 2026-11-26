@@ -302,6 +302,10 @@ export default function PlanOutputPage() {
 
   const todayShort = snapshot?.snapshot ? dateShort(snapshot.snapshot.as_of).slice(0, 5) : "";
   const basisLabel = snapshot?.basis.selected ? `v${snapshot.basis.selected.load_batch_id}` : "—";
+  // В8/П.7: дата «Изм от …» стр. 2 — as_of базисной версии; базиса нет — пусто.
+  const basisAsOfShort = snapshot?.basis.selected?.as_of
+    ? dateShort(snapshot.basis.selected.as_of).slice(0, 5)
+    : "";
   const draftsN = draftCount(drafts);
 
   const toast = (message: string) => {
@@ -857,7 +861,7 @@ export default function PlanOutputPage() {
               vitrine={vitrine}
               selected={selected}
               manual={effManual}
-              todayShort={todayShort}
+              basisAsOfShort={basisAsOfShort}
             />
           )}
         </div>

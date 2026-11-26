@@ -7,12 +7,12 @@
 import { Button, SegmentedControl, Select } from "@mantine/core";
 import { IconDownload } from "@tabler/icons-react";
 
-import { addMonths, currentMonthKey, monthMeta } from "./months";
+import { addMonths, currentMonthKey, defaultWindowStart, monthMeta } from "./months";
 
 export interface ToolbarProps {
   tab: "plan" | "cmp";
   onTabChange: (tab: "plan" | "cmp") => void;
-  start: string | null; // месяц начала окна (null = по умолчанию: текущий)
+  start: string | null; // месяц начала окна (null = по умолчанию: прошлый месяц, В1)
   onStartChange: (start: string | null) => void;
   horizon: number;
   onHorizonChange: (h: number) => void;
@@ -78,8 +78,10 @@ export function MonthChips({
 }
 
 export function PlanToolbar(props: ToolbarProps) {
-  // Старт окна: текущий месяц и пара месяцев вокруг (ФД §6: по умолчанию текущий).
+  // Старт окна (В1): по умолчанию — прошлый месяц (окно данных = прошлый + 3 = тек + 2);
+  // селекты показывают действующие значения, не пусто.
   const cur = currentMonthKey();
+  const startValue = props.start ?? defaultWindowStart();
   const startOptions = [-2, -1, 0, 1].map((d) => {
     const m = addMonths(cur, d);
     return { value: m, label: `с ${monthMeta(m).short}` };
@@ -100,7 +102,7 @@ export function PlanToolbar(props: ToolbarProps) {
       <Select
         size="xs"
         w={140}
-        value={props.start ?? cur}
+        value={startValue}
         onChange={(v) => props.onStartChange(v ?? null)}
         data={startOptions}
         aria-label="Месяц начала окна"

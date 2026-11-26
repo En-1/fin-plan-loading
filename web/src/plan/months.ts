@@ -87,3 +87,19 @@ export function defaultLocks(months: MonthKey[], now = new Date()): boolean[] {
   const cur = currentMonthKey(now);
   return months.map((m) => compareMonths(m, cur) > 0);
 }
+
+/** Дефолт окна (В1, живая приёмка 26.11): месяц начала — прошлый месяц
+ *  (окно данных = прошлый + 3 = текущий + 2). */
+export function defaultWindowStart(now = new Date()): MonthKey {
+  return addMonths(currentMonthKey(now), -1);
+}
+
+/** Видимые колонки по умолчанию (В1): месяцы от текущего включительно
+ *  (текущий + 2 при дефолтном окне; прошлый месяц — в данных, без колонки);
+ *  окно целиком в прошлом — последний месяц окна. */
+export function defaultVisibleMonths(months: MonthKey[], now = new Date()): number[] {
+  const cur = currentMonthKey(now);
+  const fromCur = months.map((_, i) => i).filter((i) => months[i] >= cur);
+  if (fromCur.length) return fromCur;
+  return months.length ? [months.length - 1] : [];
+}

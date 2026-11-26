@@ -81,7 +81,7 @@ interface MockRow {
  *  демо-версия базиса v2 (−3 % на открытых месяцах). */
 export function mockReleasePlan(params: { start?: string; horizon?: number; basis_batch_id?: number } = {}): ReleasePlanSnapshot {
   const rnd = lcg(20261117);
-  const start = params.start ?? addMonths(currentMonthKey(), -1); // окно как в прототипе: с прошлого
+  const start = params.start ?? addMonths(currentMonthKey(), -1); // окно по умолчанию — с прошлого месяца (В1, синхронно с боем)
   const months = [0, 1, 2, 3].map((d) => addMonths(start, d));
   const cur = months[1]; // «сегодня» — второй месяц окна (аналог ноя в прототипе)
 

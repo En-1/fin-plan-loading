@@ -31,7 +31,7 @@ import {
   vitrineDirectionCode,
   type ScreenModel,
 } from "../plan/model";
-import { addMonths, currentMonthKey, dateShort, monthMeta } from "../plan/months";
+import { addMonths, currentMonthKey, dateShort, defaultVisibleMonths, defaultWindowStart, monthMeta } from "../plan/months";
 import { OrdersTable } from "../plan/OrdersTable";
 import { OutputTable } from "../plan/OutputTable";
 import { PlanToolbar, basisSelectOptions } from "../plan/Toolbar";
@@ -155,7 +155,7 @@ function SaveFlowBanner({
  *  стор П.3 (живой пересчёт), запись пачкой — П.4 (REQ-5). */
 export default function PlanOutputPage() {
   // ── параметры среза (тулбар) ──
-  const [start, setStart] = useState<string | null>(null); // null = текущий месяц (ФД §6)
+  const [start, setStart] = useState<string | null>(null); // null = прошлый месяц (В1: окно данных = прошлый + 3)
   const [horizon, setHorizon] = useState(4);
   const [basisId, setBasisId] = useState<number | null>(null); // null = последняя версия
   const [snapshot, setSnapshot] = useState<ReleasePlanSnapshot | null>(null);
@@ -202,7 +202,7 @@ export default function PlanOutputPage() {
     setError(null);
     try {
       const data = await fetchSnapshot({
-        start: start ?? undefined,
+        start: start ?? defaultWindowStart(),
         horizon,
         basis_batch_id: basisId ?? undefined,
       });
@@ -249,11 +249,12 @@ export default function PlanOutputPage() {
     () => months.map((m) => lockOverrides[m] ?? (m <= currentMonthKey())),
     [months, lockOverrides],
   );
-  const selected = useMemo(() => {
-    if (selectedOverride) return selectedOverride;
-    const open = months.map((_, i) => i).filter((i) => locks[i]);
-    return open.length ? open.slice(0, 2) : months.length ? [0] : [];
-  }, [selectedOverride, months, locks]);
+  // В1: видимые колонки по умолчанию — текущий месяц + 2 (месяцы окна ≥ текущего);
+  // прошлый месяц остаётся в данных, без колонки (включается чипом).
+  const selected = useMemo(
+    () => (selectedOverride ? selectedOverride : defaultVisibleMonths(months)),
+    [selectedOverride, months],
+  );
   const ostCut = useMemo(() => {
     if (ostCutOverride != null) return ostCutOverride;
     let last = 0;

@@ -29,7 +29,8 @@ export interface OrdersMonthInput {
   zayaUtv: number | null;
   /** ЗаяУтвД — производная (вид договора «Д»), справочно, в формулы не входит. */
   zayaUtvD: number | null;
-  /** Остатки к запуску (срез месяца). NULL — остатков нет. */
+  /** Остатки к запуску за месяц слепка (вход снимка; витрина сворачивает в Σ
+   *  за весь слепок — В9, отнесение — В2). NULL — остатков нет. */
   ost: number | null;
 }
 
@@ -113,8 +114,12 @@ export interface RowMonthCalc {
 }
 
 export interface GroupMonthCalc {
-  /** Сумма остатков строк группы («—» = ни у одной строки нет остатка). */
+  /** Сумма остатков строк группы за МЕСЯЦ («—» = ни у одной строки нет; ⟲ редактор переноса). */
   ost: number | null;
+  /** Остатки группы — единая сумма за весь слепок (колонка «Остатки», В9). */
+  ostTotal: number | null;
+  /** Остатки, входящие в плановый выпуск ЭТОГО месяца: вся сумма — только месяцу отнесения (В2). */
+  ostIn: number;
   zap: number | null;
   brak: number | null;
   /** Запущено − брак. */
@@ -125,7 +130,7 @@ export interface GroupMonthCalc {
   pn: number;
   /** C(X) = ПереносВ − ПереносИз (знаковая клетка переноса). */
   tr: number;
-  /** Плановый выпуск = (Запущено − Брак) + Остатки + ЕщеЗаяв + C(X). */
+  /** Плановый выпуск = (Запущено − Брак) + Остатки(месяца отнесения) + ЕщеЗаяв + C(X). */
   pv: number;
   /** Годовой ФП. */
   god: number | null;
@@ -155,6 +160,8 @@ export interface Vitrine {
   bal: BalanceMonth[];
   /** Индекс первого открытого месяца (M1) или −1. */
   fo: number;
+  /** Месяц отнесения остатков (В2): вся сумма входит в pv только этого месяца. */
+  ostAssign: MonthKey | null;
 }
 
 /** Действующая корректировка ключа: последняя в списке (черновики кладутся после). */
@@ -218,8 +225,15 @@ function ezAt(
   return r2(pp - zu + km);
 }
 
-/** Полная сборка витрины: снимок + действующие входы + ручные замки. */
-export function computeAll(input: ScreenInput, manual: ManualInputs, locks: boolean[]): Vitrine {
+/** Полная сборка витрины: снимок + действующие входы + ручные замки + месяц
+ *  отнесения остатков (В2: вся сумма остатков входит в pv только назначенного
+ *  месяца; null/вне окна — остатки в расчёт не входят). */
+export function computeAll(
+  input: ScreenInput,
+  manual: ManualInputs,
+  locks: boolean[],
+  ostAssign: MonthKey | null = null,
+): Vitrine {
   const months = input.months;
   const fo = firstOpenIdx(locks);
 
@@ -247,6 +261,20 @@ export function computeAll(input: ScreenInput, manual: ManualInputs, locks: bool
   const groups = new Map<string, GroupMonthCalc[]>();
   for (const g of input.groups) {
     const rowsOfGroup = input.rows.filter((r) => r.group === g.group);
+    // В2/В9: остатки группы — единая сумма за весь слепок (NULL — ни у одной
+    // строки нет остатка ни в одном месяце).
+    let ostTotal = 0;
+    let ostAny = false;
+    for (const row of rowsOfGroup) {
+      for (const m of months) {
+        const v = row.months[m]?.ost;
+        if (v != null) {
+          ostTotal += v;
+          ostAny = true;
+        }
+      }
+    }
+    const ostSum = ostAny ? r2(ostTotal) : null;
     const per: GroupMonthCalc[] = [];
     for (let mi = 0; mi < months.length; mi++) {
       const key = months[mi];
@@ -275,9 +303,12 @@ export function computeAll(input: ScreenInput, manual: ManualInputs, locks: bool
       const brak = gm?.brak ?? null;
       const zmb = r2((zap ?? 0) - (brak ?? 0));
       const tr = transferCell(g.group, key, manual.transfers);
-      const pv = r2(zmb + ost + ez + tr);
+      const ostIn = key === ostAssign ? (ostSum ?? 0) : 0;
+      const pv = r2(zmb + ostIn + ez + tr);
       per.push({
         ost: ostHas ? r2(ost) : null,
+        ostTotal: ostSum,
+        ostIn,
         zap,
         brak,
         zmb,
@@ -313,7 +344,7 @@ export function computeAll(input: ScreenInput, manual: ManualInputs, locks: bool
     bal[i].div = r2(d1 - d2);
   }
 
-  return { rowCalc, groups, bal, fo };
+  return { rowCalc, groups, bal, fo, ostAssign };
 }
 
 // ─── Панель балансов: градуировка Q3 (визуальная, блокировки нет) ───────────────────────

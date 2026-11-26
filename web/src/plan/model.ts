@@ -230,9 +230,15 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
   };
 }
 
-/** Витрина экрана: сохранённые входы + черновики поверх (черновики после — перекрывают). */
-export function computeVitrine(model: ScreenModel, drafts: Drafts, locks: boolean[]): Vitrine {
-  return computeAll(model.input, effectiveManual(model.savedManual, drafts), locks);
+/** Витрина экрана: сохранённые входы + черновики поверх (черновики после — перекрывают).
+ *  ostAssign — месяц отнесения остатков (В2): вся сумма входит в pv только этого месяца. */
+export function computeVitrine(
+  model: ScreenModel,
+  drafts: Drafts,
+  locks: boolean[],
+  ostAssign: string | null = null,
+): Vitrine {
+  return computeAll(model.input, effectiveManual(model.savedManual, drafts), locks, ostAssign);
 }
 
 /** Действующее значение ключа черновика: базовое (снимок) либо черновик. */

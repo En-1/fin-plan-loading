@@ -21,7 +21,7 @@ const monthShort = (key: string): string => monthMeta(key).short;
 
 const TIPS = {
   ns: "ЗаяНеСогл — факт несогласованных заказов, срез на дату слепка. Справочно (прогноз закрытия), в расчёт не входит",
-  os: "Остатки к запуску — срез одного месяца (по умолчанию последний закрытый). В формуле планового выпуска участвует только «своим» месяцом",
+  os: "Остатки к запуску — сумма за весь слепок, одной суммой (В9): назначение месяца отнесения — в блоке «Выпуск по группам»",
   pp: "План прошлый — базис: оперативный план по прошлому ФП, выбранная версия",
   zu: "ЗаяУтв — факт утверждённых заказов из слепка",
   km: "Коррект ручная — абсолют в граммах, только по открытым месяцам. Клик по клетке — быстрый ввод, ⋯ или двойной клик — форма с основанием",
@@ -50,7 +50,6 @@ interface OrdersTableProps {
   vitrine: Vitrine;
   selected: number[]; // индексы показанных месяцев
   locks: boolean[];
-  ostCut: number; // индекс месяца среза остатков
   filters: OrdersFilters;
   onFiltersChange: (filters: OrdersFilters) => void;
   basisLabel: string;
@@ -94,7 +93,6 @@ export function OrdersTable({
   vitrine,
   selected,
   locks,
-  ostCut,
   filters,
   onFiltersChange,
   basisLabel,
@@ -152,9 +150,9 @@ export function OrdersTable({
       ЗаяНеСогл<InfoMark tip={TIPS.ns} />
       <span className="cutsub">на {todayShort}</span>
     </Th>,
-    <Th key="h-os" col={4} row="span2" className="span2 gsep">
-      Остатки<InfoMark tip={TIPS.os} />
-      <span className="cutsub">срез: {monthShort(months[ostCut])}</span>
+    <Th key="h-os" col={4} row="span2" className="span2 gsep" tip={TIPS.os}>
+      Остатки
+      <span className="cutsub">Σ за слепок</span>
     </Th>,
   );
   let col = 5;
@@ -202,10 +200,12 @@ export function OrdersTable({
       let osHas = false;
       for (const row of all) {
         if (row.nesogl != null) ns = (ns ?? 0) + row.nesogl;
-        const ost = row.months[months[ostCut]]?.ost;
-        if (ost != null) {
-          os += ost;
-          osHas = true;
+        for (const m of months) {
+          const ost = row.months[m]?.ost;
+          if (ost != null) {
+            os += ost;
+            osHas = true;
+          }
         }
       }
       cells.push(
@@ -215,7 +215,7 @@ export function OrdersTable({
         <div key="ns" className={cellCls("fp-td", "num", ns == null && "nullv")} data-tip="ЗаяНеСогл, сумма направления (вкл. скрытое серебро)">
           {fmt(ns)}
         </div>,
-        <div key="os" className={cellCls("fp-td", "num", "gsep", !osHas && "nullv")} data-tip="Остатки к запуску, срез месяца — сумма направления (вкл. скрытое серебро)">
+        <div key="os" className={cellCls("fp-td", "num", "gsep", !osHas && "nullv")} data-tip="Остатки к запуску — Σ за весь слепок, сумма направления (вкл. скрытое серебро; В9)">
           {fmt(osHas ? os : null)}
         </div>,
       );
@@ -309,9 +309,12 @@ export function OrdersTable({
       />,
       <CellNum
         key="os"
-        v={row.months[months[ostCut]]?.ost ?? null}
+        v={months.reduce<number | null>((acc, m) => {
+          const v = row.months[m]?.ost;
+          return v == null ? acc : (acc ?? 0) + v;
+        }, null)}
         sep
-        tip={(row.months[months[ostCut]]?.ost ?? null) == null ? `Остатков к запуску в срезе ${monthShort(months[ostCut])} нет (—)` : `Остатки к запуску, срез ${monthShort(months[ostCut])}`}
+        tip={months.every((m) => row.months[m]?.ost == null) ? "Остатков к запуску за слепок нет (—)" : "Остатки к запуску — Σ за весь слепок (В9)"}
       />,
     ];
     for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {

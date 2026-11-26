@@ -121,7 +121,17 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
             row.zayaUtv.push(r2(pp * (1.05 + rnd() * 0.12)));
           } else row.zayaUtv.push(r2(pp * (0.25 + rnd() * 0.3)));
         } else row.zayaUtv.push(r2(pp * rnd() * 0.1));
-        row.ost.push(m === 1 ? r2(row.planPrev[1] * (0.08 + rnd() * 0.22)) : null);
+        // остатки к запуску — в трёх месяцах слепка (ноя/дек/янв — как в бою,
+        // слепок 47; В2: единая сумма за весь слепок, назначается месяц отнесения)
+        row.ost.push(
+          m === 1
+            ? r2(row.planPrev[1] * (0.04 + rnd() * 0.1))
+            : m === 2
+              ? r2(row.planPrev[2] * (0.08 + rnd() * 0.22))
+              : m === 3
+                ? r2(row.planPrev[3] * (0.03 + rnd() * 0.12))
+                : null,
+        );
         row.zayaUtvD.push(meta.davalka ? r2(row.zayaUtv[m] * (0.25 + rnd() * 0.1)) : 0);
       }
       if (rnd() < 0.3) row.nesogl = r2(row.planPrev[2] * (0.01 + rnd() * 0.05));
@@ -156,9 +166,9 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
   brak["00375"] = zap["00375"].map((z) => r2(z * 0.008));
   god["00375"] = [r2(20000 + rnd() * 40000), r2(15000 + rnd() * 30000), r2(8000 + rnd() * 20000), null];
 
-  // Пример владельца: остаток заявки Бриллиантов за ноя = 46 681,06.
+  // Пример владельца: остаток заявки Бриллиантов за дек = 46 681,06 (⟲ редактора).
   const brill = rows.find((r) => r.group === "00001")!;
-  brill.ost[1] = 46681.06;
+  brill.ost[2] = 46681.06;
 
   const facts: FactItem[] = [];
   const push = (direction: string, group: string, period: string, source_code: string, mass: number) => {

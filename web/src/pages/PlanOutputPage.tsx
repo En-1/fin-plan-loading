@@ -207,8 +207,9 @@ export default function PlanOutputPage() {
         basis_batch_id: basisId ?? undefined,
       });
       setSnapshot(data);
-      // Смена окна — производные состояния к дефолтам (выбор/замки/срез остатков);
-      // черновики НЕ сбрасываются (ФД §8: stale/смена окна — черновики живы).
+      // Смена окна — производные состояния к дефолтам (выбор/замки/месяц отнесения
+      // остатков — В10: первый открытый); черновики НЕ сбрасываются (ФД §8: stale/смена
+      // окна — черновики живы).
       setSelectedOverride(null);
       setOstCutOverride(null);
       setEditing(null);
@@ -255,22 +256,21 @@ export default function PlanOutputPage() {
     () => (selectedOverride ? selectedOverride : defaultVisibleMonths(months)),
     [selectedOverride, months],
   );
+  // В10: месяц отнесения остатков — по умолчанию первый открытый месяц (В2: вся
+  // сумма остатков входит в плановый выпуск только этого месяца).
   const ostCut = useMemo(() => {
     if (ostCutOverride != null) return ostCutOverride;
-    let last = 0;
-    months.forEach((_, i) => {
-      if (!locks[i]) last = i;
-    });
-    return last;
-  }, [ostCutOverride, months, locks]);
+    const fo = locks.indexOf(true);
+    return fo >= 0 ? fo : 0;
+  }, [ostCutOverride, locks]);
 
   const model: ScreenModel | null = useMemo(
     () => (snapshot ? buildScreenModel(snapshot) : null),
     [snapshot],
   );
   const vitrine = useMemo(
-    () => (model ? computeVitrine(model, drafts, locks) : null),
-    [model, drafts, locks],
+    () => (model ? computeVitrine(model, drafts, locks, months[ostCut] ?? null) : null),
+    [model, drafts, locks, months, ostCut],
   );
   /** Сохранённые входы с основаниями (аудит) — тултипы стр. 2, форма переноса. */
   const savedWithBasis = useMemo(
@@ -283,8 +283,8 @@ export default function PlanOutputPage() {
   );
   /** Витрина БЕЗ черновиков — «до» предпросмотра «Сохранить» (итоги до/после). */
   const vitrineSaved = useMemo(
-    () => (model ? computeVitrine(model, EMPTY_DRAFTS, locks) : null),
-    [model, locks],
+    () => (model ? computeVitrine(model, EMPTY_DRAFTS, locks, months[ostCut] ?? null) : null),
+    [model, locks, months, ostCut],
   );
   /** Пачка записи (предпросмотр + payload): сборка развязывает дубли полного
    *  ключа (откат + черновик того же ключа) и несёт операнды снимка (Р-3). */
@@ -548,7 +548,7 @@ export default function PlanOutputPage() {
         drafts,
         selected,
         locks,
-        ostCut,
+        ostAssign: ostCut,
         filters,
         basisLabel,
         now: new Date(),
@@ -816,7 +816,6 @@ export default function PlanOutputPage() {
                 vitrine={vitrine}
                 selected={selected}
                 locks={locks}
-                ostCut={ostCut}
                 filters={filters}
                 onFiltersChange={setFilters}
                 basisLabel={basisLabel}

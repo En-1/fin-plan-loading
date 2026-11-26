@@ -51,8 +51,9 @@ export interface PlanExportInput {
   selected: number[];
   /** Замки месяцев: колонки «Коррект ручная» — только открытых показанных. */
   locks: boolean[];
-  /** Индекс месяца среза остатков (селект шапки «Остатки»). */
-  ostCut: number;
+  /** Индекс месяца отнесения остатков (селект шапки «Остатки», В2: вся сумма
+   *  входит в плановый выпуск только этого месяца). */
+  ostAssign: number;
   /** Фильтры строк таблицы заказов (Подряд/Серебро). */
   filters: { pod: boolean; silver: boolean };
   /** Подпись базиса («v101» / «—»). */
@@ -149,7 +150,7 @@ const ORDERS_TITLES: Record<OrdersField, string> = {
 };
 
 function buildOrdersSheet(ws: Worksheet, input: PlanExportInput): void {
-  const { model, vitrine, selected, locks, ostCut, filters } = input;
+  const { model, vitrine, selected, locks, filters } = input;
   const months = model.months;
   const openShown = selected.filter((i) => locks[i]);
 
@@ -171,7 +172,7 @@ function buildOrdersSheet(ws: Worksheet, input: PlanExportInput): void {
   ws.mergeCells(2, 3, 3, 3);
   thCell(ws, 2, 3, `ЗаяНеСогл (на ${todayShort})`);
   ws.mergeCells(2, 4, 3, 4);
-  thCell(ws, 2, 4, `Остатки (срез: ${monthMeta(months[ostCut]).short})`);
+  thCell(ws, 2, 4, `Остатки (Σ за слепок)`);
   for (const f of ORDERS_FIELDS) {
     const first = spec.findIndex((s) => s.field === f);
     const count = spec.filter((s) => s.field === f).length;
@@ -198,10 +199,12 @@ function buildOrdersSheet(ws: Worksheet, input: PlanExportInput): void {
     let osHas = false;
     for (const row of rowsOfDir) {
       if (row.nesogl != null) ns = (ns ?? 0) + row.nesogl;
-      const ost = row.months[months[ostCut]]?.ost;
-      if (ost != null) {
-        os += ost;
-        osHas = true;
+      for (const m of months) {
+        const ost = row.months[m]?.ost;
+        if (ost != null) {
+          os += ost;
+          osHas = true;
+        }
       }
     }
     ws.mergeCells(r, 1, r, 2);
@@ -243,7 +246,13 @@ function buildOrdersSheet(ws: Worksheet, input: PlanExportInput): void {
       leftCell(ws.getCell(r, 1), isSilver ? "" : row.direction);
       leftCell(ws.getCell(r, 2), model.groupName.get(row.group) ?? row.group);
       massCell(ws.getCell(r, 3), row.nesogl);
-      massCell(ws.getCell(r, 4), row.months[months[ostCut]]?.ost ?? null);
+      massCell(
+        ws.getCell(r, 4),
+        months.reduce<number | null>((acc, m) => {
+          const v = row.months[m]?.ost;
+          return v == null ? acc : (acc ?? 0) + v;
+        }, null),
+      );
       spec.forEach((s, i) => {
         const c = per[s.mi];
         const cell = ws.getCell(r, 5 + i);
@@ -299,7 +308,7 @@ const OUTPUT_TITLES: Record<OutputField, string> = {
 };
 
 function buildOutputSheet(ws: Worksheet, input: PlanExportInput): void {
-  const { model, vitrine, selected, ostCut } = input;
+  const { model, vitrine, selected, ostAssign } = input;
   const months = model.months;
 
   const spec: { field: OutputField; mi: number }[] = [];
@@ -311,7 +320,7 @@ function buildOutputSheet(ws: Worksheet, input: PlanExportInput): void {
   ws.mergeCells(2, 1, 3, 1);
   thCell(ws, 2, 1, "Группа");
   ws.mergeCells(2, 2, 3, 2);
-  thCell(ws, 2, 2, `Остатки (срез: ${monthMeta(months[ostCut]).short})`);
+  thCell(ws, 2, 2, `Остатки (отнесение: ${monthMeta(months[ostAssign]).short})`);
   for (const f of OUTPUT_FIELDS) {
     const first = spec.findIndex((s) => s.field === f);
     const count = spec.filter((s) => s.field === f).length;
@@ -328,7 +337,7 @@ function buildOutputSheet(ws: Worksheet, input: PlanExportInput): void {
   for (const group of allGroups) {
     const g = vitrine.groups.get(group)!;
     leftCell(ws.getCell(r, 1), model.groupName.get(group) ?? group);
-    massCell(ws.getCell(r, 2), g[ostCut]?.ost ?? null);
+    massCell(ws.getCell(r, 2), g[0]?.ostTotal ?? null);
     spec.forEach((s, i) => {
       const c = g[s.mi];
       const cell = ws.getCell(r, 3 + i);
@@ -346,7 +355,7 @@ function buildOutputSheet(ws: Worksheet, input: PlanExportInput): void {
   let ost = 0;
   let ostHas = false;
   for (const group of allGroups) {
-    const v = vitrine.groups.get(group)?.[ostCut]?.ost;
+    const v = vitrine.groups.get(group)?.[0]?.ostTotal;
     if (v != null) {
       ost += v;
       ostHas = true;

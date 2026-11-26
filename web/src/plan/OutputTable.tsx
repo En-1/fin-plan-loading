@@ -1,8 +1,9 @@
 // Блок Б «Выпуск по группам» (спека §3.2): та же шапка и тот же фильтр месяцев;
-// порядок полей (решение владельца и4): Остатки (одна колонка среза, выбор месяца
-// в шапке) → Запущено → Брак → ЕщеЗаяв → Перенос (ввод) → Плановый выпуск —
-// формула читается слева направо по колонкам. Перенос из закрытого X доступен
-// (Q10): замки закрывают корректировки заказов, не переносы.
+// порядок полей (решение владельца и4): Остатки (одна колонка — Σ за весь слепок,
+// месяц отнесения — выбор в шапке, по умолчанию первый открытый; В2/В10) →
+// Запущено → Брак → ЕщеЗаяв → Перенос (ввод) → Плановый выпуск — формула читается
+// слева направо по колонкам. Перенос из закрытого X доступен (Q10): замки закрывают
+// корректировки заказов, не переносы.
 
 import { type ReactNode } from "react";
 
@@ -18,12 +19,12 @@ import { TrfCell, type EditingCell } from "./InputCells";
 const monthShort = (key: string): string => monthMeta(key).short;
 
 const TIPS = {
-  os: "Остатки к запуску — срез одного месяца (по умолчанию последний закрытый). В формуле планового выпуска участвует только «своим» месяцом",
+  os: "Остатки к запуску — Σ за весь слепок, одной суммой (В9). Месяц отнесения (В2/В10): вся сумма входит в плановый выпуск и балансы только назначенного месяца; по умолчанию — первый открытый",
   zap: "Запущено в производственные планы (ФактПлан)",
   brak: "Брак запуска (ФактБрак)",
   ez: "ЕщеЗаяв = План заказов − ЗаяУтв + Коррект ручная (агрегат строк группы)",
   tr: "Перенос объёма выпуска: клик по клетке — быстрый ввод итога (Enter — черновик, Esc — отмена); ⋯/двойной клик — редактор «База (⟲ — остаток заявки группы за месяц) ± Плановый запуск = итог»; масса из месяца X в X+1 — в X минус, в X+1 плюс; в БД — итог-абсолют",
-  pv: "Плановый выпуск = (Запущено − Брак) + Остатки + ЕщеЗаяв − Перенос (= баланс «Выпуск»)",
+  pv: "Плановый выпуск = (Запущено − Брак) + Остатки (месяца отнесения) + ЕщеЗаяв − Перенос (= баланс «Выпуск»)",
 };
 
 interface OutputTableProps {
@@ -84,13 +85,13 @@ export function OutputTable({
     <Th key="h-group" col={1} row="span2" className="h1 l" style={{ borderRight: "2px solid var(--fp-sep)" }}>
       Группа
     </Th>,
-    <Th key="h-os" col={2} row="span2" className="span2">
-      Остатки<InfoMark tip={TIPS.os} />
+    <Th key="h-os" col={2} row="span2" className="span2" tip={TIPS.os}>
+      Остатки
       <span className="cutsub">
-        срез:{" "}
+        отнесение:{" "}
         <select
           className="thsel"
-          aria-label="Месяц среза остатков"
+          aria-label="Месяц отнесения остатков"
           value={ostCut}
           onChange={(e) => onOstCutChange(Number(e.target.value))}
         >
@@ -151,7 +152,7 @@ export function OutputTable({
       let ost = 0;
       let ostHas = false;
       for (const g of allGroups) {
-        const v = vitrine.groups.get(g)?.[ostCut]?.ost;
+        const v = vitrine.groups.get(g)?.[0]?.ostTotal;
         if (v != null) {
           ost += v;
           ostHas = true;
@@ -209,8 +210,8 @@ export function OutputTable({
       </div>,
       <CellNum
         key="os"
-        v={g[ostCut]?.ost ?? null}
-        tip={(g[ostCut]?.ost ?? null) == null ? `Остатков нет (—); в формуле учтено как 0` : `Остатки к запуску, срез ${monthShort(months[ostCut])} — в формуле месяца участвует только «своим» месяцом`}
+        v={g[0]?.ostTotal ?? null}
+        tip={(g[0]?.ostTotal ?? null) == null ? "Остатков нет (—)" : `Остатки к запуску — Σ за весь слепок; отнесены к ${monthShort(months[ostCut])}: входят в плановый выпуск только этого месяца (В2)`}
       />,
     ];
     for (const f of ["zap", "brak", "ez", "tr", "pv"] as const) {
@@ -289,7 +290,7 @@ export function OutputTable({
               calc
               neg={c.pv < 0}
               sep={first}
-              tip={`ПВ = ${fmt(c.zmb)} + ${fmt(c.ost ?? 0)} + ${fmt(c.ez)} ${c.tr >= 0 ? "+" : "−"} ${fmt(Math.abs(c.tr))} (базис ${basisLabel})`}
+              tip={`ПВ = ${fmt(c.zmb)} + Остатки ${fmt(c.ostIn)}${c.ostIn ? ` (отнесение ${monthShort(months[ostCut])})` : ""} + ${fmt(c.ez)} ${c.tr >= 0 ? "+" : "−"} ${fmt(Math.abs(c.tr))} (базис ${basisLabel})`}
             />,
           );
         }

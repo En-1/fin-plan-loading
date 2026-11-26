@@ -144,14 +144,16 @@ function draftsFixture(): Drafts {
 function buildInput(overrides?: Partial<PlanExportInput>): PlanExportInput {
   const model = buildScreenModel(snapshotFixture());
   const drafts = draftsFixture();
-  const vitrine = computeVitrine(model, drafts, LOCKS);
+  // В2/В10: месяц отнесения = дек.26 (первый открытый при LOCKS); вся сумма
+  // остатков входит в плановый выпуск только этого месяца.
+  const vitrine = computeVitrine(model, drafts, LOCKS, MONTHS[2]);
   return {
     model,
     vitrine,
     drafts,
     selected: [1, 2, 3], // показано ноя.26 (закрыт) + дек/янв (открытые)
     locks: LOCKS,
-    ostCut: 1,
+    ostAssign: 2,
     filters: { pod: true, silver: true },
     basisLabel: "v101",
     now: new Date(2026, 10, 25, 17, 15),
@@ -249,7 +251,7 @@ test("Заказы: «что видно — то выгружается» — ф
   assert.equal(off.getCell(head, 17).value, 62681.06);
 });
 
-test("Выпуск: плановый выпуск и Итого — числа; перенос со знаком; срез остатков", async () => {
+test("Выпуск: плановый выпуск и Итого — числа; перенос со знаком; остатки отнесением", async () => {
   const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Выпуск")!;
   const rCe = findRow(ws, "Цепи", 1);
   assert.ok(rCe > 0);
@@ -258,14 +260,40 @@ test("Выпуск: плановый выпуск и Итого — числа; 
   assert.equal(ws.getCell(rCe, 13).numFmt, "#,##0.00");
   const rBr = findRow(ws, "Бриллианты", 1);
   assert.ok(rBr > 0);
-  assert.equal(ws.getCell(rBr, 2).value, 500); // Остатки, срез ноя.26
-  const pv = ws.getCell(rBr, 16); // Плановый выпуск дек = 39000 + 0 + 18681.06 + 0
+  assert.equal(ws.getCell(rBr, 2).value, 500); // Остатки: Σ за весь слепок (В9)
+  const pv = ws.getCell(rBr, 16); // ПВ дек = 39000 + Остатки 500 (отнесение) + 18681.06 + 0
   assert.equal(typeof pv.value, "number", "Плановый выпуск — число");
-  assert.equal(pv.value, 57681.06);
+  assert.equal(pv.value, 58181.06);
   assert.equal(pv.numFmt, "#,##0.00");
   const rIt = findRow(ws, "Итого", 1);
   assert.ok(rIt > 0, "строка Итого");
-  assert.equal(ws.getCell(rIt, 16).value, 73181.06);
+  assert.equal(ws.getCell(rIt, 16).value, 73981.06); // + остатки 500+300 отнесением дек
+});
+
+test("П.2/В2: экспорт — остатки одной суммой и месяц отнесения (как на экране)", async () => {
+  const wb = await buildPlanWorkbook(buildInput());
+  // Шапки: «Заказы» — Σ за слепок; «Выпуск» — месяц отнесения в заголовке
+  const on = wb.getWorksheet("Заказы")!;
+  assert.equal(on.getCell(2, 4).value, "Остатки (Σ за слепок)");
+  const out = wb.getWorksheet("Выпуск")!;
+  assert.equal(out.getCell(2, 2).value, "Остатки (отнесение: дек.26)");
+  // Заказы: строка — Σ остатков за весь слепок (500 в ноя), итог направления
+  const rBr = findRow2(on, "Клиенты ВЭД", "Бриллианты");
+  assert.ok(rBr > 0);
+  assert.equal(on.getCell(rBr, 4).value, 500);
+  const rRr = findRow2(on, "Розница", "Бриллианты");
+  assert.ok(rRr > 0);
+  assert.equal(on.getCell(rRr, 4).value, "—"); // остатков нет ни в одном месяце
+  const head = findRow(on, "Клиенты ВЭД", 1);
+  assert.ok(head > 0);
+  assert.equal(on.getCell(head, 4).value, 800); // Σ направления: 500 + 300
+  // Выпуск: pv несёт остатки ⇔ месяцу отнесения (дек); янв — без остатков
+  const rCe = findRow(out, "Цепи", 1);
+  assert.ok(rCe > 0);
+  assert.equal(out.getCell(rCe, 2).value, 300); // Σ за слепок
+  assert.equal(out.getCell(rCe, 13).value, -2500); // tr дек
+  // pv янв = только перенос +2500: сумма остатков 300 НЕ входит молча (В3)
+  assert.equal(out.getCell(rCe, 17).value, 2500);
 });
 
 test("Правки: черновики — строка, месяц, старое → новое, основание", async () => {

@@ -137,7 +137,7 @@ const MANUAL: ManualInputs = {
 };
 
 const EPS = 0.011;
-const V = computeAll(SCREEN, MANUAL, DEF_LOCKS);
+const V = computeAll(SCREEN, MANUAL, DEF_LOCKS, "2026-12"); // отнесение = дек (дефолт В10: первый открытый)
 const rc = (dir: string, group: string) => V.rowCalc.get(`${dir}|${group}`)!;
 
 test("закрытый месяц: ЕщеЗаяв = 0,00 (месяц материализован)", () => {
@@ -196,25 +196,70 @@ test("корректировка входит в ЕщеЗаяв открытог
   assert.equal(fmt(0), "0,00");
 });
 
-test("Плановый выпуск = (Запущено − Брак) + Остатки + ЕщеЗаяв + C(X) — независимый пересчёт", () => {
+test("П.2/В2: Плановый выпуск = (Запущено − Брак) + Остатки(отнесения) + ЕщеЗаяв + C(X) — независимый пересчёт", () => {
   for (const gInput of FIXTURE_GROUPS) {
-    MONTHS.forEach((_, mi) => {
-      const gc = V.groups.get(gInput.group)![mi];
-      let ost = 0;
-      let ostHas = false;
-      for (const row of FIXTURE_ROWS.filter((r) => r.group === gInput.group)) {
-        const v = row.months[MONTHS[mi]]?.ost;
+    // В9: остатки группы — единая сумма за весь слепок
+    let ostTotal = 0;
+    let ostAny = false;
+    for (const row of FIXTURE_ROWS.filter((r) => r.group === gInput.group)) {
+      for (const m of MONTHS) {
+        const v = row.months[m]?.ost;
         if (v != null) {
-          ost += v;
-          ostHas = true;
+          ostTotal += v;
+          ostAny = true;
         }
       }
+    }
+    MONTHS.forEach((_, mi) => {
+      const gc = V.groups.get(gInput.group)![mi];
+      const ostIn = MONTHS[mi] === "2026-12" ? r2(ostTotal) : 0;
       const zap = gInput.months[MONTHS[mi]]?.zap ?? 0;
       const brak = gInput.months[MONTHS[mi]]?.brak ?? 0;
-      const exp = r2(r2(zap - brak) + (ostHas ? r2(ost) : 0) + gc.ez + gc.tr);
+      const exp = r2(r2(zap - brak) + ostIn + gc.ez + gc.tr);
       assert.ok(Math.abs(gc.pv - exp) < EPS, `pv ${gInput.group} m${mi}`);
+      assert.ok(Math.abs(gc.ostIn - ostIn) < EPS, `ostIn ${gInput.group} m${mi}`);
     });
+    assert.ok(
+      Math.abs((V.groups.get(gInput.group)![0].ostTotal ?? 0) - (ostAny ? r2(ostTotal) : 0)) < EPS,
+      `ostTotal ${gInput.group}`,
+    );
   }
+});
+
+test("В3 (дефект 2400): pv(X) несёт остатки ⇔ X = месяцу отнесения; показ = формула", () => {
+  const rows = [
+    rowOf("Розница", "00001", [
+      { planPrev: 100, zayaUtv: 100 },
+      { planPrev: 200, zayaUtv: 200 },
+      { planPrev: 300, zayaUtv: 300, ost: 2400 }, // остатки двух месяцев слепка
+      { planPrev: 400, zayaUtv: 400, ost: 1600 },
+    ]),
+  ];
+  const groups = [g("00001", [1000, 2000, 3000, 4000], [0, 0, 0, 0], [null, null, null, null])];
+  const scr: ScreenInput = { months: MONTHS, rows, groups };
+  const empty: ManualInputs = { corrections: [], transfers: [] };
+  // отнесение = дек (В10): вся сумма 4 000 — только в pv(дек)
+  const vDec = computeAll(scr, empty, DEF_LOCKS, "2026-12");
+  const gDec = vDec.groups.get("00001")!;
+  assert.equal(gDec[0].ostTotal, 4000); // колонка «Остатки»: Σ за весь слепок
+  assert.equal(gDec[2].ostIn, 4000);
+  assert.equal(gDec[3].ostIn, 0); // январские остатки НЕ в pv(янв) молча
+  assert.ok(Math.abs(gDec[2].pv - 7000) < EPS); // 3000 + 4 000 + 0 + 0
+  assert.ok(Math.abs(gDec[3].pv - 4000) < EPS); // 4000 + 0 — без остатков
+  // отнесение = янв: та же Σ 4 000 переезжает в pv(янв), показ синхронен
+  const vJan = computeAll(scr, empty, DEF_LOCKS, "2027-01");
+  const gJan = vJan.groups.get("00001")!;
+  assert.ok(Math.abs(gJan[2].pv - 3000) < EPS);
+  assert.ok(Math.abs(gJan[3].pv - 8000) < EPS);
+  assert.equal(gJan[3].ostIn, gJan[3].ostTotal); // показ = формула
+  // NULL: ни у одной строки остатка нет → ostTotal = null, ostIn = 0 всюду
+  const vNone = computeAll(scr, empty, DEF_LOCKS, "2026-12");
+  rows[0].months[MONTHS[2]]!.ost = null;
+  rows[0].months[MONTHS[3]]!.ost = null;
+  const vNull = computeAll({ ...scr, rows }, empty, DEF_LOCKS, "2026-12");
+  assert.equal(vNull.groups.get("00001")![0].ostTotal, null);
+  assert.equal(vNull.groups.get("00001")![2].ostIn, 0);
+  assert.ok(Math.abs(vNull.groups.get("00001")![2].pv - 3000) < EPS);
 });
 
 test("балансы: Δ месяц-к-месяцу, расхождение; первый месяц окна — «—» (Q5)", () => {

@@ -103,6 +103,15 @@ export function OrdersTable({
   const months = model.months;
   const shown = selected;
   const openShown = shown.filter((i) => locks[i]);
+  // В6/П.5: ГФП-фолбэк — «План прошлый» из annual_plan (нет базисной версии):
+  // тег в шапке блока + отличимый фон клеток + пометка месяцев без ГФП.
+  const ppAnnual = model.ppFromAnnual;
+  const ppTip = (v: number | null): string =>
+    ppAnnual
+      ? v == null
+        ? "План прошлый — годовой ФП (базиса нет, В6); ГФП на месяц нет — пусто (—)"
+        : "План прошлый — годовой ФП annual_plan (базиса нет, В6)"
+      : `План прошлый (базис ${basisLabel})`;
 
   // Колонки: Направление | Группа | ЗаяНеСогл | Остатки | поля × месяцы (итерация 4:
   // тело идёт в порядке блоков шапки). Коррект ручная — только незакрытые месяцы.
@@ -239,8 +248,26 @@ export function OrdersTable({
           cells.push(
             <div
               key={`${f}-${mi}`}
-              className={cellCls("fp-td", "num", first && "gsep", f !== "zu" && f !== "pp" && "c-calc", f === "km" && !has && "nullv", f === "pn" && (v ?? 0) < 0 && "neg")}
-              data-tip={f === "ez" ? "ЕщеЗаяв = Σ строк направления (вкл. скрытое серебро)" : f === "pn" ? "План новый = ЗаяУтв + ЕщеЗаяв" : f === "pp" ? `План прошлый (базис ${basisLabel})` : f === "zu" ? `Факт утверждённых заказов, слепок #${snapshotId}` : "Коррект ручная, сумма направления"}
+              className={cellCls(
+                "fp-td",
+                "num",
+                first && "gsep",
+                f !== "zu" && f !== "pp" && "c-calc",
+                f === "km" && !has && "nullv",
+                f === "pp" && ppAnnual && "annual",
+                f === "pn" && (v ?? 0) < 0 && "neg",
+              )}
+              data-tip={
+                f === "ez"
+                  ? "ЕщеЗаяв = Σ строк направления (вкл. скрытое серебро)"
+                  : f === "pn"
+                    ? "План новый = ЗаяУтв + ЕщеЗаяв"
+                    : f === "pp"
+                      ? ppTip(v)
+                      : f === "zu"
+                        ? `Факт утверждённых заказов, слепок #${snapshotId}`
+                        : "Коррект ручная, сумма направления"
+              }
             >
               {fmt(has ? v : null)}
             </div>,
@@ -322,7 +349,8 @@ export function OrdersTable({
       for (const mi of f === "km" ? openShown : shown) {
         const c = per[mi];
         if (f === "pp") {
-          cells.push(<CellNum key={`pp-${mi}`} v={c.pp} sep={first} tip={`План прошлый (базис ${basisLabel})`} />);
+          cells.push(
+            <CellNum key={`pp-${mi}`} v={c.pp} sep={first} annual={ppAnnual} tip={ppTip(c.pp)} />);
         } else if (f === "zu") {
           cells.push(<CellNum key={`zu-${mi}`} v={c.zu} sep={first} tip={`Факт утверждённых заказов, слепок #${snapshotId}`} />);
         } else if (f === "km") {
@@ -402,6 +430,14 @@ export function OrdersTable({
       <div className="fp-blk-h">
         <h2>Заказы по направлениям</h2>
         <span className="sub">граммы, 2 знака</span>
+        {ppAnnual && (
+          <span
+            className="fp-tag-annual"
+            data-tip="Базисной версии нет: «План прошлый» = годовой ФП (annual_plan); месяцы без данных ГФП — пусто (В6)"
+          >
+            План прошлый — из годового
+          </span>
+        )}
         <span className="grow" />
         <button
           type="button"

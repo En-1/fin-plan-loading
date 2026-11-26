@@ -6,6 +6,8 @@
 //
 // Запуск: `cd web && npm run dev`, в консоли браузера
 //   localStorage.setItem('fp_mock_screen', '1') и перезагрузка.
+// В6/П.5 (окно 025): localStorage.setItem('fp_mock_no_basis', '1') — снимок без
+// базисной версии (как в бою 26.11): «План прошлый» = годовой ФП с подсветкой.
 
 import type {
   DeclaredAuditItem,
@@ -155,15 +157,13 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
     }
   }
 
-  // Групповые факты: запущено/брак (агрегат по направлениям) + годовой ФП.
+  // Групповые факты: запущено/брак (агрегат по направлениям).
   const allGroups = [...GOLD, ...SILVER];
   const zap: Record<string, number[]> = {};
   const brak: Record<string, number[]> = {};
-  const god: Record<string, (number | null)[]> = {};
   for (const [gcode] of allGroups) {
     zap[gcode] = [];
     brak[gcode] = [];
-    god[gcode] = [];
     for (let m = 0; m < 4; m++) {
       let sumZu = 0;
       let sumPp = 0;
@@ -175,12 +175,10 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
       const z = r2((m <= 1 ? sumZu : sumPp) * share);
       zap[gcode].push(z);
       brak[gcode].push(m === 3 ? 0 : r2(z * (0.005 + rnd() * 0.015)));
-      god[gcode].push(m === 3 ? null : r2(sumPp * (0.85 + rnd() * 0.3)));
     }
   }
   zap["00375"] = zap["00375"].map(() => r2(15000 + rnd() * 70000));
   brak["00375"] = zap["00375"].map((z) => r2(z * 0.008));
-  god["00375"] = [r2(20000 + rnd() * 40000), r2(15000 + rnd() * 30000), r2(8000 + rnd() * 20000), null];
 
   // Пример владельца: остаток заявки Бриллиантов за дек = 46 681,06 (⟲ редактора).
   const brill = rows.find((r) => r.group === "00001")!;
@@ -231,17 +229,21 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
       });
     }
   }
+  // ГФП (annual_plan) — как в бою (слепок живого контура): разрез направление ×
+  // группа (коды справочника, как у базиса), направления без «Остатки Выст»
+  // (живой ГФП-2026 канал «Выст» не несёт), только золото-группы, месяцы 0..2 —
+  // января 2027 в ГФП-26 нет (В6: пусто с пометкой).
+  const annualDirs = new Set(DIR_META.filter((d) => d.code !== "ОСП").map((d) => d.code));
   const annualPlan: PlanRowItem[] = [];
-  for (const [gcode] of allGroups) {
-    for (let m = 0; m < 4; m++) {
-      if (god[gcode][m] != null) {
-        annualPlan.push({
-          direction_code: "—",
-          analytic_group_code: gcode,
-          period: months[m],
-          mass_g: (god[gcode][m] as number).toFixed(2),
-        });
-      }
+  for (const r of rows) {
+    if (!annualDirs.has(r.code) || r.isSilver) continue;
+    for (let m = 0; m < 3; m++) {
+      annualPlan.push({
+        direction_code: r.code,
+        analytic_group_code: r.group,
+        period: months[m],
+        mass_g: r2(r.planPrev[m] * (0.88 + rnd() * 0.24)).toFixed(2),
+      });
     }
   }
 
@@ -349,6 +351,12 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
       ...r,
       mass_g: (Number(r.mass_g) * (monthsIdx(r.period) >= 2 ? 0.97 : 1)).toFixed(2),
     }));
+  }
+  // В6/П.5: демо-режим «нет базисной версии» (как в бою 26.11 — базисных версий 0):
+  // localStorage «fp_mock_no_basis=1» — «План прошлый» = ГФП с подсветкой.
+  if (typeof localStorage !== "undefined" && localStorage.getItem("fp_mock_no_basis") === "1") {
+    snapshot.basis = { selected: null, versions: [] };
+    snapshot.basis_plan = [];
   }
   return snapshot;
 }

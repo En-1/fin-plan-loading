@@ -149,8 +149,8 @@ function draftsFixture(): Drafts {
   });
 }
 
-function buildInput(overrides?: Partial<PlanExportInput>): PlanExportInput {
-  const model = buildScreenModel(snapshotFixture());
+function buildInput(overrides?: Partial<PlanExportInput>, snapshot: ReleasePlanSnapshot = snapshotFixture()): PlanExportInput {
+  const model = buildScreenModel(snapshot);
   const drafts = draftsFixture();
   // В2/В10: месяц отнесения = дек.26 (первый открытый при LOCKS); вся сумма
   // остатков входит в плановый выпуск только этого месяца.
@@ -348,6 +348,40 @@ test("П.4/В4: Итого и балансы — золото-группы; се
   assert.equal(out.getCell(rIt, 2).value, 800);
   // Балансы — те же правила (В4): b2 дек = Итого ПВ золота
   assert.equal(input.vitrine.bal[2].b2, 72981.06);
+});
+
+test("П.5/В6: ГФП-фолбэк «План прошлый» — нет базиса → годовой ФП; месяцы без ГФП — пусто", async () => {
+  // Живой контур 26.11: basis.selected = null, версий 0, basis_plan пуст —
+  // «План прошлый» = annual_plan снимка (В6), с подсветкой происхождения.
+  const snap = snapshotFixture();
+  snap.basis = { selected: null, versions: [] };
+  snap.basis_plan = [];
+  const model = buildScreenModel(snap);
+  assert.equal(model.ppFromAnnual, true, "фолбэк активен: basis.selected = null");
+  // Розница × Бриллианты: ГФП есть на дек/янв, ноября нет → NULL («—», пометка)
+  const r = model.input.rows.find((x) => x.direction === "Розница" && x.group === "00001")!;
+  assert.ok(r, "строка Розница × Бриллианты");
+  assert.equal(r.months["2026-12-01"]?.planPrev, 50000);
+  assert.equal(r.months["2027-01-01"]?.planPrev, 45000);
+  assert.equal(r.months["2026-11-01"]?.planPrev, null);
+  // Строка без ГФП (ВЭД × Бриллианты — в annual_plan её нет) — NULL, не 0
+  const v = model.input.rows.find((x) => x.direction === "Клиенты ВЭД" && x.group === "00001")!;
+  assert.equal(v.months["2026-12-01"]?.planPrev, null);
+  const input = buildInput({ basisLabel: "—" }, snap);
+  // Витрина: ЕщеЗаяв(дек) Розница = [ПП(ноя) 0 + ПП(дек) 50000] − [ЗУ(ноя) 0 + ЗУ(дек) 5000] = 45000
+  assert.equal(input.vitrine.rowCalc.get("Розница|00001")![2].ez, 45000);
+  // Экспорт «что видно — то и выгружается»: подпись несёт происхождение,
+  // клетки «План прошлый» — значения ГФП (ноя — «—»)
+  const ws = (await buildPlanWorkbook(input)).getWorksheet("Заказы")!;
+  assert.ok(
+    String(ws.getCell("A1").value).includes("базис — (План прошлый — из годового ФП)"),
+    `подпись среза: ${ws.getCell("A1").value}`,
+  );
+  const rr = findRow2(ws, "Розница", "Бриллианты");
+  assert.ok(rr > 0);
+  assert.equal(ws.getCell(rr, 5).value, "—"); // ПП ноя: нет ГФП
+  assert.equal(ws.getCell(rr, 6).value, 50000); // ПП дек: из ГФП
+  assert.equal(ws.getCell(rr, 7).value, 45000); // ПП янв: из ГФП
 });
 
 test("Правки: черновики — строка, месяц, старое → новое, основание", async () => {

@@ -87,6 +87,8 @@ export interface ScreenModel {
   groupName: Map<string, string>;
   /** код → металл («Золото»/«Серебро») — производный имени (PQ). */
   groupMetal: Map<string, string>;
+  /** В6/П.5: «План прошлый» = годовой ФП (нет базисной версии) — тег и фон клеток. */
+  ppFromAnnual: boolean;
   /** Снимок операндов как получен (для экспорта и записи: capture_id, load_batch_id). */
   snapshot: ReleasePlanSnapshot;
 }
@@ -97,6 +99,12 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
   const facts = factIndex(snapshot.facts);
   const basis = planIndex(snapshot.basis_plan);
   const annual = planIndex(snapshot.annual_plan);
+  // В6/П.5: нет базисной версии → «План прошлый» = годовой ФП (annual_plan
+  // снимка) с подсветкой происхождения; месяцы без ГФП — NULL («—», пометка).
+  // Базис есть (пусть и вычищенный — сервер отдаёт пустой basis_plan) — как
+  // раньше, без пометки: фолбэк только по basis.selected = null.
+  const ppFromAnnual = snapshot.basis.selected == null;
+  const ppPlan = ppFromAnnual ? annual : basis;
 
   const groupName = new Map(snapshot.groups.map((g) => [g.code, g.name]));
   const groupMetal = new Map(snapshot.groups.map((g) => [g.code, g.metal]));
@@ -133,8 +141,9 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
     else goldGroups.push(g.code);
   }
 
-  // Строки заказов: пары (направление × группа) из фактов ∪ базиса ∪ входов
-  // (вход на строке без фактов — строка остаётся видимой). Групповые виды
+  // Строки заказов: пары (направление × группа) из фактов ∪ плана «План прошлый»
+  // (базис, при его отсутствии — годовой, В6/П.5) ∪ входов (вход на строке без
+  // фактов — строка остаётся видимой). Групповые виды
   // (ФактПлан/ФактБрак) строк не порождают: заказы читают ЗаяУтв/ЗаяНеСогл/Остатки.
   const pairs = new Map<string, { direction: string; group: string }>();
   const addPair = (direction: string, group: string) => {
@@ -147,7 +156,7 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
       addPair(f.direction, f.analytic_group_code);
     }
   }
-  for (const [key] of basis) {
+  for (const [key] of ppPlan) {
     const [code, group] = key.split("|");
     addPair(CODE_TO_VITRINE[code] ?? code, group);
   }
@@ -177,7 +186,7 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
         const zu = facts.get(`${direction}|${p.group}|${m}|ЗаяУтв`) ?? null;
         const code = VITRINE_TO_CODE[direction] ?? direction;
         monthsData[m] = {
-          planPrev: basis.get(`${code}|${p.group}|${m}`) ?? null,
+          planPrev: ppPlan.get(`${code}|${p.group}|${m}`) ?? null,
           zayaUtv: zu,
           zayaUtvD: facts.get(`${direction}|${p.group}|${m}|ЗаяУтвД`) ?? null,
           ost: facts.get(`${direction}|${p.group}|${m}|Остатки`) ?? null,
@@ -234,6 +243,7 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
     silverGroups,
     groupName,
     groupMetal,
+    ppFromAnnual,
     snapshot,
   };
 }

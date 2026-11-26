@@ -92,8 +92,13 @@ function sliceSignature(input: PlanExportInput): string {
   const snapLabel = snap
     ? `слепок #${snap.capture_id} от ${dateShort(snap.as_of)} ${snap.as_of.slice(11, 16)}`
     : "слепок: —";
+  // В6/П.5: нет базисной версии — «План прошлый» из годового ФП; подпись честно
+  // отражает происхождение («что видно — то и выгружается»).
+  const basisNote = input.model.ppFromAnnual
+    ? `${input.basisLabel} (План прошлый — из годового ФП)`
+    : input.basisLabel;
   return (
-    `План выпуска · ${snapLabel} · базис ${input.basisLabel} · окно ${windowLabel}` +
+    `План выпуска · ${snapLabel} · базис ${basisNote} · окно ${windowLabel}` +
     ` (${months.length} мес., показано: ${shownLabel}) · выгрузка ${localStamp(input.now)}`
   );
 }

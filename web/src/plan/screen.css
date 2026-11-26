@@ -408,7 +408,24 @@
   padding: 0 4px;
   margin-left: 6px;
 }
-/* сквозные разделители блоков 1 уровня (2px, gray.4): оба ряда шапки + все строки */
+/* ── П.5/В6: ГФП-фолбэк «План прошлый» — тег блока + отличимый фон клеток ── */
+.fp-tag-annual {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid #a5d8ff;
+  background: var(--fp-m-blue-bg);
+  color: #1864ab;
+  white-space: nowrap;
+}
+.fp-td.annual,
+.fp-tr.dirhead .fp-td.annual,
+.fp-tr.sumrow .fp-td.annual {
+  background: var(--fp-m-blue-bg);
+}/* сквозные разделители блоков 1 уровня (2px, gray.4): оба ряда шапки + все строки */
 .fp-th.gsep,
 .fp-td.gsep {
   border-left: 2px solid var(--fp-sep);

@@ -18,6 +18,7 @@ export function CellNum({
   sep,
   locked,
   strong,
+  annual,
 }: {
   v: number | null;
   calc?: boolean;
@@ -26,11 +27,22 @@ export function CellNum({
   sep?: boolean;
   locked?: boolean;
   strong?: boolean;
+  /** В6/П.5: отличимый фон клеток «План прошлый» при ГФП-фолбэке. */
+  annual?: boolean;
 }) {
   const text = fmt(v);
   return (
     <div
-      className={cellCls("fp-td", "num", calc && "c-calc", neg && v != null && "neg", v == null && "nullv", sep && "gsep", locked && "locked")}
+      className={cellCls(
+        "fp-td",
+        "num",
+        calc && "c-calc",
+        neg && v != null && "neg",
+        v == null && "nullv",
+        sep && "gsep",
+        locked && "locked",
+        annual && "annual",
+      )}
       data-tip={tip}
       title={undefined}
     >

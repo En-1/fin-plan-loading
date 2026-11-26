@@ -19,7 +19,7 @@ import {
 } from "@mantine/core";
 
 import { getDeclaredAudit, type DeclaredAuditItem } from "../api";
-import { fmt, r2 } from "./formulas";
+import { fmt, fmtC, r2 } from "./formulas";
 import { addMonths, monthMeta } from "./months";
 import { numToInput, parseNum } from "./drafts";
 
@@ -100,8 +100,8 @@ function AuditHistory({
           </Text>
           <br />
           <Text size="sm" span>
-            {it.old_mass_g == null ? "не задано" : fmt(Number(it.old_mass_g))} →{" "}
-            <b>{fmt(Number(it.new_mass_g))}</b>
+            {it.old_mass_g == null ? "не задано" : fmtC(Number(it.old_mass_g))} →{" "}
+            <b>{fmtC(Number(it.new_mass_g))}</b>
           </Text>
           <br />
           <Text size="sm" c="dimmed" span>
@@ -198,7 +198,7 @@ export function CorrectionFormModal({
             Текущее значение
           </Text>
           <Text fw={700} fz="md" style={{ display: "inline" }}>
-            {current.value == null ? "не задано" : `${fmt(current.value)} г`}
+            {current.value == null ? "не задано" : `${fmtC(current.value)} г`}
           </Text>{" "}
           <Button
             variant="subtle"

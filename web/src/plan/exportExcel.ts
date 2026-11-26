@@ -64,6 +64,7 @@ export interface PlanExportInput {
 
 /** Формат масс: граммы, 2 знака, ЧИСЛО (группировка — по локали Excel). */
 const NUM_FMT = "#,##0.00";
+const NUM_FMT0 = "#,##0"; // В5/П.9: корректировка — вывод 0 знаков (ввод и запись в БД — 2 знака)
 /** NULL ≠ 0 — «—», как на экране. */
 const NULL_TEXT = "—";
 
@@ -112,6 +113,16 @@ function massCell(cell: Cell, v: number | null): void {
   } else {
     cell.value = v;
     cell.numFmt = NUM_FMT;
+  }
+}
+
+/** Корректировка (В5/П.9): вывод 0 знаков — только показ, значение не меняется. */
+function corrCell(cell: Cell, v: number | null): void {
+  if (v == null) {
+    cell.value = NULL_TEXT;
+  } else {
+    cell.value = v;
+    cell.numFmt = NUM_FMT0;
   }
 }
 
@@ -264,7 +275,7 @@ function buildOrdersSheet(ws: Worksheet, input: PlanExportInput): void {
         if (s.field === "pp") massCell(cell, c.pp);
         else if (s.field === "zu") massCell(cell, c.zu);
         // серебро: ввод заблокирован — «—» (как на экране)
-        else if (s.field === "km") massCell(cell, isSilver ? null : c.km);
+        else if (s.field === "km") corrCell(cell, isSilver ? null : c.km);
         else if (s.field === "ez") massCell(cell, c.ez);
         else massCell(cell, c.pn);
       });
@@ -456,8 +467,10 @@ function buildEditsSheet(ws: Worksheet, input: PlanExportInput): void {
     leftCell(ws.getCell(r, 1), row.kind);
     leftCell(ws.getCell(r, 2), row.line);
     leftCell(ws.getCell(r, 3), row.month);
-    massCell(ws.getCell(r, 4), row.old);
-    massCell(ws.getCell(r, 5), row.fresh);
+    // В5/П.9: корректировка — вывод 0 знаков; переносы/откаты — как масса, 2 знака
+    const cell = row.kind === "Корректировка" ? corrCell : massCell;
+    cell(ws.getCell(r, 4), row.old);
+    cell(ws.getCell(r, 5), row.fresh);
     leftCell(ws.getCell(r, 6), row.basis);
     r += 1;
   }

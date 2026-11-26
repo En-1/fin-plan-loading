@@ -20,6 +20,20 @@ export function fmt(v: number | null | undefined): string {
   return v == null ? "—" : RU.format(v);
 }
 
+const RU0 = new Intl.NumberFormat("ru-RU", {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+});
+
+/**
+ * Корректировка к показу (В5/П.9): без дробной части, 0 знаков — ТОЛЬКО
+ * отображение (клетки, тултипы, формы, предпросмотр, экспорт); ввод и запись
+ * в БД остаются с 2 знаками (граммы, Р-5). «—» для NULL (NULL ≠ 0).
+ */
+export function fmtC(v: number | null | undefined): string {
+  return v == null ? "—" : RU0.format(v);
+}
+
 // ─── Вход витрины (нормализованный снимок операндов GET /planning/release-plan) ─────────
 
 export interface OrdersMonthInput {

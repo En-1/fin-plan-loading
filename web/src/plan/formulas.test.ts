@@ -13,6 +13,7 @@ import {
   computeAll,
   correctionValue,
   fmt,
+  fmtC,
   kgC,
   r2,
   transferCell,
@@ -194,6 +195,20 @@ test("корректировка входит в ЕщеЗаяв открытог
   assert.equal(gChain[2].ost, null);
   assert.equal(fmt(null), "—");
   assert.equal(fmt(0), "0,00");
+});
+
+test("П.9/В5: fmtC — вывод корректировок 0 знаков; ввод и запись в БД — 2 знака (fmt не меняется)", () => {
+  const NBSP = " "; // U+00A0 — тысячи, как у fmt
+  // дробная часть отбрасывается в показе: 0,95 → «1» (округление к ближайшему)
+  assert.equal(fmtC(-12000.95), `-12${NBSP}001`);
+  assert.equal(fmtC(12000.4), `12${NBSP}000`);
+  assert.equal(fmtC(12000.5), `12${NBSP}001`);
+  assert.equal(fmtC(0), "0");
+  // NULL ≠ 0 — «—», как у fmt
+  assert.equal(fmtC(null), "—");
+  assert.equal(fmtC(undefined), "—");
+  // базовый формат масс не задет: 2 знака
+  assert.equal(fmt(12000.45), `12${NBSP}000,45`);
 });
 
 test("П.2/В2: Плановый выпуск = (Запущено − Брак) + Остатки(отнесения) + ЕщеЗаяв + C(X) — независимый пересчёт", () => {

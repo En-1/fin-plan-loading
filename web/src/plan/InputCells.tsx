@@ -6,7 +6,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { fmt } from "./formulas";
+import { fmt, fmtC } from "./formulas";
 import { numToInput, parseNum, type DraftCorrection, type DraftTransfer } from "./drafts";
 import { cellCls } from "./Cells";
 import { JsTip } from "./JsTip";
@@ -186,7 +186,7 @@ export function CorrCell({
           aria-label={ariaLabel}
           data-tip={tip}
         >
-          {value == null ? <span style={{ opacity: 0.6 }}>ввести…</span> : fmt(value)}
+          {value == null ? <span style={{ opacity: 0.6 }}>ввести…</span> : fmtC(value)}
         </button>
         {draft && (
           <JsTip
@@ -194,7 +194,7 @@ export function CorrCell({
               <>
                 <div className="fp-jt-h">Черновик · не сохранён</div>
                 <div className="fp-jt-o">
-                  {oldValue == null ? "не задано" : fmt(oldValue)} → <b>{fmt(draft.value)}</b>
+                  {oldValue == null ? "не задано" : fmtC(oldValue)} → <b>{fmtC(draft.value)}</b>
                   <br />
                   основание:{" "}
                   {draft.basis && draft.basis.trim().length > 0

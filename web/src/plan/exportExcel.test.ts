@@ -228,6 +228,7 @@ test("Заказы: массы — числа с форматом «граммы
   // Коррект ручная: черновик поверх сохранённого (янв 5000, дек 1000)
   assert.equal(ws.getCell(r, 12).value, 5000);
   assert.equal(ws.getCell(r, 11).value, 1000);
+  assert.equal(ws.getCell(r, 12).numFmt, "#,##0"); // В5/П.9: корректировка — вывод 0 знаков
   // NULL ≠ 0 — «—» (как на экране): План прошлый янв Розницы
   const rr = findRow2(ws, "Розница", "Бриллианты");
   assert.ok(rr > 0);
@@ -399,7 +400,7 @@ test("Правки: черновики — строка, месяц, старо�
   assert.equal(ws.getCell(3, 3).value, "янв.27");
   assert.equal(ws.getCell(3, 4).value, "—");
   assert.equal(ws.getCell(3, 5).value, 5000);
-  assert.equal(ws.getCell(3, 5).numFmt, "#,##0.00");
+  assert.equal(ws.getCell(3, 5).numFmt, "#,##0"); // В5/П.9: корректировка — вывод 0 знаков
   assert.equal(ws.getCell(3, 6).value, "факт заявок январь");
   // Перенос: черновик 2500 перекрывает сохранённый 2000
   assert.equal(ws.getCell(4, 1).value, "Перенос");
@@ -407,6 +408,7 @@ test("Правки: черновики — строка, месяц, старо�
   assert.equal(ws.getCell(4, 3).value, "дек.26 → янв.27");
   assert.equal(ws.getCell(4, 4).value, 2000);
   assert.equal(ws.getCell(4, 5).value, 2500);
+  assert.equal(ws.getCell(4, 5).numFmt, "#,##0.00"); // перенос — масса, 2 знака (не корректировка)
   assert.equal(ws.getCell(4, 6).value, "перенос цепей");
   // Откат сохранённого переноса (FR-031): 1500 → 0
   assert.equal(ws.getCell(5, 1).value, "Откат переноса");

@@ -16,7 +16,7 @@ import {
   Textarea,
 } from "@mantine/core";
 
-import { balSignal, fmt, type BalanceMonth } from "./formulas";
+import { balSignal, fmt, fmtC, type BalanceMonth } from "./formulas";
 import { dateTimeShort, monthMeta } from "./months";
 import type { FreshOperands, SaveRowInfo } from "./saveflow";
 
@@ -195,12 +195,18 @@ function SavePreviewBody(props: SaveModalProps) {
                   {r.comp && <span className="fp-mini-comp"> ({r.comp})</span>}
                 </td>
                 <td style={{ textAlign: "right" }}>
-                  {r.oldMass == null ? (
+                  {r.kind === "corr" ? ( // В5/П.9: корректировка — вывод 0 знаков
+                    r.oldMass == null ? (
+                      <span className="fp-old">—</span>
+                    ) : (
+                      <span className="fp-old">{fmtC(r.oldMass)}</span>
+                    )
+                  ) : r.oldMass == null ? (
                     <span className="fp-old">—</span>
                   ) : (
                     <span className="fp-old">{fmt(r.oldMass)}</span>
                   )}{" "}
-                  → <b>{fmt(r.newMass)}</b>
+                  → <b>{r.kind === "corr" ? fmtC(r.newMass) : fmt(r.newMass)}</b>
                 </td>
                 <td>
                   {r.unnamed ? (

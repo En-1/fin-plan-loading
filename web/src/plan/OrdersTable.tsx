@@ -6,7 +6,7 @@
 
 import { type ReactNode } from "react";
 
-import { fmt } from "./formulas";
+import { fmt, fmtC } from "./formulas";
 import { monthMeta } from "./months";
 import type { ScreenModel } from "./model";
 import type { OrdersRowInput, Vitrine } from "./formulas";
@@ -79,12 +79,12 @@ function ezFormulaTip(
       `ЕщеЗаяв(${monthShort(months[mi])}) = [ПланПрошлый(${monthShort(months[mi - 1])}) ` +
       `${fmt(prev?.planPrev ?? 0)} + ПланПрошлый(${monthShort(months[mi])}) ${fmt(cur?.planPrev ?? 0)}] − ` +
       `[ЗаяУтв(${monthShort(months[mi - 1])}) ${fmt(prev?.zayaUtv ?? 0)} + ЗаяУтв(${monthShort(months[mi])}) ` +
-      `${fmt(cur?.zayaUtv ?? 0)}] + КорректРучная ${fmt(km ?? 0)} — недобор ${monthShort(months[mi - 1])} вливается (ФД §4)`
+      `${fmt(cur?.zayaUtv ?? 0)}] + КорректРучная ${fmtC(km ?? 0)} — недобор ${monthShort(months[mi - 1])} вливается (ФД §4)`
     );
   }
   return (
     `ЕщеЗаяв = План прошлый ${fmt(cur?.planPrev ?? 0)} − ЗаяУтв ${fmt(cur?.zayaUtv ?? 0)}` +
-    (km != null ? ` + Коррект ручная ${fmt(km)}` : " + Коррект ручная")
+    (km != null ? ` + Коррект ручная ${fmtC(km)}` : " + Коррект ручная")
   );
 }
 
@@ -393,7 +393,7 @@ export function OrdersTable({
                 draft={draft}
                 ariaLabel={`Корректировка объёма заказов · ${row.direction} × ${
                   model.groupName.get(row.group) ?? row.group
-                } · ${monthMeta(month).label}${c.km == null ? " · не задано" : ` · ${fmt(c.km)} г`}`}
+                } · ${monthMeta(month).label}${c.km == null ? " · не задано" : ` · ${fmtC(c.km)} г`}`}
                 onEdit={() => input.onCorrEdit(key)}
                 onCommit={(v) => input.onCorrCommit(key, v)}
                 onCancel={input.onInlineCancel}

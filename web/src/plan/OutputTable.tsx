@@ -12,7 +12,7 @@ import { monthMeta } from "./months";
 import type { ScreenModel } from "./model";
 import type { Vitrine } from "./formulas";
 import { CellNum, cellCls } from "./Cells";
-import { COL_W, CUT_W, GridTable, GROUP_W_WIDE, INPUT_W, Th, type ColumnDef, InfoMark } from "./GridTable";
+import { COL_W, CUT_W, GridTable, GROUP_W_WIDE, INPUT_W, Th, type ColumnDef } from "./GridTable";
 import { transferIsCancelled, type Drafts } from "./drafts";
 import { TrfCell, type EditingCell } from "./InputCells";
 
@@ -105,15 +105,18 @@ export function OutputTable({
     </Th>,
   ];
   for (const f of ["zap", "brak", "ez", "tr", "pv"] as const) {
+    const n = shown.length;
+    if (n === 0) continue;
     header.push(
       <Th
         key={`h-${f}`}
         col={cols.findIndex((c) => c.key === `${f}-${shown[0]}`) + 1}
+        span={n}
         row="r1"
         className="mh gsep"
+        tip={TIPS[f]}
       >
         {fieldTitles[f]}
-        <InfoMark tip={TIPS[f]} />
       </Th>,
     );
   }

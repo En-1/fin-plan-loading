@@ -12,7 +12,6 @@ import type { ScreenModel } from "./model";
 import type { OrdersRowInput, Vitrine } from "./formulas";
 import { CellNum, CellText, cellCls } from "./Cells";
 import { CUT_W, COL_W, DIR_W, GROUP_W, GridTable, INPUT_W, Th, type ColumnDef } from "./GridTable";
-import { InfoMark } from "./GridTable";
 import { corrKey, type Drafts } from "./drafts";
 import { CorrCell, type EditingCell } from "./InputCells";
 import { draftBase } from "./model";
@@ -23,6 +22,7 @@ const TIPS = {
   ns: "ЗаяНеСогл — факт несогласованных заказов, срез на дату слепка. Справочно (прогноз закрытия), в расчёт не входит",
   os: "Остатки к запуску — сумма за весь слепок, одной суммой (В9): назначение месяца отнесения — в блоке «Выпуск по группам»",
   pp: "План прошлый — базис: оперативный план по прошлому ФП, выбранная версия",
+  ppAnnual: "План прошлый — годовой ФП (базисной версии нет, В6); месяцы без данных ГФП — «—»",
   zu: "ЗаяУтв — факт утверждённых заказов из слепка",
   km: "Коррект ручная — абсолют в граммах, только по открытым месяцам. Клик по клетке — быстрый ввод, ⋯ или двойной клик — форма с основанием",
   ez: "ЕщеЗаяв = План прошлый − ЗаяУтв + Коррект ручная; первый открытый месяц: недобор последнего закрытого вливается (M0+M1). Может быть отрицательным (перезаказ)",
@@ -155,8 +155,8 @@ export function OrdersTable({
     <Th key="h-group" col={2} row="span2" className="h2 l" style={{ borderRight: "2px solid var(--fp-sep)" }}>
       Группа
     </Th>,
-    <Th key="h-ns" col={3} row="span2" className="span2">
-      ЗаяНеСогл<InfoMark tip={TIPS.ns} />
+    <Th key="h-ns" col={3} row="span2" className="span2" tip={TIPS.ns}>
+      ЗаяНеСогл
       <span className="cutsub">на {todayShort}</span>
     </Th>,
     <Th key="h-os" col={4} row="span2" className="span2 gsep" tip={TIPS.os}>
@@ -169,9 +169,15 @@ export function OrdersTable({
     const n = f === "km" ? openShown.length : shown.length;
     if (n === 0) continue;
     header.push(
-      <Th key={`h-${f}`} col={col} row="r1" className={`mh gsep ${f === "km" ? "" : ""}`}>
+      <Th
+        key={`h-${f}`}
+        col={col}
+        span={n}
+        row="r1"
+        className="mh gsep"
+        tip={f === "pp" && ppAnnual ? TIPS.ppAnnual : TIPS[f]}
+      >
         {f === "pp" ? "План прошлый" : f === "zu" ? "ЗаяУтв" : f === "km" ? "Коррект ручная" : f === "ez" ? "ЕщеЗаяв" : "План новый"}
-        <InfoMark tip={TIPS[f]} />
       </Th>,
     );
     col += n;

@@ -1,7 +1,9 @@
 // Общая геометрия таблиц витрины: единая CSS-grid сетка колонок у шапки и строк
 // («верхний ряд строго по колонкам тела», итерация 4 спеки 023), sticky оба ряда
 // шапки и левая колонка, лестница z-index (см. screen.css), виртуализация строк
-// (@tanstack/react-virtual — 240+ строк, сценарий «×5»).
+// (@tanstack/react-virtual — 240+ строк, сценарий «×5»). Заголовок поля блока
+// месяцев занимает ВЕСЬ блок (span, П.8): центрирован по своим колонкам,
+// подсказка — по наведению на сам заголовок (без маркера «(i)», В8/решение 2.3).
 
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { type ReactNode, useRef } from "react";
@@ -84,6 +86,7 @@ export function GridTable({ cols, col1W, header, rowCount, renderRow, maxHeight 
 export function Th({
   col,
   row,
+  span,
   className,
   style,
   children,
@@ -91,6 +94,8 @@ export function Th({
   ...rest
 }: {
   col: number; // 1-based grid column
+  /** Число колонок блока (заголовок поля центрируется по своему блоку, П.8). */
+  span?: number;
   row: "r1" | "r2" | "span2";
   className?: string;
   style?: React.CSSProperties;
@@ -101,7 +106,7 @@ export function Th({
   return (
     <div
       className={`fp-th ${row} ${className ?? ""}`}
-      style={{ gridColumn: col, gridRow: rowSpan, ...style }}
+      style={{ gridColumn: span && span > 1 ? `${col} / span ${span}` : col, gridRow: rowSpan, ...style }}
       data-tip={tip}
       {...rest}
     >
@@ -110,11 +115,3 @@ export function Th({
   );
 }
 
-/** ⓘ — происхождение поля (тултип у заголовка). */
-export function InfoMark({ tip }: { tip: string }) {
-  return (
-    <span className="fp-hinfo" data-tip={tip} role="note" tabIndex={0}>
-      ⓘ
-    </span>
-  );
-}

@@ -309,14 +309,6 @@
   background: #fff;
   font-family: inherit;
 }
-.fp-hinfo {
-  display: inline-flex;
-  margin-left: 2px;
-  color: #1864ab;
-  cursor: help;
-  font-size: 11px;
-  text-transform: none;
-}
 
 .fp-tbody {
   position: relative;

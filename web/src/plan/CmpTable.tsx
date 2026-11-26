@@ -13,7 +13,7 @@ import { cmpTipData, fmt, kgC, r2, type ManualInputs, type Vitrine } from "./for
 import { monthMeta } from "./months";
 import type { ScreenModel } from "./model";
 import { cellCls } from "./Cells";
-import { GridTable, GROUP_W_WIDE, Th, type ColumnDef, InfoMark } from "./GridTable";
+import { GridTable, GROUP_W_WIDE, Th, type ColumnDef } from "./GridTable";
 import { JsTip, type JsTipAnchorProps } from "./JsTip";
 
 const monthShort = (key: string): string => monthMeta(key).short;
@@ -87,6 +87,7 @@ export function CmpTable({ model, vitrine, selected, manual, basisAsOfShort }: C
       <Th
         key={`hm-${mi}`}
         col={cols.findIndex((c) => c.key === `god-${mi}`) + 1}
+        span={FIELDS.length}
         row="r1"
         className={cellCls("mh", j > 0 && "gsep")}
       >
@@ -102,9 +103,9 @@ export function CmpTable({ model, vitrine, selected, manual, basisAsOfShort }: C
           col={cols.findIndex((c) => c.key === `${f}-${mi}`) + 1}
           row="r2"
           className={cellCls(k > 0 || j > 0 ? "gsep" : "")}
+          tip={TIPS[f]}
         >
           {fieldTitles[f]}
-          <InfoMark tip={TIPS[f]} />
         </Th>,
       );
     });

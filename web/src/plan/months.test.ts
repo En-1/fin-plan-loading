@@ -42,6 +42,23 @@ test("В1: замки по умолчанию — закрыто всё ≤ те
   assert.deepEqual(defaultLocks(months, NOW), [false, false, true, true]);
 });
 
+test("П.1 (026): замки-инверсия — true = ОТКРЫТ; первый открытый = декабрь (месяц отнесения)", () => {
+  const months = [0, 1, 2, 3].map((d) => addMonths("2026-10-01", d)); // окт..янв, «сегодня» 30.11
+  const locks = defaultLocks(months, NOW);
+  // Регресс дефекта 30.11: страница вычисляла замок сама как m <= currentMonthKey()
+  // (true = ЗАКРЫТ в её трактовке) — «открыты» были окт/ноя вместо дек/янв. Единая
+  // семантика (страница/таблицы/формулы/чипы): true = открыт → открыты дек+янв;
+  // инверсная формула страницы — ровно обратная маска.
+  const inverted = months.map((m) => m <= currentMonthKey(NOW));
+  assert.deepEqual(locks, [false, false, true, true]);
+  assert.deepEqual(locks.map((v) => !v), inverted);
+  // Дефолт месяца отнесения остатков и формула M0+M1 — от настоящего первого
+  // открытого месяца: декабрь, а не октябрь.
+  const fo = locks.indexOf(true);
+  assert.equal(fo, 2);
+  assert.equal(months[fo], "2026-12-01");
+});
+
 test("addMonths через границу года и внутри", () => {
   assert.equal(addMonths("2026-12-01", 1), "2027-01-01");
   assert.equal(addMonths("2027-01-01", -1), "2026-12-01");

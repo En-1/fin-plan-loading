@@ -31,7 +31,7 @@ import {
   vitrineDirectionCode,
   type ScreenModel,
 } from "../plan/model";
-import { addMonths, currentMonthKey, dateShort, defaultVisibleMonths, defaultWindowStart, monthMeta } from "../plan/months";
+import { addMonths, dateShort, defaultLocks, defaultVisibleMonths, defaultWindowStart, monthMeta } from "../plan/months";
 import { OrdersTable } from "../plan/OrdersTable";
 import { OutputTable } from "../plan/OutputTable";
 import { PlanToolbar, basisSelectOptions } from "../plan/Toolbar";
@@ -246,9 +246,15 @@ export default function PlanOutputPage() {
   }, [snapshot]);
 
   const months = snapshot?.window ?? [];
+  // П.1 (026): единая семантика замков на всех слоях — true = месяц ОТКРЫТ
+  // (defaultLocks months.ts; таблицы/формулы/чипы трактуют так же). Страница
+  // замок сама не вычисляет: дефолт из defaultLocks (закрыто всё ≤ текущего),
+  // ручной override поверх. Дефект 30.11 — окт/ноя открыты вместо дек/янв —
+  // был именно самостоятельным вычислением с обратной семантикой.
+  const defLocks = useMemo(() => defaultLocks(months), [months]);
   const locks = useMemo(
-    () => months.map((m) => lockOverrides[m] ?? (m <= currentMonthKey())),
-    [months, lockOverrides],
+    () => months.map((m, i) => lockOverrides[m] ?? defLocks[i]),
+    [months, lockOverrides, defLocks],
   );
   // В1: видимые колонки по умолчанию — текущий месяц + 2 (месяцы окна ≥ текущего);
   // прошлый месяц остаётся в данных, без колонки (включается чипом).

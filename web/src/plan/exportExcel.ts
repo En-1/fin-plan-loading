@@ -532,21 +532,24 @@ function buildCmpSheet(ws: Worksheet, input: PlanExportInput): void {
     spec.forEach((s, i) => {
       let god: number | null = null;
       let oper = 0;
-      let pz = 0;
+      let bp: number | null = null;
       for (const g of universe) {
         const c = vitrine.groups.get(g)?.[s.mi];
         if (c) {
           if (c.god != null) god = (god ?? 0) + c.god;
           // В7/П.6: «Оперативный ФП» = плановый выпуск живого расчёта
           oper += c.pv;
-          pz += c.pz;
+          // В11/П.3 (026): план базисной версии = Σ «План прошлый» строк группы
+          if (c.bp != null) bp = (bp ?? 0) + c.bp;
         }
       }
       const cell = ws.getCell(r, 2 + i);
       if (s.field === "god") massCell(cell, god);
       else if (s.field === "oper") massCell(cell, r2(oper));
       else if (s.field === "izg") massCell(cell, god != null ? r2(oper - god) : null);
-      else massCell(cell, r2(pz - oper));
+      // В11/П.3 (026): «Изм от» = Оперативный − план базисной версии («—» — месяц
+      // без строк базиса); без базиса — пусто целиком (ячейка не заполняется).
+      else if (basisAsOf) massCell(cell, bp != null ? r2(oper - bp) : null);
     });
     r += 1;
   }

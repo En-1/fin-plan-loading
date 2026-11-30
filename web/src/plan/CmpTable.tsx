@@ -25,7 +25,7 @@ const TIPS = {
   god: "Год ФП — план с plan_kind «годовой»",
   oper: "Оперативный ФП — ИТОГО планового выпуска текущего расчёта: живое число, то же, что Итого «Выпуска по группам» (В7)",
   izg: "Изм от Года = Оперативный − Год",
-  izd: "Изм от «даты» = срез заявок на дату − Оперативный. Наведи — строки: изменения по направлениям (заявки) и переносы, кг, только с комментарием",
+  izd: "Изм от «даты» = Оперативный − план базисной версии. Наведи — строки: изменения по направлениям (заявки) и переносы, кг, только с комментарием",
 };
 
 interface CmpTableProps {
@@ -133,7 +133,7 @@ export function CmpTable({ model, vitrine, selected, manual, basisAsOfShort }: C
       const month = months[mi];
       let god: number | null = null;
       let oper = 0;
-      let pz = 0;
+      let bp: number | null = null;
       const universe = group == null ? gold : [group];
       for (const g of universe) {
         const c = vitrine.groups.get(g)?.[mi];
@@ -144,28 +144,39 @@ export function CmpTable({ model, vitrine, selected, manual, basisAsOfShort }: C
           // В7/П.6: «Оперативный ФП» = плановый выпуск живого расчёта (то же
           // число, что Итого «Выпуска по группам»; ИТОГО — только золото).
           oper += c.pv;
-          pz += c.pz;
+          // В11/П.3 (026): план базисной версии = Σ «План прошлый» строк группы.
+          if (c.bp != null) bp = (bp ?? 0) + c.bp;
         }
       }
       const izg = god != null ? r2(oper - god) : null;
-      const izd = r2(pz - oper);
+      // В11/П.3 (026): «Изм от <as_of базиса>» = Оперативный − план базисной
+      // версии; месяц без строк базиса — «—»; БЕЗ базиса поле ПУСТО целиком
+      // (дата и числа) — не «изменение без прошлого плана» от ΣЗаяУтв.
+      const hasBasis = Boolean(basisAsOfShort);
+      const izd = hasBasis && bp != null ? r2(oper - bp) : null;
       const lines = tipLines(manual, group, gold, month);
-      const noLinesTip =
-        group == null
+      const noBasisTip = "Базис не создан — «Изм от» пусто; создай базис шаблоном с меткой слепка (В11, окно 026)";
+      const noLinesTip = !hasBasis
+        ? noBasisTip
+        : group == null
           ? "Изменения по направлениям и переносы с комментарием — нет"
-          : `${izdTitle} = срез заявок − Оперативный. Изменений с комментарием нет`;
+          : `${izdTitle} = Оперативный − план базисной версии. Изменений с комментарием нет`;
       const izdCell = (p: Partial<JsTipAnchorProps> = {}) => (
         <div
-          className={cellCls("fp-td", "num", "gsep")}
-          style={{ color: izd < 0 ? "var(--fp-danger)" : "var(--fp-ok)", fontWeight: 600 }}
+          className={cellCls("fp-td", "num", "gsep", hasBasis && izd == null && "nullv")}
+          style={{ color: izd != null && izd < 0 ? "var(--fp-danger)" : "var(--fp-ok)", fontWeight: 600 }}
           tabIndex={0}
           aria-label={`${izdTitle}${
-            lines ? `: ${lines.replace(/\n/g, "; ")}` : " — изменений с комментарием нет"
+            !hasBasis
+              ? `: базис не создан — поле пусто`
+              : lines
+                ? `: ${lines.replace(/\n/g, "; ")}`
+                : " — изменений с комментарием нет"
           }`}
           data-tip={lines ? undefined : noLinesTip}
           {...p}
         >
-          {fmt(izd)}
+          {hasBasis ? fmt(izd) : ""}
           {lines ? " ◆" : ""}
         </div>
       );

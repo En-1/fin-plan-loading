@@ -152,8 +152,10 @@ export interface GroupMonthCalc {
   pv: number;
   /** Годовой ФП. */
   god: number | null;
-  /** «Срез заявок на дату» стр. 2 = Σ ЗаяУтв строк группы. */
-  pz: number;
+  /** «План прошлый» группы за месяц = Σ ПП строк (при базисе — план базисной
+   *  версии; основа «Изм от <as_of>» стр. 2, В11/окно 026). NULL — ни у одной
+   *  строки группы нет плана на месяц. */
+  bp: number | null;
 }
 
 export interface BalanceMonth {
@@ -296,7 +298,8 @@ export function computeAll(
       const key = months[mi];
       let ost = 0;
       let ostHas = false;
-      let zuSum = 0;
+      let bpSum = 0;
+      let bpHas = false;
       let ez = 0;
       let pn = 0;
       for (const row of rowsOfGroup) {
@@ -305,7 +308,14 @@ export function computeAll(
           ost += cur.ost;
           ostHas = true;
         }
-        zuSum += cur?.zayaUtv ?? 0;
+        // В11/П.3 (026): Σ «План прошлый» строк группы — при базисе это план
+        // базисной версии (основа «Изм от <as_of>» стр. 2), при ГФП-фолбэке —
+        // годовой (использования нет: без базиса «Изм от» пусто).
+        const pp = cur?.planPrev;
+        if (pp != null) {
+          bpSum += pp;
+          bpHas = true;
+        }
         const rc = rowCalc.get(`${row.direction}|${row.group}`)?.[mi];
         if (rc) {
           ez += rc.ez;
@@ -331,7 +341,7 @@ export function computeAll(
         tr,
         pv,
         god: gm?.god ?? null,
-        pz: r2(zuSum),
+        bp: bpHas ? r2(bpSum) : null,
       });
     }
     groups.set(g.group, per);

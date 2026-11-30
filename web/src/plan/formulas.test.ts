@@ -418,6 +418,37 @@ test("стр. 2 (В7/П.6): «Оперативный ФП» = плановый �
   assert.ok(Math.abs(totAll - totGold - 8950) < EPS); // ровно pv серебра
 });
 
+test("стр. 2 (В11/П.3, 026): план базисной версии = Σ ПП строк группы, НЕ срез заявок", () => {
+  // Цепи, дек: Σ ПП строк = 30000 (Розница) + 10000 (Сетевики) = 40000;
+  // ΣЗаяУтв (срез — СТАРАЯ основа «Изм от», «изменение без прошлого плана»)
+  // = 7500 + 10000 = 17500 — специально ≠, чтобы поймать возврат старой формулы.
+  const g5 = V.groups.get("00005")!;
+  assert.equal(g5[2].bp, 40000);
+  assert.notEqual(g5[2].bp, 17500);
+  // «Изм от» при базисе = Оперативный − план базисной версии: pv(дек) 142230 − 40000
+  assert.ok(Math.abs(r2(g5[2].pv - (g5[2].bp ?? 0)) - 102230) < EPS);
+  // NULL-семантика: ни у одной строки группы нет ПП на месяц → bp = null («—»);
+  // одна строка с ПП → bp = её значение (не 0)
+  const nullBp = computeAll(
+    {
+      months: MONTHS,
+      groups: FIXTURE_GROUPS,
+      rows: [
+        rowOf("Розница", "00005", [
+          { planPrev: null, zayaUtv: 1000 },
+          { planPrev: 2000, zayaUtv: null },
+          { planPrev: null, zayaUtv: null },
+          { planPrev: null, zayaUtv: null },
+        ]),
+      ],
+    },
+    { corrections: [], transfers: [] },
+    DEF_LOCKS,
+  );
+  assert.equal(nullBp.groups.get("00005")![0].bp, null);
+  assert.equal(nullBp.groups.get("00005")![1].bp, 2000);
+});
+
 test("kgC: компактный кг-формат (целое без дроби, иначе 1–2 знака, ±)", () => {
   assert.equal(kgC(5000), "+5кг");
   assert.equal(kgC(-6000), "−6кг");

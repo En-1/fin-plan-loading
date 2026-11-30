@@ -386,6 +386,13 @@ test("П.5/В6: ГФП-фолбэк «План прошлый» — нет ба�
   // В8/П.7: базиса нет — «Изм от …» без даты
   const cmp = (await buildPlanWorkbook(input)).getWorksheet("Сравнение итогов")!;
   assert.equal(cmp.getCell(3, 9).value, "Изм от");
+  // В11/П.3 (026): без базиса «Изм от» пусто ЦЕЛИКОМ — клетки не заполняются
+  // (не «—»: «—» остаётся за NULL-данными ПРИ базисе)
+  const rBrNoBasis = findRow(cmp, "Бриллианты", 1);
+  assert.ok(rBrNoBasis > 0);
+  assert.equal(cmp.getCell(rBrNoBasis, 9).value, null, "Изм от без базиса — пусто");
+  const rItNoBasis = findRow(cmp, "ИТОГО", 1);
+  assert.equal(cmp.getCell(rItNoBasis, 9).value, null, "ИТОГО Изм от без базиса — пусто");
 });
 
 test("Правки: черновики — строка, месяц, старое → новое, основание", async () => {
@@ -429,8 +436,8 @@ test("Сравнение итогов: Год ФП / Оперативный / И
   // В7/П.6: Оперативный = pv живого расчёта (то же, что Итого «Выпуска по группам»)
   assert.equal(ws.getCell(rBr, 7).value, 58181.06);
   assert.equal(ws.getCell(rBr, 8).value, 8181.06); // Изм от Года = Опер − Год
-  const izd = ws.getCell(rBr, 9); // Изм от «даты» = срез заявок − Оперативный
-  assert.equal(izd.value, -23181.06);
+  const izd = ws.getCell(rBr, 9); // Изм от «05.11» = Оперативный − план базисной версии
+  assert.equal(izd.value, 5500); // 58181.06 − (46681.06 + 6000) Σ ПП строк группы
   assert.equal(izd.numFmt, "#,##0.00");
   // В8/П.7: дата в заголовке — as_of базисной версии (05.11), не дата слепка (19.11)
   assert.equal(ws.getCell(3, 9).value, "Изм от «05.11»");
@@ -440,6 +447,8 @@ test("Сравнение итогов: Год ФП / Оперативный / И
   // ИТОГО Опер = Итого ПВ золота (72981.06, П.4) — «как в Сравнении Итогов»
   assert.equal(ws.getCell(rIt, 7).value, 72981.06);
   assert.equal(ws.getCell(rIt, 8).value, 8981.06);
+  // ИТОГО Изм от = Опер − Σ ПП золота (52681.06 + 15000)
+  assert.equal(ws.getCell(rIt, 9).value, 5300);
   assert.ok(findRow(ws, "Серебро", 1) > 0, "серебро-группы после ИТОГО");
 });
 

@@ -114,12 +114,17 @@ def _build_flat_annual(
 
 
 def _build_flat_operational(
-    analytic_groups: list[str], *, year: int | None, capture_id: int | None = None
+    directions: list[str],
+    analytic_groups: list[str],
+    *,
+    year: int | None,
+    capture_id: int | None = None,
 ) -> Workbook:
-    """Оперативная плоская раскладка «Плана выпуска» (F11.1, research.md R3/R7) — БЕЗ колонки
-    «Направление»: сентинел «Итого» («без разбивки», действующий контракт) программный, не из
-    файла, гранулярность регистра не меняется. Ключевые колонки предзаполняются (группа × месяц),
-    как и у годовой формы того же показателя.
+    """Оперативная плоская раскладка «Плана выпуска» (F11.1, research.md R3/R7; П.6/REQ-6
+    окно 026, ФД v7 §2): колонка «Направление» — по образцу плоской годовой. Предзаполнение —
+    реальные коды справочника; сентинел «Итого» («без разбивки», исторические версии) шаблон
+    не предлагает — вносится оператором вручную, парсер принимает. Ключевые колонки
+    предзаполняются (направление × группа × месяц), как и у годовой формы того же показателя.
     """
     workbook = Workbook()
     sheet = workbook.active
@@ -127,11 +132,17 @@ def _build_flat_operational(
     measure_codes = indicators.FLAT_LAYOUT_MEASURES[INDICATOR_CODE]
     if capture_id is not None:
         sheet.append([format_basis_label(capture_id)])  # F18: PR-BASIS, над строкой «На ДД.ММ»/шапкой
-    sheet.append(("Период", "Аналитическая группа", *(measures.MEASURE_LABEL[c] for c in measure_codes)))
+    sheet.append((
+        "Период",
+        "Направление",
+        "Аналитическая группа",
+        *(measures.MEASURE_LABEL[c] for c in measure_codes),
+    ))
     target_year = year if year is not None else date.today().year
-    for group in analytic_groups:
-        for month_num in range(1, 13):
-            sheet.append([date(target_year, month_num, 1), group])
+    for direction in directions:
+        for group in analytic_groups:
+            for month_num in range(1, 13):
+                sheet.append([date(target_year, month_num, 1), direction, group])
     return workbook
 
 
@@ -146,8 +157,10 @@ def build_plan_template(
 ) -> bytes:
     """Собрать пустой `.xlsx`-шаблон под раскладку, которую несёт (`plan_kind`, `indicator`).
 
-    `directions` игнорируется для `Оперативный` и для плоской раскладки (раскладки без структуры
-    «блок = направление»). Для блочных показателей `directions` предварительно фильтруется от
+    `directions` игнорируется для плоской раскладки «Плана продаж» (нет структуры «блок =
+    направление»; П.6/REQ-6 окно 026: оперативный шаблон «Плана выпуска» направление теперь
+    НЕСЁТ — предзаполнение декартовым произведением, как у годовой). Для блочных показателей
+    `directions` предварительно фильтруется от
     `indicators.TEMPLATE_DIRECTIONS_EXCLUDED.get(indicator, frozenset())` (F9.2: например, «ОСП» не
     входит в блочные шаблоны ДВУХ новых показателей, где его не было ни в одном образце). Пустые
     списки — штатный случай (справочник пока не заполнен): шаблон формируется без строк данных, не
@@ -178,7 +191,7 @@ def build_plan_template(
     if plan_kind == "Оперативный":
         if indicator != INDICATOR_CODE:
             raise ParsingError(f"Раскладка шаблона не объявлена для (Оперативный, {indicator!r})")
-        workbook = _build_flat_operational(analytic_groups, year=year, capture_id=capture_id)
+        workbook = _build_flat_operational(directions, analytic_groups, year=year, capture_id=capture_id)
     elif plan_kind == "Годовой":
         layout = indicators.LAYOUT_BY_INDICATOR.get(indicator)
         if layout == "flat":

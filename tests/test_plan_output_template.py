@@ -49,8 +49,9 @@ async def test_template_annual_structure_matches_active_dictionaries(planning_cl
 async def test_template_operational_structure_matches_active_dictionaries(
     planning_client, auth_headers
 ):
-    """F11.1: оперативный шаблон «Плана выпуска» — плоский, БЕЗ колонки «Направление» (сентинел
-    «Итого» программный, research.md R3)."""
+    """F11.1 + П.6/REQ-6 (окно 026, ФД v7 §2): оперативный шаблон «Плана выпуска» — плоский,
+    5 колонок; «Направление» предзаполняется активными кодами справочника (сентинел «Итого»
+    исключён фильтром роутера — «без разбивки» оператор вносит вручную)."""
     r = await planning_client.get(
         f"{TEMPLATE_URL}?plan_kind=Оперативный&year=2026", headers=auth_headers
     )
@@ -59,11 +60,13 @@ async def test_template_operational_structure_matches_active_dictionaries(
     workbook = load_workbook(BytesIO(r.content))
     sheet = workbook.active
     headers = [c.value for c in sheet[1]]
-    assert headers == ["Период", "Аналитическая группа", "Масса", "Масса в чистоте"]
+    assert headers == ["Период", "Направление", "Аналитическая группа", "Масса", "Масса в чистоте"]
 
-    groups_col = {row[1].value for row in sheet.iter_rows(min_row=2)}
+    direction_col = {row[1].value for row in sheet.iter_rows(min_row=2)}
+    assert direction_col == DIRECTION_NAMES
+    groups_col = {row[2].value for row in sheet.iter_rows(min_row=2)}
     assert groups_col == GROUP_NAMES
-    assert sheet.max_row - 1 == len(GROUP_NAMES) * 12
+    assert sheet.max_row - 1 == len(DIRECTION_NAMES) * len(GROUP_NAMES) * 12
 
 
 async def test_template_annual_round_trips_through_parser(planning_client, auth_headers):
@@ -100,8 +103,8 @@ async def test_template_operational_round_trips_through_parser(planning_client, 
 
     filled = 0
     for row in sheet.iter_rows(min_row=2):
-        if row[0].value.month == 1:  # январь — одна строка на группу
-            row[2].value = 5  # Масса
+        if row[0].value.month == 1:  # январь — одна строка на (направление, группу)
+            row[3].value = 5  # Масса (столбец D)
             filled += 1
 
     buffer = BytesIO()
@@ -110,11 +113,11 @@ async def test_template_operational_round_trips_through_parser(planning_client, 
     rows, meta = parse_plan_output(
         buffer.getvalue(), plan_kind="Оперативный", year=2026, source_file="shablon.xlsx"
     )
-    assert len(rows) == filled == len(GROUP_NAMES)
+    assert len(rows) == filled == len(DIRECTION_NAMES) * len(GROUP_NAMES)
     assert {row.analytic_group_code for row in rows} == GROUP_NAMES
-    # Сентинел «Итого» программный, не из файла (research.md R3); строка «На ДД.ММ» в шаблоне
-    # не предзаполняется, поэтому as_of=None.
-    assert {row.direction_code for row in rows} == {"Итого"}
+    # П.6/REQ-6: направление — реальные коды справочника из файла (образец плоской годовой);
+    # строка «На ДД.ММ» в шаблоне не предзаполняется, поэтому as_of=None.
+    assert {row.direction_code for row in rows} == DIRECTION_NAMES
     assert meta.as_of is None
 
 

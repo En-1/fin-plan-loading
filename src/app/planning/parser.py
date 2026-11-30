@@ -392,9 +392,11 @@ def _register_unique(
 # этим окном, поэтому она остаётся программной, не из файла.
 # ---------------------------------------------------------------------------
 
-#: Немерные обязательные подписи оперативной плоской раскладки — без «Направление» (research.md
-#: R3): единственный оперативный показатель сегодня — «План выпуска» (indicators.py докстринг).
-_FLAT_OPERATIONAL_REQUIRED_LABELS: tuple[str, ...] = ("Период", "Аналитическая группа")
+#: Немерные обязательные подписи оперативной плоской раскладки. П.6/REQ-6 (окно 026, ФД v7
+#: §2): «Направление» — обязательная колонка по образцу плоской годовой; значение — реальный
+#: код справочника или сентинел «Итого» («без разбивки», исторические версии). Отсутствие
+#: колонки (файл старого 4-колоночного формата) — отказ «без обязательных столбцов: Направление».
+_FLAT_OPERATIONAL_REQUIRED_LABELS: tuple[str, ...] = ("Период", "Направление", "Аналитическая группа")
 
 
 def _parse_flat_header_by_labels(
@@ -590,7 +592,11 @@ def _parse_flat_operational(
         header_cells,
         worksheet.title,
         header_row_idx,
-        dimension_labels={"Период": "period", "Аналитическая группа": "analytic_group"},
+        dimension_labels={
+            "Период": "period",
+            "Направление": "direction",
+            "Аналитическая группа": "analytic_group",
+        },
         required_labels=_FLAT_OPERATIONAL_REQUIRED_LABELS,
         measure_codes=measure_codes,
     )
@@ -620,6 +626,19 @@ def _parse_flat_operational(
             if first_bad is None:
                 first_bad = (row_idx, period_col)
 
+        # П.6 (REQ-6): направление — из файла, как у плоской годовой. Сентинел «Итого»
+        # («без разбивки», исторические версии) — легальное значение, НЕ отказ (в годовой
+        # раскладке он недопустим — там строка-итог порча источника; здесь — заявленный код).
+        direction_col = columns["direction"]
+        direction_value = cells.get(direction_col)
+        if direction_value is None:
+            raise ParsingError(
+                "Строка плоской раскладки без направления",
+                sheet=worksheet.title,
+                row=row_idx,
+                column=_col_letter(direction_col),
+            )
+
         group_col = columns["analytic_group"]
         group_value = cells.get(group_col)
         if group_value is None:
@@ -641,7 +660,7 @@ def _parse_flat_operational(
             period=period,
             indicator_code=indicator,
             plan_kind_code=plan_kind,
-            direction_code=_OPERATIONAL_SENTINEL_DIRECTION,
+            direction_code=str(direction_value).strip(),
             analytic_group_code=str(group_value).strip(),
             sheet=worksheet.title,
             row=row_idx,

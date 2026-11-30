@@ -144,19 +144,24 @@ def test_filled_template_round_trips_through_parser(indicator: str) -> None:
     assert all(row.indicator_code == indicator for row in rows)
 
 
-def test_operational_output_template_round_trips_without_direction_column() -> None:
-    """F11.1: оперативный «План выпуска» — плоский, без колонки «Направление»; строки получают
-    сентинел «Итого» программно (research.md R3)."""
+def test_operational_output_template_round_trips_with_direction_column() -> None:
+    """F11.1 + П.6/REQ-6 (окно 026, ФД v7 §2): оперативный «План выпуска» — плоский, колонка
+    «Направление» по образцу плоской годовой: 5 колонок, предзаполнение реальными кодами
+    справочника (сентинел «Итого» шаблон не предлагает — оператор вносит вручную)."""
     content = build_plan_template(
-        "Оперативный", indicator="План выпуска", directions=[], analytic_groups=_GROUPS, year=YEAR
+        "Оперативный",
+        indicator="План выпуска",
+        directions=_DIRECTIONS,
+        analytic_groups=_GROUPS,
+        year=YEAR,
     )
     workbook = _open(content)
     sheet = workbook.active
     headers = [cell.value for cell in next(sheet.iter_rows(min_row=1, max_row=1))]
-    assert headers == ["Период", "Аналитическая группа", "Масса", "Масса в чистоте"]
-    assert sheet.max_row - 1 == len(_GROUPS) * 12
+    assert headers == ["Период", "Направление", "Аналитическая группа", "Масса", "Масса в чистоте"]
+    assert sheet.max_row - 1 == len(_DIRECTIONS) * len(_GROUPS) * 12
 
-    sheet["C2"] = 111.11
+    sheet["D2"] = 111.11
     rows, meta = parse_plan_output(
         _save(workbook),
         plan_kind="Оперативный",
@@ -164,7 +169,7 @@ def test_operational_output_template_round_trips_without_direction_column() -> N
         source_file="template-operational-filled.xlsx",
     )
     assert len(rows) == 1
-    assert rows[0].direction_code == "Итого"
+    assert rows[0].direction_code == _DIRECTIONS[0]  # реальный код, не программный сентинел
     assert meta.as_of is None
 
 
@@ -211,14 +216,14 @@ def test_operational_template_with_basis_label_round_trips() -> None:
     content = build_plan_template(
         "Оперативный",
         indicator="План выпуска",
-        directions=[],
+        directions=_DIRECTIONS,
         analytic_groups=_GROUPS,
         year=YEAR,
         capture_id=CAPTURE_ID,
     )
     workbook = _open(content)
     sheet = workbook.active
-    sheet["C3"] = 111.11
+    sheet["D3"] = 111.11
     rows, meta = parse_plan_output(
         _save(workbook),
         plan_kind="Оперативный",

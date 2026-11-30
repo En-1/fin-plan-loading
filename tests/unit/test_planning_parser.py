@@ -536,8 +536,9 @@ class TestFlatOutputAnnual:
 
 # ----------------------------------------- F11.1: плоская раскладка «Плана выпуска» (оперативная)
 class TestFlatOutputOperational:
-    """REQ-3: без колонки «Направление» — сентинел «Итого» программный (research.md R3),
-    гранулярность регистра не меняется."""
+    """F11.1 + П.6/REQ-6 (окно 026, ФД v7 §2): колонка «Направление» обязательна — реальный код
+    справочника или сентинел «Итого» («без разбивки») из файла; гранулярность регистра не
+    меняется."""
 
     def _rows(self, cells=None):
         return parse_plan_output(
@@ -567,6 +568,35 @@ class TestFlatOutputOperational:
         assert not any(
             r.period == date(2026, 8, 1) and r.analytic_group_code == "Массовка" for r in rows
         )
+
+    # ── П.6 (REQ-6, окно 026, ФД v7 §2): колонка «Направление» — из файла ──
+
+    def test_real_direction_codes_parsed_from_file(self):
+        """Файл с разбивкой по направлениям (ВЭД, Розница) — коды берутся из колонки,
+        сентинел программно не подставляется: «План прошлый» экрана матчится по коду
+        направления (диагноз 30.11 — файл без разбивки оставлял бы его пустым)."""
+        rows, _ = self._rows(flat_output_operational_fixture_carryover_cells())
+        assert {r.direction_code for r in rows} == {"ВЭД", "Розница"}
+
+    def test_old_four_column_file_without_direction_rejected(self):
+        """Файл прежнего 4-колоночного формата (без колонки «Направление») —
+        детерминированный отказ с понятным сообщением, не тихий приём с сентинелом."""
+        cells = {
+            "A1": "Период", "B1": "Аналитическая группа", "C1": "Масса",
+            "A2": date(YEAR, 7, 1), "B2": "Бриллианты", "C2": 100,
+        }
+        with pytest.raises(
+            ParsingError, match=r"Шапка плоской раскладки без обязательных столбцов: Направление"
+        ):
+            self._rows(cells)
+
+    def test_row_without_direction_value_rejected(self):
+        """Строка с пустой ячейкой «Направление» — отказ (как у плоской годовой), не тихий
+        сентинел: опечатка оператора не должна проходить как «без разбивки»."""
+        cells = flat_output_operational_fixture_cells()
+        del cells["B3"]  # направление первой строки данных
+        with pytest.raises(ParsingError, match=r"Строка плоской раскладки без направления"):
+            self._rows(cells)
 
 
     # ── П.5 (REQ-5, окно 026): переходящий план — окно {year−1, year} ──

@@ -598,6 +598,14 @@ def _parse_flat_operational(
     rows_out: list[PlanOutputRow] = []
     seen_keys: set[tuple] = set()
 
+    # П.5 (REQ-5, ФД v7 §2): оперативный план переходящий — «конец N и начало N+1»: все
+    # периоды файла принадлежат {year−1, year}. Годы вне окна собираются по всему файлу и
+    # отказывают списком (контекст row/column — от первой строки вне окна). Годовая
+    # раскладка осталась строго `year` — её проверка ниже не тронута.
+    allowed_years = (year - 1, year)
+    bad_years: set[int] = set()
+    first_bad: tuple[int, int] | None = None
+
     for row_idx, row in rows_iter:
         cells = _row_cells(row)
         if not cells:
@@ -607,13 +615,10 @@ def _parse_flat_operational(
         period = _cell_period(
             cells.get(period_col), worksheet.title, row_idx, _col_letter(period_col)
         )
-        if period.year != year:
-            raise ParsingError(
-                f"Год данных ({period.year}) не совпадает с параметром загрузки year={year}",
-                sheet=worksheet.title,
-                row=row_idx,
-                column=_col_letter(period_col),
-            )
+        if period.year not in allowed_years:
+            bad_years.add(period.year)
+            if first_bad is None:
+                first_bad = (row_idx, period_col)
 
         group_col = columns["analytic_group"]
         group_value = cells.get(group_col)
@@ -645,6 +650,19 @@ def _parse_flat_operational(
         )
         _register_unique(row_out, seen_keys, worksheet.title, row_idx)
         rows_out.append(row_out)
+
+    if first_bad is not None:
+        # Отказ до проверки пустого файла: строка вне окна — причина, а не «нет данных»
+        # (строки без мер пропускаются и не попадут в rows_out).
+        row_idx, col = first_bad
+        years_txt = ", ".join(str(y) for y in sorted(bad_years))
+        raise ParsingError(
+            f"Годы данных ({years_txt}) вне окна оперативной загрузки: допускаются "
+            f"{year - 1} и {year} (параметр year={year})",
+            sheet=worksheet.title,
+            row=row_idx,
+            column=_col_letter(col),
+        )
 
     if not rows_out:
         raise ParsingError(

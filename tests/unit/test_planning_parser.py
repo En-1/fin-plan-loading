@@ -26,6 +26,7 @@ from tests.fixtures_planning import (
     flat_output_annual_fixture_cells,
     flat_output_annual_fixture_no_data_rows_cells,
     flat_output_annual_fixture_row_without_measures_cells,
+    flat_output_operational_fixture_carryover_cells,
     flat_output_operational_fixture_cells,
     flat_output_operational_fixture_row_without_measures_cells,
     operational_fixture_cells,
@@ -514,6 +515,14 @@ class TestFlatOutputAnnual:
         with pytest.raises(ParsingError, match="Строка-итог"):
             self._rows(cells)
 
+    def test_year_strictly_required_annual_unchanged(self):
+        """П.5 (REQ-5, окно 026): годовая раскладка НЕ перешла на окно {year−1, year} —
+        строго `year`, как до фичи (диагноз 30.11 касался только оперативной ветки)."""
+        cells = flat_output_annual_fixture_cells()
+        cells["A2"] = date(2025, 1, 1)  # 2025 = хвост оперативного окна, для годовой — отказ
+        with pytest.raises(ParsingError, match=r"Год данных \(2025\) не совпадает"):
+            self._rows(cells)
+
     def test_extract_source_aggregates_always_empty(self):
         """Плоская раскладка не содержит строк-агрегатов (research.md R9/F1 из /speckit-analyze):
         `extract_source_aggregates` уже устроен так, что любой показатель с `LAYOUT_BY_INDICATOR
@@ -558,6 +567,36 @@ class TestFlatOutputOperational:
         assert not any(
             r.period == date(2026, 8, 1) and r.analytic_group_code == "Массовка" for r in rows
         )
+
+
+    # ── П.5 (REQ-5, окно 026): переходящий план — окно {year−1, year} ──
+
+    def test_carryover_tail_and_target_years_accepted(self):
+        """Хвост 2025 (декабрь) + начало 2026 (янв–март) при year=2026 — принимается
+        («конец N и начало N+1»); месяцы не нормализуются, порядок строк произвольный."""
+        rows, meta = self._rows(flat_output_operational_fixture_carryover_cells())
+        assert len(rows) == meta.row_count == 4
+        assert {r.period.year for r in rows} == {2025, 2026}
+        assert {r.period.month for r in rows} == {12, 1, 2, 3}
+
+    def test_only_target_year_accepted(self):
+        """Только целевой год — по-прежнему ок: хвост {year−1} разрешён, не обязателен."""
+        rows, _ = self._rows()
+        assert {r.period.year for r in rows} == {2026}
+
+    def test_years_outside_window_rejected_with_found_list(self):
+        """Три года в файле (2024, 2026, 2027) при окне {2025, 2026} — отказ СПИСКОМ
+        вне-оконных годов (2024, 2027); строка в окне файл не спасает."""
+        cells = flat_output_operational_fixture_cells()
+        cells["A3"] = date(2024, 7, 1)
+        cells["A4"] = date(2027, 8, 1)
+        with pytest.raises(ParsingError, match=r"Годы данных \(2024, 2027\) вне окна"):
+            self._rows(cells)
+
+    def test_single_foreign_year_rejected(self):
+        """Файл целиком чужого года (2027 при year=2026) — отказ, год назван в сообщении."""
+        with pytest.raises(ParsingError, match=r"Годы данных \(2027\) вне окна"):
+            self._rows(operational_fixture_cells(year=2027))
 
 
 # --------------------------------------------------------------- F9.2: плоская раскладка «Продажи»

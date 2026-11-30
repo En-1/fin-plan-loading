@@ -28,6 +28,9 @@ export interface ToolbarProps {
   onResetDrafts: () => void;
   onSave: () => void;
   onExport: () => void;
+  /** П.4 (REQ-4, В12): скачать оперативный шаблон с меткой «Батч-основа: N» —
+   *  создание базиса без ручных URL; только на стр. 1 «Планирование». */
+  onDownloadBasisTemplate: () => void;
   canEdit: boolean; // витрина жива (не loading/empty/error)
   saving?: boolean; // запись пачки идёт (П.4): кнопка «Сохранить» в спиннере
 }
@@ -141,6 +144,17 @@ export function PlanToolbar(props: ToolbarProps) {
       />
       <div className="fp-tspace" />
       <div className="fp-actions">
+        {props.tab === "plan" && (
+          <Button
+            size="xs"
+            variant="default"
+            onClick={props.onDownloadBasisTemplate}
+            disabled={!props.canEdit}
+            title="Оперативный шаблон с меткой «Батч-основа: N» текущего слепка: заполните и загрузите в «Загрузке плана» — файл станет базисом, после этого правки можно сохранять"
+          >
+            Шаблон с базисом
+          </Button>
+        )}
         <Button
           size="xs"
           variant="default"

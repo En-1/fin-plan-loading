@@ -450,8 +450,13 @@ export async function downloadBatchesExport(
 }
 
 /** Скачать пустой шаблон загрузки для (вида плана, показателя) — структура из справочников. */
-export async function downloadPlanTemplate(planKind: string, indicator: string): Promise<void> {
+export async function downloadPlanTemplate(
+  planKind: string,
+  indicator: string,
+  captureId?: number | null,
+): Promise<void> {
   const p = new URLSearchParams({ plan_kind: planKind, indicator });
+  if (captureId != null) p.set("capture_id", String(captureId));
   await fetchAndDownload(`${API}/plan-output/template?${p.toString()}`, "shablon.xlsx");
 }
 

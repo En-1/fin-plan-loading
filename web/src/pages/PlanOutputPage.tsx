@@ -16,6 +16,7 @@ import {
   getDeclaredAudit,
   getReleasePlan,
   postDeclaredLoad,
+  downloadPlanTemplate,
   DeclaredConflictError,
   type ReleasePlanSnapshot,
 } from "../api";
@@ -546,6 +547,23 @@ export default function PlanOutputPage() {
     setSaveOpen(true);
   }, []);
 
+  /** П.4 (REQ-4, В12): «Шаблон с базисом» — оперативный шаблон с capture_id текущего
+   *  слепка: сервер пишет метку «Батч-основа: N» и читает её обратно при загрузке —
+   *  так базис создаётся с экрана, без ручных URL. Показатель — «План выпуска»
+   *  (оперативный вид объявлен только для него, FR-020). */
+  const handleDownloadBasisTemplate = async () => {
+    if (!snapshot?.snapshot) return;
+    try {
+      await downloadPlanTemplate("Оперативный", "План выпуска", snapshot.snapshot.capture_id);
+    } catch (e) {
+      notifications.show({
+        message: `Шаблон не скачался: ${e instanceof Error ? e.message : String(e)}`,
+        color: "red",
+        autoClose: 5000,
+      });
+    }
+  };
+
   /** «⤓ Excel» (П.3 часть 5, REQ-6): книга собирается на клиенте из СОСТОЯНИЯ
    *  экрана — «что видно — то и выгружается» (месяцы, замки, фильтры строк);
    *  серверного эндпоинта нет — файл операторский артефакт, не контрактный обмен. */
@@ -807,6 +825,7 @@ export default function PlanOutputPage() {
           onResetDrafts={() => setResetOpen(true)}
           onSave={handleSave}
           onExport={() => void handleExport()}
+          onDownloadBasisTemplate={() => void handleDownloadBasisTemplate()}
           canEdit
           saving={saveFlow === "saving"}
         />

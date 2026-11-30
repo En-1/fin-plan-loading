@@ -316,7 +316,10 @@ test("безымянные черновики: основание из шага 
 
 test("блокировки сборки: без базиса / без слепка / направление без кода / перенос ≤ 0 / пустая пачка", () => {
   const noBasis = snap({ basis: { selected: null, versions: [] } });
-  assert.equal(build(draftCorr(EMPTY_DRAFTS, "Розница", "00005", M[2], 1, "осн"), { snapshot: noBasis }).ok, false);
+  const resNoBasis = build(draftCorr(EMPTY_DRAFTS, "Розница", "00005", M[2], 1, "осн"), { snapshot: noBasis });
+  assert.equal(resNoBasis.ok, false);
+  // В12/П.4 (026): человекочитаемое сообщение — что делать, а не технический текст
+  if (!resNoBasis.ok) assert.match(resNoBasis.error, /Базис не создан: скачайте шаблон с меткой/);
 
   const noCap = snap({ snapshot: null });
   assert.equal(build(draftCorr(EMPTY_DRAFTS, "Розница", "00005", M[2], 1, "осн"), { snapshot: noCap }).ok, false);

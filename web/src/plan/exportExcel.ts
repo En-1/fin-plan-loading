@@ -501,7 +501,7 @@ function buildCmpSheet(ws: Worksheet, input: PlanExportInput): void {
   thCell(ws, 2, 1, "Группа");
   const titles: Record<CmpField, string> = {
     god: "Год ФП",
-    oper: "Оперативный ФП",
+    oper: "ОПЕР ФП",
     izg: "Изм от Года",
     izd: izdTitle,
   };

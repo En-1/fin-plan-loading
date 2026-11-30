@@ -423,6 +423,8 @@ test("Сравнение итогов: Год ФП / Оперативный / И
   const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Сравнение итогов")!;
   const rBr = findRow(ws, "Бриллианты", 1);
   assert.ok(rBr > 0);
+  // П.2 (026): заголовок сокращён до «ОПЕР ФП» (полное имя — в подсказке заголовка экрана)
+  assert.equal(ws.getCell(3, 7).value, "ОПЕР ФП");
   assert.equal(ws.getCell(rBr, 6).value, 50000); // Год ФП дек
   // В7/П.6: Оперативный = pv живого расчёта (то же, что Итого «Выпуска по группам»)
   assert.equal(ws.getCell(rBr, 7).value, 58181.06);

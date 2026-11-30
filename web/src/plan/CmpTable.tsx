@@ -65,7 +65,7 @@ export function CmpTable({ model, vitrine, selected, manual, basisAsOfShort }: C
   const izdTitle = basisAsOfShort ? `Изм от «${basisAsOfShort}»` : "Изм от";
   const fieldTitles: Record<(typeof FIELDS)[number], string> = {
     god: "Год ФП",
-    oper: "Оперативный ФП",
+    oper: "ОПЕР ФП",
     izg: "Изм от Года",
     izd: izdTitle,
   };

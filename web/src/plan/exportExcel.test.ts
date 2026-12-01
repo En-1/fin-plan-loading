@@ -40,6 +40,7 @@ function snapshotFixture(): ReleasePlanSnapshot {
       row_count: 15,
       grain: "direction|group|period|source",
     },
+    captures: [],
     window: MONTHS,
     basis: {
       selected: {
@@ -89,10 +90,11 @@ function snapshotFixture(): ReleasePlanSnapshot {
       f("Розница", "00009", "2026-12-01", "ФактПлан", "5555"),
     ],
     declared_current: [
-      { direction_code: "ВЭД", analytic_group_code: "00001", period: "2026-12-01", mass_g: "1000" },
+      { batch_id: 71, direction_code: "ВЭД", analytic_group_code: "00001", period: "2026-12-01", mass_g: "1000" },
     ],
     transfers: [
       {
+        batch_id: 72,
         direction_code: "ВЭД",
         analytic_group_code: "00005",
         period: "2027-01-01",
@@ -100,6 +102,7 @@ function snapshotFixture(): ReleasePlanSnapshot {
         mass_g: "2000",
       },
       {
+        batch_id: 70,
         direction_code: "ВЭД",
         analytic_group_code: "00001",
         period: "2026-12-01",

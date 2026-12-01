@@ -1,6 +1,15 @@
-// Сборка пачки declared-входов и маппинг ответов POST /declared-inputs/load на
-// состояния экрана (П.4 «Запись входов», REQ-5). ЧИСТЫЙ модуль: без DOM и API —
-// node:test. Конвенции:
+// Сборка пачки declared-входов и версии плана (П.4 «Запись входов» + П.6 окна 027
+// «Сохранить» пишет входы, затем версию) и маппинг ответов POST на состояния
+// экрана. ЧИСТЫЙ модуль: без DOM и API — node:test. Конвенции:
+//
+//  - «Сохранить» = ДВЕ записи одним ключом отправки: пачка входов
+//    (POST /declared-inputs/load), затем версия плана (POST /planning/versions) —
+//    client_ref один на обе: повтор кнопки идемпотентен на каждой (входы —
+//    существующая пачка, версия — существующая версия), дублей нет;
+//  - откаты сохранённых переносов несут reverts_batch_id (П.6, закрытие backlog
+//    25.11): батч отменяемых записей, когда все откаты пачки бьют один батч
+//    (поле 019 одно на пачку; разнобатчевые откаты остаются на 0-массе —
+//    семантика отмены работает и без следа аудита);
 //
 //  - корректировка = строка с РАВНЫМИ периодами (period = request_period = X);
 //  - перенос = строка с ПАРОЙ периодов Р-8: request_period = X (исходящий,
@@ -20,7 +29,12 @@
 // сентинел); перенос поверх СОХРАНЁННОГО пишется тем же кодом направления, что
 // у сохранённого, — иначе в регистре появился бы ВТОРОЙ ключ, а не правка.
 
-import type { DeclaredLoadPayload, DeclaredRowIn, ReleasePlanSnapshot } from "../api.ts";
+import type {
+  DeclaredLoadPayload,
+  DeclaredRowIn,
+  PlanVersionIn,
+  ReleasePlanSnapshot,
+} from "../api.ts";
 import type { Drafts } from "./drafts.ts";
 import { correctionValue, type ManualInputs } from "./formulas.ts";
 
@@ -130,12 +144,17 @@ export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
     };
   }
 
-  // Код направления сохранённого переноса полного ключа: правка/откат обязаны
-  // писать ТУТ же — иначе в регистре второй ключ, а не правка первого.
+  // Код направления и батч сохранённого переноса полного ключа: правка/откат
+  // обязаны писать ТУТ же — иначе в регистре второй ключ, а не правка первого;
+  // батч — для reverts_batch_id отменяющей пачки (П.6, backlog 25.11).
   const savedTrfCode = new Map<string, string>();
+  const savedTrfBatch = new Map<string, number>();
   for (const t of snapshot.transfers) {
-    savedTrfCode.set(`${t.analytic_group_code}|${t.request_period}|${t.period}`, t.direction_code);
+    const key = `${t.analytic_group_code}|${t.request_period}|${t.period}`;
+    savedTrfCode.set(key, t.direction_code);
+    savedTrfBatch.set(key, t.batch_id);
   }
+  const revertedBatches = new Set<number>();
   const savedTrfMass = new Map<string, number>();
   for (const t of savedManual.transfers) {
     savedTrfMass.set(`${t.group}|${t.from}|${t.to}`, t.mass);
@@ -206,6 +225,8 @@ export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
       };
     }
     const basis = basisOf(c, basisById);
+    const reverted = savedTrfBatch.get(trfKey);
+    if (reverted != null) revertedBatches.add(reverted);
     addRow(
       fullKey(c.to, c.from, code, c.group),
       {
@@ -278,7 +299,12 @@ export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
   if (payloadRows.length === 0) {
     return { ok: false, error: "пачка пуста — нечего записывать" };
   }
-  return { ok: true, rows, payload: { client_ref: clientRef, rows: payloadRows } };
+  const payload: DeclaredLoadPayload = { client_ref: clientRef, rows: payloadRows };
+  // Откаты — след аудита (reverts_batch_id): поле одно на пачку, ставится когда
+  // все откаты отменяют записи ОДНОГО батча; разнобатчевые откаты остаются на
+  // 0-массе (отмена действует и без следа — Q7-семантика 024).
+  if (revertedBatches.size === 1) payload.reverts_batch_id = [...revertedBatches][0];
+  return { ok: true, rows, payload };
 }
 
 // ─── Маппинг ответов POST на состояния экрана (I.12/I.13) ───────────────────
@@ -343,4 +369,84 @@ export function mapSaveOutcome(o: SaveOutcome): SaveFlowPlan {
         reloadSnapshot: false,
       };
   }
+}
+
+// ─── П.6 (окно 027): версия плана после записи входов ───────────────────────
+
+export interface BuildPlanVersionArgs {
+  /** Снимок, на котором подтвердили (до перечитывания): его слепок/базис —
+   *  операнды-ссылки версии. */
+  snapshot: ReleasePlanSnapshot;
+  /** Батч только что записанной пачки входов — входит в набор входов версии
+   *  (воспроизведение = операнды подтверждения + новая пачка). */
+  acceptedBatchId: number;
+  /** Замки месяцев окна (true = месяц ОТКРЫТ, канон 026) — режим расчёта записи. */
+  locks: boolean[];
+  /** Месяц отнесения остатков (ключ месяца) либо null — режим расчёта записи. */
+  ostAssign: string | null;
+  /** Ключ отправки — тот же, что у пачки: одна отправка, один client_ref. */
+  clientRef: string;
+}
+
+export type BuiltPlanVersion =
+  | { ok: true; payload: PlanVersionIn }
+  | { ok: false; error: string };
+
+/** Собрать тело POST /planning/versions: операнды-ссылки + срез записи.
+ *
+ * Чисел плана здесь НЕТ: итог (План новый, Плановый выпуск) считает СЕРВЕР от
+ * операндов — фронт присылает только ссылки и режим расчёта (месяцы/замки/
+ * отнесение остатков), как витрина, на которой подтвердили. `plan_identity`
+ * не передаётся (NULL — новый план): режим «корректировка» — семантика окна 028.
+ */
+export function buildPlanVersionPayload(args: BuildPlanVersionArgs): BuiltPlanVersion {
+  const { snapshot, acceptedBatchId, locks, ostAssign, clientRef } = args;
+  if (!clientRef) return { ok: false, error: "версия без client_ref" };
+  const cap = snapshot.snapshot;
+  if (!cap) return { ok: false, error: "слепок-основа не сформирован — запись версии невозможна" };
+  const months = snapshot.window;
+  if (locks.length !== months.length) {
+    return {
+      ok: false,
+      error: `замки (${locks.length}) не совпадают с окном записи (${months.length}) — снимок устарел`,
+    };
+  }
+  // Набор входов версии: батчи действующих строк снимка + новая пачка (строки
+  // старых батчей по тем же ключам перекрываются max(batch_id) ВНУТРИ набора).
+  const batchIds = new Set<number>([acceptedBatchId]);
+  for (const row of snapshot.declared_current) batchIds.add(row.batch_id);
+  for (const t of snapshot.transfers) batchIds.add(t.batch_id);
+  return {
+    ok: true,
+    payload: {
+      client_ref: clientRef,
+      capture_id: cap.capture_id,
+      basis_batch_id: snapshot.basis.selected?.load_batch_id ?? null,
+      declared_batch_ids: [...batchIds].sort((a, b) => a - b),
+      months: [...months],
+      locks: [...locks],
+      ost_assign: ostAssign,
+      plan_identity: null,
+      comment: `Версия из экрана после входов: пачка #${acceptedBatchId}`,
+    },
+  };
+}
+
+/** Сводка записанной версии для баннера «Сохранить». */
+export interface PlanVersionBannerInfo {
+  version_id: number;
+  created: boolean;
+  row_count: number;
+  created_at: string;
+}
+
+/** Хвост баннера успеха: версия записана / уже существует (идемпотентный повтор).
+ *  Строки плана — обе части (заказы + выпуск): селект базиса различает по статусу. */
+export function versionBanner(v: PlanVersionBannerInfo): string {
+  const rows = `${v.row_count} ${ruPlural(v.row_count, "строка", "строки", "строк")}`;
+  return v.created
+    ? `Версия плана записана: №${v.version_id} (${rows}, черновик).`
+    : `Версия плана уже существует: №${v.version_id} от ${v.created_at
+        .replace("T", " ")
+        .slice(0, 16)} — повтор той же отправки, дубля нет.`;
 }

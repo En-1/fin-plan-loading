@@ -503,6 +503,8 @@ export interface FactItem {
 
 /** Действующая корректировка (period = request_period, оси совпадают). */
 export interface DeclaredCorrectionItem {
+  /** Батч последней строки ключа (окно 027, П.5): набор входов версии и откаты. */
+  batch_id: number;
   direction_code: string;
   analytic_group_code: string;
   period: string;
@@ -511,6 +513,8 @@ export interface DeclaredCorrectionItem {
 
 /** Действующий перенос: request_period = X (исходящий), period = X+1 (приходящий). */
 export interface DeclaredTransferItem {
+  /** Батч последней строки ключа (окно 027, П.5): набор входов версии и откаты. */
+  batch_id: number;
   direction_code: string;
   analytic_group_code: string;
   period: string;
@@ -525,12 +529,32 @@ export interface PlanRowItem {
   mass_g: string;
 }
 
+/** Селект слепка (окно 027, П.5): список последних принятых `summary` со счётчиком
+ *  планов, привязанных к слепку (подсветка «по этому слепку уже есть план»). */
+export interface CaptureListItem {
+  capture_id: number;
+  as_of: string;
+  row_count: number;
+  grain: string;
+  plan_count: number;
+}
+
+/** Запись селекта базиса (окно 027, П.2): поля экранной записи версии.
+ *  Файловые версии заголовка не имеют — поля NULL (селект различает черновики). */
+export interface BasisVersionItem extends PlanBatchInfo {
+  plan_version_id: number | null;
+  plan_status: string | null;
+  plan_identity: string | null;
+  plan_comment: string | null;
+}
+
 /** Согласованный снимок операндов экрана (GET /planning/release-plan, REQ-2).
  *  Массы — строками: масштаб — часть контракта мер (захват/входы — 3 знака, план — 2). */
 export interface ReleasePlanSnapshot {
   snapshot: SnapshotInfo | null;
+  captures: CaptureListItem[];
   window: string[];
-  basis: { selected: PlanBatchInfo | null; versions: PlanBatchInfo[] };
+  basis: { selected: PlanBatchInfo | null; versions: BasisVersionItem[] };
   annual_batch: PlanBatchInfo | null;
   directions: DirectionRef[];
   groups: GroupRef[];
@@ -610,6 +634,9 @@ export interface DeclaredRowIn {
 export interface DeclaredLoadPayload {
   client_ref: string;
   rows: DeclaredRowIn[];
+  /** Пачка-откат (окно 027, П.6): батч, чьи записи отменяются нулями; поле 019
+   *  одно на пачку — ставится, когда все откаты бьют записи одного батча. */
+  reverts_batch_id?: number;
 }
 
 export interface DeclaredLoadAccepted {
@@ -665,4 +692,77 @@ export async function postDeclaredLoad(
   }
   if (!r.ok) throw new Error(await errorText(r));
   return (await r.json()) as DeclaredLoadAccepted;
+}
+
+// ─── План выпуска: запись версии из экрана (Э2-2, окно 027) ──────────────────
+
+/** Тело POST /planning/versions: операнды-ссылки + параметры СРЕЗА записи
+ *  (месяцы/замки/отнесение остатков — режим расчёта; итог считает СЕРВЕР,
+ *  плановых чисел фронт не присылает). */
+export interface PlanVersionIn {
+  /** Ключ отправки: идемпотентность повторного «Сохранить» (совпадает с пачкой
+   *  входов — одна отправка, один ключ на обе записи). */
+  client_ref: string;
+  capture_id: number;
+  basis_batch_id: number | null;
+  /** Набор входов версии: батчи, чьи строки — операнды корректировок/переносов. */
+  declared_batch_ids: number[];
+  months: string[];
+  /** true = месяц ОТКРЫТ (канон замков окна 026); длина = months. */
+  locks: boolean[];
+  ost_assign: string | null;
+  /** NULL — новый план (identity сгенерирует сервер); «корректировка» — окно 028. */
+  plan_identity: string | null;
+  comment: string | null;
+}
+
+/** Ответ POST /planning/versions (создано и повтор — одним кодом 200). */
+export interface PlanVersionAccepted {
+  version_id: number;
+  load_batch_id: number;
+  created: boolean;
+  client_ref: string;
+  plan_identity: string;
+  status: string;
+  row_count: number;
+  row_count_orders: number;
+  row_count_output: number;
+  created_at: string;
+  created_by: string;
+}
+
+/**
+ * Записать версию плана из экрана (POST /planning/versions, П.1). 409 разбирается
+ * структурно — коды и форма тела те же, что у записи входов
+ * (stale_basis + fresh_operands / client_ref_conflict), поэтому используется тот же
+ * DeclaredConflictError: экрану ветки stale/conflict нужны одинаково для обеих
+ * записей saveflow. Идемпотентный повтор (тот же client_ref и тело) возвращает
+ * существующую версию (created=false).
+ */
+export async function postPlanVersion(
+  payload: PlanVersionIn,
+): Promise<PlanVersionAccepted> {
+  const r = await fetch(`${API}/planning/versions`, {
+    method: "POST",
+    headers: authHeaders(true),
+    body: JSON.stringify(payload),
+  });
+  if (r.status === 401) {
+    clearToken();
+    window.location.href = "/login";
+    throw new Error("Требуется вход");
+  }
+  if (r.status === 409) {
+    const data = (await r.json().catch(() => null)) as {
+      detail?: { code?: string; detail?: string; fresh_operands?: unknown };
+    } | null;
+    const detail = data?.detail ?? {};
+    throw new DeclaredConflictError(
+      typeof detail.detail === "string" ? detail.detail : "Конфликт записи версии плана",
+      detail.code ?? "unknown",
+      detail.fresh_operands,
+    );
+  }
+  if (!r.ok) throw new Error(await errorText(r));
+  return (await r.json()) as PlanVersionAccepted;
 }

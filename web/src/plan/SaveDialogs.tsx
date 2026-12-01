@@ -93,8 +93,9 @@ export function SaveModal(props: SaveModalProps) {
       <div className="fp-screen">
         <Stack gap="sm">
           <Text size="sm" c="dimmed">
-            Пачка declared-входов поверх слепка #{props.captureId} и базиса {props.basisLabel}.
-            Идемпотентность — client_ref пачки. Запись версии плана — окно 025, здесь её нет.
+            Пачка declared-входов поверх слепка #{props.captureId} и базиса {props.basisLabel},
+            затем запись версии плана (черновик) от тех же операндов. Идемпотентность —
+            client_ref отправки: повтор той же кнопки не плодит дублей.
           </Text>
 
           {props.step === 1 && <SavePreviewBody {...props} />}

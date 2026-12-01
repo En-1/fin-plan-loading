@@ -20,11 +20,13 @@ import {
 } from "./drafts.ts";
 import {
   buildDeclaredBatch,
+  buildPlanVersionPayload,
   fmtMassG,
   mapSaveOutcome,
   newClientRef,
   ruPlural,
   TRANSFER_DIRECTION_CODE,
+  versionBanner,
 } from "./saveflow.ts";
 
 const M = ["2026-11-01", "2026-12-01", "2027-01-01"] as const;
@@ -45,6 +47,7 @@ function snap(overrides?: Partial<ReleasePlanSnapshot>): ReleasePlanSnapshot {
       },
       versions: [],
     },
+    captures: [],
     annual_batch: null,
     directions: [],
     groups: [],
@@ -153,6 +156,7 @@ test("перенос поверх сохранённого: тот же полн
   const s = snap({
     transfers: [
       {
+        batch_id: 602,
         direction_code: "Сети",
         analytic_group_code: "00002",
         period: M[2],
@@ -179,6 +183,7 @@ test("откат сохранённого переноса (FR-031): масса 
   const s = snap({
     transfers: [
       {
+        batch_id: 602,
         direction_code: "Сети",
         analytic_group_code: "00002",
         period: M[2],
@@ -212,6 +217,7 @@ test("дубль полного ключа развязан: откат + чер
   const s = snap({
     transfers: [
       {
+        batch_id: 602,
         direction_code: "Сети",
         analytic_group_code: "00002",
         period: M[2],
@@ -244,6 +250,7 @@ test("дубли ключей отсутствуют и на смеси: кор�
   const s = snap({
     transfers: [
       {
+        batch_id: 602,
         direction_code: "Сети",
         analytic_group_code: "00002",
         period: M[2],
@@ -251,6 +258,7 @@ test("дубли ключей отсутствуют и на смеси: кор�
         mass_g: "40000.000",
       },
       {
+        batch_id: 603,
         direction_code: "Итого",
         analytic_group_code: "00005",
         period: M[1],
@@ -420,4 +428,128 @@ test("ruPlural: 1 строка / 2 строки / 5 строк / 11 строк /
   assert.equal(f(5), "5 строк");
   assert.equal(f(11), "11 строк");
   assert.equal(f(21), "21 строка");
+});
+
+// ─── П.6 (окна 027): откаты несут reverts_batch_id ──────────────────────────
+
+test("откат несёт reverts_batch_id: батч отменяемой записи в payload пачки", () => {
+  const s = snap({
+    transfers: [
+      {
+        batch_id: 602,
+        direction_code: "Сети",
+        analytic_group_code: "00002",
+        period: M[2],
+        request_period: M[1],
+        mass_g: "40000.000",
+      },
+    ],
+  });
+  const d = cancelSavedTransfer(EMPTY_DRAFTS, "00002", M[1], M[2], "согласование отменено");
+  const r = build(d, { snapshot: s });
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  assert.equal(r.payload.reverts_batch_id, 602); // батч сохранённого переноса
+  assert.equal(r.payload.rows[0].mass_g, "0.000"); // сама отмена — 0-масса того же ключа
+});
+
+test("разнобатчевые откаты и откаты без: reverts_batch_id не ставится (поле одно на пачку)", () => {
+  // Откатов нет — поле не ставится вовсе.
+  const noCancel = build(draftCorr(EMPTY_DRAFTS, "Розница", "00005", M[2], 100, "осн"));
+  assert.ok(noCancel.ok);
+  if (noCancel.ok) assert.equal(noCancel.payload.reverts_batch_id, undefined);
+
+  // Два отката записей РАЗНЫХ батчей: одно поле не выражает оба — остаёмся на 0-массе.
+  const s = snap({
+    transfers: [
+      {
+        batch_id: 602,
+        direction_code: "Сети",
+        analytic_group_code: "00002",
+        period: M[2],
+        request_period: M[1],
+        mass_g: "40000.000",
+      },
+      {
+        batch_id: 603,
+        direction_code: "Итого",
+        analytic_group_code: "00005",
+        period: M[1],
+        request_period: M[0],
+        mass_g: "85000.000",
+      },
+    ],
+  });
+  let d = cancelSavedTransfer(EMPTY_DRAFTS, "00002", M[1], M[2], "осн 1");
+  d = cancelSavedTransfer(d, "00005", M[0], M[1], "осн 2");
+  const mixed = build(d, { snapshot: s });
+  assert.ok(mixed.ok);
+  if (mixed.ok) assert.equal(mixed.payload.reverts_batch_id, undefined);
+});
+
+// ─── П.6 (окна 027): версия плана после входов ──────────────────────────────
+
+test("buildPlanVersionPayload: операнды-ссылки, набор входов (снимок + новая пачка), срез записи", () => {
+  const s = snap({
+    declared_current: [
+      { batch_id: 71, direction_code: "Розница", analytic_group_code: "00005", period: M[2], mass_g: "8500.000" },
+      { batch_id: 72, direction_code: "Сети", analytic_group_code: "00002", period: M[1], mass_g: "2000.000" },
+    ],
+    transfers: [
+      { batch_id: 71, direction_code: "Итого", analytic_group_code: "00005", period: M[2], request_period: M[1], mass_g: "40000.000" },
+    ],
+  });
+  const r = buildPlanVersionPayload({
+    snapshot: s,
+    acceptedBatchId: 615,
+    locks: [false, true, true],
+    ostAssign: M[2],
+    clientRef: "ui-42",
+  });
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  assert.equal(r.payload.client_ref, "ui-42"); // тот же ключ, что у пачки
+  assert.equal(r.payload.capture_id, 412); // слепок-основа снимка
+  assert.equal(r.payload.basis_batch_id, 103); // выбранный базис
+  // Набор входов: батчи действующих строк + новая пачка, отсортирован, без дублей
+  assert.deepEqual(r.payload.declared_batch_ids, [71, 72, 615]);
+  assert.deepEqual(r.payload.months, [...M]);
+  assert.deepEqual(r.payload.locks, [false, true, true]);
+  assert.equal(r.payload.ost_assign, M[2]);
+  // Чисел плана НЕТ — итог считает сервер; identity не передаётся (окно 028)
+  assert.equal(r.payload.plan_identity, null);
+  assert.match(r.payload.comment ?? "", /пачка #615/);
+});
+
+test("buildPlanVersionPayload: без слепка и рассинхрон замков — отказ сборки", () => {
+  const noCap = buildPlanVersionPayload({
+    snapshot: snap({ snapshot: null }),
+    acceptedBatchId: 615,
+    locks: [false, true, true],
+    ostAssign: null,
+    clientRef: "ui-42",
+  });
+  assert.ok(!noCap.ok);
+  if (!noCap.ok) assert.match(noCap.error, /слепок-основа/);
+
+  const badLocks = buildPlanVersionPayload({
+    snapshot: snap(),
+    acceptedBatchId: 615,
+    locks: [true],
+    ostAssign: null,
+    clientRef: "ui-42",
+  });
+  assert.ok(!badLocks.ok);
+  if (!badLocks.ok) assert.match(badLocks.error, /замки/);
+});
+
+test("versionBanner: создана / уже существует (идемпотентный повтор)", () => {
+  assert.match(
+    versionBanner({ version_id: 31, created: true, row_count: 8, created_at: "2026-12-01T13:05:00" }),
+    /Версия плана записана: №31 \(8 строк, черновик\)/,
+  );
+  assert.match(
+    versionBanner({ version_id: 31, created: false, row_count: 8, created_at: "2026-12-01T13:05:00" }),
+    /уже существует: №31 от 2026-12-01 13:05.*дубля нет/,
+  );
 });

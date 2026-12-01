@@ -247,14 +247,18 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
     }
   }
 
+  // batch_id строк — батчи-источники действующих значений (снимок 027, П.5:
+  // набор входов версии и откаты): мок держит три демо-пачки.
   const corrections: DeclaredCorrectionItem[] = [
     {
+      batch_id: 601,
       direction_code: "Сети",
       analytic_group_code: "00002",
       period: months[2],
       mass_g: "-12000.000",
     },
     {
+      batch_id: 601,
       direction_code: "Розница",
       analytic_group_code: "00005",
       period: months[3],
@@ -264,6 +268,7 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
   const transfers: DeclaredTransferItem[] = [
     // Перенос — групповая правка: направление словаря «Итого» (агрегатный код).
     {
+      batch_id: 602,
       direction_code: "Итого",
       analytic_group_code: "00005",
       period: months[2],
@@ -271,6 +276,7 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
       mass_g: "85000.000",
     },
     {
+      batch_id: 603,
       direction_code: "Итого",
       analytic_group_code: "00002",
       period: months[3],
@@ -293,6 +299,14 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
       row_count: facts.length,
       grain: "summary",
     },
+    // Селект слепка (окно 027, П.5): 5 последних с счётчиком планов слепка.
+    captures: [
+      { capture_id: 412, as_of: `${addMonths(cur, 0).slice(0, 8)}17T09:40:00`, row_count: facts.length, grain: "summary", plan_count: 2 },
+      { capture_id: 411, as_of: "2026-11-10T09:40:00", row_count: 2140, grain: "summary", plan_count: 1 },
+      { capture_id: 410, as_of: "2026-11-03T09:40:00", row_count: 2105, grain: "summary", plan_count: 0 },
+      { capture_id: 409, as_of: "2026-10-27T09:40:00", row_count: 2090, grain: "summary", plan_count: 0 },
+      { capture_id: 408, as_of: "2026-10-20T09:40:00", row_count: 2078, grain: "summary", plan_count: 0 },
+    ],
     window: months,
     basis: {
       selected: {
@@ -313,6 +327,10 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
           as_of: "2026-11-17",
           source_file: "operational-103.xlsx",
           capture_id: 412,
+          plan_version_id: null,
+          plan_status: null,
+          plan_identity: null,
+          plan_comment: null,
         },
         {
           load_batch_id: 102,
@@ -322,6 +340,10 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
           as_of: "2026-11-03",
           source_file: "operational-102.xlsx",
           capture_id: 411,
+          plan_version_id: null,
+          plan_status: null,
+          plan_identity: null,
+          plan_comment: null,
         },
       ],
     },

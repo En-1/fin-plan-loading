@@ -16,6 +16,8 @@ import {
   getDeclaredAudit,
   getReleasePlan,
   postDeclaredLoad,
+  postPlanVersion,
+  type PlanVersionAccepted,
   downloadPlanTemplate,
   DeclaredConflictError,
   type ReleasePlanSnapshot,
@@ -60,7 +62,9 @@ import {
 } from "../plan/dialogs";
 import {
   buildDeclaredBatch,
+  buildPlanVersionPayload,
   mapSaveOutcome,
+  versionBanner,
   newClientRef,
   type FreshOperands,
   type SaveOutcome,
@@ -473,10 +477,14 @@ export default function PlanOutputPage() {
     setSaveOpen(true);
   }, [draftsN]);
 
-  /** Шаг 2 → POST /declared-inputs/load. 409 — ветки stale/conflict (диалоги),
-   *  422/сеть — {detail} в модали (черновики живы), успех — погашение + снимок. */
+  /** Шаг 2 → POST /declared-inputs/load, затем версия плана (П.6 окна 027):
+   *  «Сохранить» пишет входы и версию ОДНИМ client_ref — повтор кнопки
+   *  идемпотентен на обеих записях. 409 — ветки stale/conflict (диалоги, код
+   *  приходит и от записи версии — разбор общий), 422/сеть — {detail} в модали
+   *  (черновики живы: повтор кнопки перепосылает ту же пачку идемпотентно и
+   *  версию заново), успех — погашение + снимок. */
   const submitSave = async () => {
-    if (!built || !built.ok) return;
+    if (!built || !built.ok || !snapshot) return;
     if (built.rows.some((r) => r.unnamed)) {
       setSaveError("Основание обязательно у всех правок (мин. 3 символа)");
       return;
@@ -484,9 +492,25 @@ export default function PlanOutputPage() {
     setSaveError(null);
     setSaveFlow("saving");
     let outcome: SaveOutcome;
+    let versionAccepted: PlanVersionAccepted | null = null;
     try {
       const accepted = await postDeclaredLoad(built.payload);
       outcome = { kind: "accepted", accepted };
+      // Версия — от операндов ПОДТВЕРЖДЕНИЯ (снимок до перечитывания) + новая
+      // пачка в наборе входов. Провал версии входы не откатывает (две записи —
+      // не одна транзакция): исход ниже решает, что показывать.
+      const version = buildPlanVersionPayload({
+        snapshot,
+        acceptedBatchId: accepted.batch_id,
+        locks,
+        ostAssign: months[ostCut] ?? null,
+        clientRef,
+      });
+      if (!version.ok) {
+        outcome = { kind: "rejected", message: version.error };
+      } else {
+        versionAccepted = await postPlanVersion(version.payload);
+      }
     } catch (e) {
       if (e instanceof DeclaredConflictError && e.code === "stale_basis") {
         setStaleFresh((e.freshOperands as FreshOperands | undefined) ?? null);
@@ -502,7 +526,11 @@ export default function PlanOutputPage() {
     }
     const plan = mapSaveOutcome(outcome);
     setSaveFlow(plan.flow);
-    setSaveMsg(plan.banner);
+    setSaveMsg(
+      plan.banner && versionAccepted
+        ? `${plan.banner} ${versionBanner(versionAccepted)}`
+        : plan.banner,
+    );
     if (plan.flow === "saved") {
       // успех: черновики погашены (сток очищается), витрина — со свежего снимка
       setSaveOpen(false);

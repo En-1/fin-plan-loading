@@ -405,9 +405,11 @@ async def test_declared_current_latest_correction_and_transfers(
 ) -> None:
     body = await _get(planning_client, auth_headers)
 
-    # Действующее значение ключа — последняя правка (34.000), не первая (12.000).
+    # Действующее значение ключа — последняя правка (34.000), не первая (12.000);
+    # строка несёт свой batch_id (окно 027, П.5: набор входов версии/откаты).
     assert body["declared_current"] == [
         {
+            "batch_id": 2,
             "direction_code": "Розница",
             "analytic_group_code": "00005",
             "period": "2026-12-01",
@@ -417,6 +419,7 @@ async def test_declared_current_latest_correction_and_transfers(
     # Перенос — пара периодов; входы вне окна не возвращаются.
     assert body["transfers"] == [
         {
+            "batch_id": 3,
             "direction_code": "Розница",
             "analytic_group_code": "00005",
             "period": "2026-12-01",

@@ -150,7 +150,7 @@ def payload_to_jsonable(payload: DeclaredWritePayload) -> dict[str, Any]:
     }
 
 
-async def _load_capture(session: AsyncSession, capture_id: int) -> CaptureBatch:
+async def load_capture(session: AsyncSession, capture_id: int) -> CaptureBatch:
     result = await session.execute(
         select(CaptureBatch).where(CaptureBatch.capture_id == capture_id)
     )
@@ -164,7 +164,7 @@ async def _load_capture(session: AsyncSession, capture_id: int) -> CaptureBatch:
     return batch
 
 
-async def _load_load_batch(session: AsyncSession, load_batch_id: int) -> LoadBatch:
+async def load_load_batch(session: AsyncSession, load_batch_id: int) -> LoadBatch:
     result = await session.execute(
         select(LoadBatch).where(LoadBatch.id == load_batch_id)
     )
@@ -174,7 +174,7 @@ async def _load_load_batch(session: AsyncSession, load_batch_id: int) -> LoadBat
     return batch
 
 
-async def _check_fresh_capture(session: AsyncSession, capture: CaptureBatch) -> None:
+async def check_fresh_capture(session: AsyncSession, capture: CaptureBatch) -> None:
     """Свежий ЖИВОЙ слепок того же зерна → stale: зерно будущей витрины не предполагаем,
     сравнение — в пределах зерна присланного операнда (clarify 2026-11-17)."""
     fresher = await session.execute(
@@ -202,7 +202,7 @@ async def _check_fresh_capture(session: AsyncSession, capture: CaptureBatch) -> 
         )
 
 
-async def _check_fresh_load_batch(session: AsyncSession, basis: LoadBatch) -> None:
+async def check_fresh_load_batch(session: AsyncSession, basis: LoadBatch) -> None:
     """Свежая успешная версия той же оси планирования → stale; планы другой оси
     (годовой против оперативного) свежесть не меняют."""
     fresher = await session.execute(
@@ -371,13 +371,13 @@ async def publish_declared(
     load_batches: dict[int, LoadBatch] = {}
     for row in body.rows:
         if row.capture_id not in captures:
-            captures[row.capture_id] = await _load_capture(session, row.capture_id)
+            captures[row.capture_id] = await load_capture(session, row.capture_id)
         if row.load_batch_id not in load_batches:
-            load_batches[row.load_batch_id] = await _load_load_batch(session, row.load_batch_id)
+            load_batches[row.load_batch_id] = await load_load_batch(session, row.load_batch_id)
     for capture in captures.values():
-        await _check_fresh_capture(session, capture)
+        await check_fresh_capture(session, capture)
     for basis in load_batches.values():
-        await _check_fresh_load_batch(session, basis)
+        await check_fresh_load_batch(session, basis)
 
     current_values = {
         row.full_key: await current_value(session, row.full_key) for row in body.rows

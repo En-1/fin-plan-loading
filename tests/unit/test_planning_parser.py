@@ -838,7 +838,13 @@ PLANNING_DIR = Path(__file__).resolve().parents[2] / "src" / "app" / "planning"
 #: валидация — за F4). Список задан ОТ ОБРАТНОГО: новый модуль парсера попадёт под проверку
 #: автоматически, а не будет молча пропущен из-за незаполненного перечня.
 #: `purge.py` (F10) — четвёртый: удаление строк регистра к БД обращается по определению.
-DB_AWARE_MODULES = frozenset({"writer.py", "queries.py", "reconciliation.py", "purge.py"})
+# Экранная запись версии (окно 027): `screen_version.py` — write-путь по определению
+# (канон `writer.py`), `vitrine.py` — общие запросы чтения (канон `queries.py`);
+# оба НЕ знают FastAPI — их проверяет `test_planning_package_has_no_web_imports`.
+DB_AWARE_MODULES = frozenset(
+    {"writer.py", "queries.py", "reconciliation.py", "purge.py",
+     "screen_version.py", "vitrine.py"}
+)
 
 
 def _imported_roots(py_file: Path) -> set[str]:

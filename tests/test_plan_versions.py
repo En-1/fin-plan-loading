@@ -1,0 +1,889 @@
+"""Запись версии плана из экрана (Э2-2, окно 027, REQ-1…REQ-5).
+
+POST /planning/versions: свёртка сервером от операндов (слепок-основа + базис +
+набор declared-батчей), две части (план заказов — реальные коды направлений; план
+выпуска — сентинел «Итого»), заголовок plan_version (статус/identity/комментарий),
+снимок сверки балансов. Идемпотентность по client_ref (повтор — 200 с той же
+версией; тот же ключ с другим телом — 409), свежесть операндов — 409 stale_basis
+с fresh_operands (переиспользование логики declared-inputs).
+
+Расчёт фикстуры (руками, см. `FIXTURE` в докстрингах тестов):
+  ЗУ/остатки/запуск/брак — слепок; ПП — строки базиса 100; КМ — батч корректировки;
+  перенос — батч переноса. Отрицательный ПланНовый у (Розница, 00002) — перезаказ
+  честно, без клиппинга (ФД §4): ЗУ(12)=10 без ПП вливается в M1 (формула M0+M1).
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.capture.models import GRAIN_DETAIL, GRAIN_SUMMARY
+from db.models import (
+    CaptureRow,
+    DeclaredInputRow,
+    LoadBatch,
+    PlanBalanceSnapshot,
+    PlanOutputFact,
+    PlanVersion,
+    PlanVersionInput,
+)
+from tests.fixtures_capture import gzip_bytes, make_meta, make_row, rows_to_csv, upload_files
+
+VERSIONS_URL = "/api/v1/fin-plan/planning/versions"
+CAPTURE_LOAD_URL = "/api/v1/fin-plan/capture/load"
+DECLARED_LOAD_URL = "/api/v1/fin-plan/declared-inputs/load"
+VITRINE_URL = "/api/v1/fin-plan/planning/release-plan"
+
+NEW_AS_OF = datetime(2026, 11, 20, 9, 0, 0)
+
+
+def _row(
+    *, period: str, channel: str, group: str, name: str, source: str, mass: str
+) -> dict[str, str]:
+    return {
+        "period": period,
+        "channel": channel,
+        "analytic_group_code": group,
+        "analytic_group_name": name,
+        "source_code": source,
+        "contract_type_d": "0",
+        "use_flag": "1",
+        "qty_pcs": "1.000",
+        "mass_g": mass,
+    }
+
+
+#: Слепок-основа: две группы, все виды операндов формул.
+CAPTURE_ROWS: list[dict[str, str]] = [
+    _row(period="2026-12-01", channel="ВЭД", group="00001", name="Бриллианты", source="ЗаяУтв", mass="100.000"),
+    _row(period="2027-01-01", channel="ВЭД", group="00001", name="Бриллианты", source="ЗаяУтв", mass="50.000"),
+    _row(period="2026-12-01", channel="ВЭД", group="00001", name="Бриллианты", source="Остатки", mass="30.000"),
+    _row(period="2027-01-01", channel="ВЭД", group="00001", name="Бриллианты", source="ФактПлан", mass="200.000"),
+    _row(period="2027-01-01", channel="ВЭД", group="00001", name="Бриллианты", source="ФактБрак", mass="20.000"),
+    # Розница/Массовка: ЗУ без ПП — недобор M0, влитие в M1 даёт отрицательный ПланНовый.
+    _row(period="2026-12-01", channel="Розн", group="00002", name="Массовка", source="ЗаяУтв", mass="10.000"),
+]
+
+#: Базис (батч 100): «План прошлый» с реальными направлениями (план заказов).
+BASIS_ROWS: list[tuple[str, str, str, str]] = [
+    ("2026-12-01", "ВЭД", "00001", "80.00"),
+    ("2027-01-01", "ВЭД", "00001", "60.00"),
+    ("2027-02-01", "ВЭД", "00001", "40.00"),
+]
+
+#: Расчёт фикстуры (свёртка сервера): months [12, 01, 02], locks [F, T, T],
+#: ost_assign = 01. Строка (ВЭД,00001): ez = [0, 0, 40], pn = [100, 50, 40];
+#: (Розница,00002): ez = [0, -10, 0], pn = [10, -10, 0]. Группа 00001: pv = [-, 185, 65]
+#: (185 = 180 + 30(ост) − 25(перенос)); группа 00002: pv = [-, -10] (02 без операндов).
+EXPECTED_ORDERS: dict[tuple[str, str, str], str] = {
+    ("ВЭД", "00001", "2026-12-01"): "100.00",
+    ("ВЭД", "00001", "2027-01-01"): "50.00",
+    ("ВЭД", "00001", "2027-02-01"): "40.00",
+    ("Розница", "00002", "2026-12-01"): "10.00",
+    ("Розница", "00002", "2027-01-01"): "-10.00",
+}
+EXPECTED_OUTPUT: dict[tuple[str, str], str] = {
+    ("00001", "2027-01-01"): "185.00",
+    ("00001", "2027-02-01"): "65.00",
+    ("00002", "2027-01-01"): "-10.00",
+}
+
+#: Снимок сверки (золото-группы, месяцы со 2-го): (месяц, группа) → (Δo, Δv, div).
+EXPECTED_BALANCES: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("2027-01-01", "00001"): ("-50.00", "185.00", "-235.00"),
+    ("2027-02-01", "00001"): ("-10.00", "-120.00", "110.00"),
+    ("2027-01-01", "00002"): ("-20.00", "-10.00", "-10.00"),
+    ("2027-02-01", "00002"): ("10.00", "10.00", "0.00"),
+}
+
+
+async def _publish(
+    client, headers, rows: list[dict[str, str]], *, as_of: datetime = NEW_AS_OF
+) -> int:
+    # fingerprint уникален на каждый слепок: отпечаток — контроль повторной загрузки
+    # ТЕХ ЖЕ данных (дубль с другой контрольной суммой — 409 checksum_conflict), а не
+    # «один слепок на тест»; (as_of, grain) двух разных слепков тоже обязаны
+    # различаться — иначе 409 fingerprint_conflict.
+    meta = make_meta(rows, GRAIN_SUMMARY, as_of=as_of, fingerprint=uuid.uuid4().hex * 2)
+    rows_gz = gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY))
+    response = await client.post(
+        CAPTURE_LOAD_URL, headers=headers, files=upload_files(
+            __import__("json").dumps(meta, ensure_ascii=False), rows_gz
+        )
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["capture_id"]
+
+
+async def _declare(client, headers, client_ref: str, rows: list[dict]) -> int:
+    response = await client.post(
+        DECLARED_LOAD_URL, headers=headers, json={"client_ref": client_ref, "rows": rows}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["batch_id"]
+
+
+def _declared_row(capture_id: int, **overrides) -> dict:
+    values = {
+        "period": "2027-01-01",
+        "request_period": "2027-01-01",
+        "direction_code": "ВЭД",
+        "analytic_group_code": "00001",
+        "mass_g": "10.000",
+        "origin": "manual",
+        "capture_id": capture_id,
+        "load_batch_id": 100,
+        "external_ref": "тест 027: правка",
+    }
+    values.update(overrides)
+    return values
+
+
+def _body(world: dict, **overrides) -> dict:
+    document = {
+        "client_ref": "pv-1",
+        "capture_id": world["capture_id"],
+        "basis_batch_id": 100,
+        "declared_batch_ids": [world["corr_batch"], world["trf_batch"]],
+        "months": ["2026-12-01", "2027-01-01", "2027-02-01"],
+        "locks": [False, True, True],
+        "ost_assign": "2027-01-01",
+        "comment": "первая версия экрана",
+    }
+    document.update(overrides)
+    return document
+
+
+@pytest.fixture
+async def world(planning_client, auth_headers, planning_sessionmaker):
+    """Мир записи версии: слепок, базис 100, две declared-пачки (правка + перенос)."""
+    capture_id = await _publish(planning_client, auth_headers, CAPTURE_ROWS)
+    async with planning_sessionmaker() as session:
+        session.add(
+            LoadBatch(
+                id=100,
+                loaded_at=datetime(2026, 11, 1, 8, 0),
+                loaded_by="op@karatov.co",
+                source_file="basis.xlsx",
+                param_year=2027,
+                param_plan_kind="Оперативный",
+                as_of=date(2026, 11, 1),
+                row_count=len(BASIS_ROWS),
+                status="succeeded",
+                capture_id=capture_id,
+            )
+        )
+        session.add_all(
+            PlanOutputFact(
+                load_batch_id=100,
+                period=date.fromisoformat(period),
+                indicator_code="План выпуска",
+                plan_kind_code="Оперативный",
+                direction_code=direction,
+                analytic_group_code=group,
+                contract_type_code="С покупателем",
+                mass_g=Decimal(mass),
+            )
+            for period, direction, group, mass in BASIS_ROWS
+        )
+        await session.commit()
+
+    corr_batch = await _declare(
+        planning_client, auth_headers, "pv-corr",
+        [_declared_row(capture_id, mass_g="10.000")],
+    )
+    trf_batch = await _declare(
+        planning_client, auth_headers, "pv-trf",
+        [_declared_row(
+            capture_id,
+            period="2027-02-01",
+            request_period="2027-01-01",
+            analytic_group_code="00001",
+            mass_g="25.000",
+            external_ref="тест 027: перенос",
+        )],
+    )
+    return {
+        "capture_id": capture_id,
+        "corr_batch": corr_batch,
+        "trf_batch": trf_batch,
+    }
+
+
+async def _counts(sessionmaker: async_sessionmaker) -> dict[str, int]:
+    async with sessionmaker() as session:
+        return {
+            name: int(await session.scalar(select(func.count()).select_from(model)) or 0)
+            for name, model in (
+                ("load_batches", LoadBatch),
+                ("plan_rows", PlanOutputFact),
+                ("plan_versions", PlanVersion),
+                ("inputs", PlanVersionInput),
+                ("balances", PlanBalanceSnapshot),
+            )
+        }
+
+
+# --- happy path: две части, операнды, снимок сверки, статус «черновик» -------------
+
+
+async def test_requires_authorization(planning_client, world) -> None:
+    response = await planning_client.post(
+        VERSIONS_URL, json=_body(world, client_ref="pv-auth")
+    )
+    assert response.status_code == 401
+
+
+async def test_create_writes_both_parts_and_snapshot(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """Happy-path: план заказов + план выпуска + заголовок + набор входов + снимок."""
+    response = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world)
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["created"] is True
+    assert body["status"] == "draft"
+    assert body["row_count_orders"] == len(EXPECTED_ORDERS)
+    assert body["row_count_output"] == len(EXPECTED_OUTPUT)
+    assert body["plan_identity"]
+    assert body["created_by"] == "user@karatov.co"
+    version_id = body["version_id"]
+    load_batch_id = body["load_batch_id"]
+
+    async with planning_sessionmaker() as session:
+        version = (
+            (await session.execute(select(PlanVersion).where(PlanVersion.id == version_id)))
+            .scalar_one()
+        )
+        assert version.client_ref == "pv-1"
+        assert version.capture_id == world["capture_id"]
+        assert version.basis_batch_id == 100
+        assert version.status == "draft"
+        assert version.comment == "первая версия экрана"
+        assert version.load_batch_id == load_batch_id
+
+        # Журнал: экранная запись — с сентинелом источника и привязкой слепка (F18).
+        batch = (
+            (await session.execute(select(LoadBatch).where(LoadBatch.id == load_batch_id)))
+            .scalar_one()
+        )
+        assert batch.source_file == "screen"
+        assert batch.capture_id == world["capture_id"]
+        assert batch.param_plan_kind == "Оперативный"
+        assert batch.param_year == 2026
+        assert batch.status == "succeeded"
+        assert batch.row_count == len(EXPECTED_ORDERS) + len(EXPECTED_OUTPUT)
+
+        # Набор входов версии — оба батча.
+        inputs = set(
+            (
+                await session.execute(
+                    select(PlanVersionInput.declared_batch_id).where(
+                        PlanVersionInput.version_id == version_id
+                    )
+                )
+            ).scalars()
+        )
+        assert inputs == {world["corr_batch"], world["trf_batch"]}
+
+        # План заказов: реальные коды направлений (pn по расчёту фикстуры).
+        rows = (
+            (
+                await session.execute(
+                    select(PlanOutputFact).where(PlanOutputFact.load_batch_id == load_batch_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        orders = {
+            (row.direction_code, row.analytic_group_code, row.period.isoformat()): str(
+                row.mass_g
+            )
+            for row in rows
+            if row.direction_code != "Итого"
+        }
+        output = {
+            (row.analytic_group_code, row.period.isoformat()): str(row.mass_g)
+            for row in rows
+            if row.direction_code == "Итого"
+        }
+        assert orders == EXPECTED_ORDERS
+        assert output == EXPECTED_OUTPUT
+        assert all(row.indicator_code == "План выпуска" for row in rows)
+
+        # Снимок сверки: месяц × золото-группа × Δ × расхождение, статус «open».
+        balances = (
+            (
+                await session.execute(
+                    select(PlanBalanceSnapshot).where(
+                        PlanBalanceSnapshot.version_id == version_id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert {
+            (snap.period.isoformat(), snap.analytic_group_code): (
+                str(snap.delta_orders), str(snap.delta_output), str(snap.divergence)
+            )
+            for snap in balances
+        } == EXPECTED_BALANCES
+        assert all(snap.disposition_status == "open" for snap in balances)
+
+
+# --- идемпотентность и конфликт --------------------------------------------------------
+
+
+async def test_idempotent_repeat_returns_same_version(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """Повтор того же client_ref и тела → 200 с той же версией, дублей нет."""
+    first = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world)
+    )
+    assert first.status_code == 200, first.text
+    counts = await _counts(planning_sessionmaker)
+
+    repeat = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world)
+    )
+    assert repeat.status_code == 200, repeat.text
+    assert repeat.json()["created"] is False
+    assert repeat.json()["version_id"] == first.json()["version_id"]
+    assert repeat.json()["plan_identity"] == first.json()["plan_identity"]
+    assert await _counts(planning_sessionmaker) == counts
+
+
+async def test_same_client_ref_different_body_conflicts(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """Тот же client_ref с другим телом → 409 client_ref_conflict, дублей нет."""
+    first = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world)
+    )
+    assert first.status_code == 200, first.text
+    counts = await _counts(planning_sessionmaker)
+
+    conflict = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world, comment="другой комментарий")
+    )
+    assert conflict.status_code == 409, conflict.text
+    detail = conflict.json()["detail"]
+    assert detail["code"] == "client_ref_conflict"
+    assert await _counts(planning_sessionmaker) == counts
+
+
+# --- свежесть операндов (409 stale_basis с fresh_operands) -----------------------------
+
+
+async def test_stale_capture_409(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """Свежий слепок того же зерна → 409 stale_basis с fresh_operands.capture."""
+    fresh = await _publish(
+        planning_client, auth_headers,
+        [_row(period="2027-01-01", channel="ВЭД", group="00001", name="Бриллианты",
+              source="ЗаяУтв", mass="1.000")],
+        as_of=datetime(2026, 11, 21, 9, 0, 0),
+    )
+    response = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world)
+    )
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "stale_basis"
+    fresh_capture = detail["fresh_operands"]["capture"]
+    assert fresh_capture["capture_id"] == fresh
+    async with planning_sessionmaker() as session:
+        assert (
+            await session.scalar(select(func.count()).select_from(PlanVersion)) or 0
+        ) == 0
+
+
+async def test_stale_basis_409(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """Свежая успешная версия той же оси → 409 stale_basis с fresh_operands.load_batch."""
+    async with planning_sessionmaker() as session:
+        session.add(
+            LoadBatch(
+                id=101,
+                loaded_at=datetime(2026, 11, 25, 8, 0),
+                loaded_by="op@karatov.co",
+                source_file="fresh.xlsx",
+                param_year=2027,
+                param_plan_kind="Оперативный",
+                as_of=date(2026, 11, 25),
+                row_count=1,
+                status="succeeded",
+                capture_id=world["capture_id"],
+            )
+        )
+        session.add(
+            PlanOutputFact(
+                load_batch_id=101,
+                period=date(2027, 1, 1),
+                indicator_code="План выпуска",
+                plan_kind_code="Оперативный",
+                direction_code="ВЭД",
+                analytic_group_code="00001",
+                contract_type_code="С покупателем",
+                mass_g=Decimal("999.99"),
+            )
+        )
+        await session.commit()
+
+    response = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world)
+    )
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "stale_basis"
+    assert detail["fresh_operands"]["load_batch"]["id"] == 101
+
+
+# --- валидация формы и содержимого (422) -----------------------------------------------
+
+
+async def test_rejects_missing_capture(
+    world, planning_client, auth_headers
+) -> None:
+    response = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world, capture_id=999999)
+    )
+    assert response.status_code == 422
+    assert "не существует" in response.json()["detail"]
+
+
+async def test_rejects_missing_basis(
+    world, planning_client, auth_headers
+) -> None:
+    response = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world, basis_batch_id=999999)
+    )
+    assert response.status_code == 422
+    assert "версии плана не существует" in response.json()["detail"]
+
+
+async def test_rejects_missing_declared_batch(
+    world, planning_client, auth_headers
+) -> None:
+    response = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers,
+        json=_body(world, declared_batch_ids=[999999]),
+    )
+    assert response.status_code == 422
+    assert "пачки входов не существует" in response.json()["detail"]
+
+
+async def test_rejects_bad_months_and_locks(
+    world, planning_client, auth_headers
+) -> None:
+    """Месяц не первым днём, разрыв окна, locks не той длины, ost_assign вне окна."""
+    cases: list[tuple[dict, str]] = [
+        (_body(world, months=["2026-12-15", "2027-01-01"]), "первый день месяца"),
+        (_body(world, months=["2026-12-01", "2027-03-01"]), "подряд"),
+        (_body(world, locks=[False, True]), "длины месяцев"),
+        (_body(world, ost_assign="2027-03-01"), "входить в окно"),
+    ]
+    for document, expected in cases:
+        response = await planning_client.post(
+            VERSIONS_URL, headers=auth_headers, json=document
+        )
+        assert response.status_code == 422, document
+        assert expected in response.json()["detail"], document
+
+
+async def test_rejects_unknown_direction_channel(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """Канал вне канона PQ не отображается в код направления — reject-don't-map."""
+    async with planning_sessionmaker() as session:
+        session.add(
+            CaptureRow(
+                capture_id=world["capture_id"],
+                row_no=500,
+                grain=GRAIN_SUMMARY,
+                period=date(2027, 1, 1),
+                channel="НеизвестныйКанал",
+                analytic_group_code="00001",
+                analytic_group_name="Бриллианты",
+                source_code="ЗаяУтв",
+                contract_type_d=False,
+                use_flag=True,
+                qty_pcs=Decimal("1.000"),
+                mass_g=Decimal("1.000"),
+            )
+        )
+        await session.commit()
+    response = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world, client_ref="pv-chan")
+    )
+    assert response.status_code == 422
+    assert "не отображается в код направления" in response.json()["detail"]
+
+
+async def test_rejects_unknown_group(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """Код группы факта вне справочника — FK не даст записи, отказ на приёме."""
+    async with planning_sessionmaker() as session:
+        session.add(
+            CaptureRow(
+                capture_id=world["capture_id"],
+                row_no=501,
+                grain=GRAIN_SUMMARY,
+                period=date(2027, 1, 1),
+                channel="ВЭД",
+                analytic_group_code="99501",
+                analytic_group_name="Без словаря",
+                source_code="ЗаяУтв",
+                contract_type_d=False,
+                use_flag=True,
+                qty_pcs=Decimal("1.000"),
+                mass_g=Decimal("1.000"),
+            )
+        )
+        await session.commit()
+    response = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world, client_ref="pv-grp")
+    )
+    assert response.status_code == 422
+    assert "группы не найдены" in response.json()["detail"]
+
+
+async def test_no_basis_uses_annual_fallback(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """basis_batch_id NULL → «План прошлый» от годовой версии (ГФП-фолбэк, В6)."""
+    async with planning_sessionmaker() as session:
+        session.add(
+            LoadBatch(
+                id=200,
+                loaded_at=datetime(2026, 2, 1, 8, 0),
+                loaded_by="op@karatov.co",
+                source_file="annual.xlsx",
+                param_year=2027,
+                param_plan_kind="Годовой",
+                as_of=date(2026, 2, 1),
+                row_count=1,
+                status="succeeded",
+            )
+        )
+        session.add(
+            PlanOutputFact(
+                load_batch_id=200,
+                period=date(2026, 12, 1),
+                indicator_code="План выпуска",
+                plan_kind_code="Годовой",
+                direction_code="ВЭД",
+                analytic_group_code="00001",
+                contract_type_code="С покупателем",
+                mass_g=Decimal("500.00"),
+            )
+        )
+        await session.commit()
+
+    response = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers,
+        json=_body(world, client_ref="pv-annual", basis_batch_id=None),
+    )
+    assert response.status_code == 200, response.text
+    load_batch_id = response.json()["load_batch_id"]
+    async with planning_sessionmaker() as session:
+        mass = (
+            await session.scalar(
+                select(PlanOutputFact.mass_g).where(
+                    PlanOutputFact.load_batch_id == load_batch_id,
+                    PlanOutputFact.direction_code == "ВЭД",
+                    PlanOutputFact.period == date(2026, 12, 1),
+                )
+            )
+        )
+        # Закрытый декабрь: ez=0, pn = ЗУ + 0 = 100 (План прошлый годовой в формулу
+        # входит, но закрытый месяц материализован — ЗУ решает).
+        assert str(mass) == "100.00"
+
+
+# --- П.2: согласование ------------------------------------------------------------
+
+
+async def test_approve_draft_then_idempotent(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    created = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world)
+    )
+    assert created.status_code == 200
+    version_id = created.json()["version_id"]
+
+    approved = await planning_client.post(
+        f"{VERSIONS_URL}/{version_id}/approve", headers=auth_headers
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["approved"] is True
+    assert approved.json()["status"] == "agreed"
+
+    # Повтор — идемпотентен; строки версии не меняются.
+    rows_before = await _counts(planning_sessionmaker)
+    repeat = await planning_client.post(
+        f"{VERSIONS_URL}/{version_id}/approve", headers=auth_headers
+    )
+    assert repeat.status_code == 200
+    assert repeat.json()["approved"] is False
+    assert await _counts(planning_sessionmaker) == rows_before
+
+    async with planning_sessionmaker() as session:
+        version = (
+            (await session.execute(select(PlanVersion).where(PlanVersion.id == version_id)))
+            .scalar_one()
+        )
+        assert version.status == "agreed"
+
+
+async def test_approve_missing_version_404(world, planning_client, auth_headers) -> None:
+    response = await planning_client.post(
+        f"{VERSIONS_URL}/999999/approve", headers=auth_headers
+    )
+    assert response.status_code == 404
+
+
+async def test_approve_purged_version_422(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """Вычищенная версия (строки скрыты) согласованию не подлежит."""
+    created = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world)
+    )
+    version_id = created.json()["version_id"]
+    load_batch_id = created.json()["load_batch_id"]
+    async with planning_sessionmaker() as session:
+        batch = (
+            (await session.execute(select(LoadBatch).where(LoadBatch.id == load_batch_id)))
+            .scalar_one()
+        )
+        batch.rows_purged_at = datetime(2026, 12, 1, 10, 0)
+        await session.commit()
+
+    response = await planning_client.post(
+        f"{VERSIONS_URL}/{version_id}/approve", headers=auth_headers
+    )
+    assert response.status_code == 422
+    assert "очисткой" in response.json()["detail"]
+
+
+# --- П.3: identity цепочки ---------------------------------------------------------
+
+
+async def test_correction_with_identity_new_version_same_plan(
+    world, planning_client, auth_headers
+) -> None:
+    """Запись с identity → новая версия ТОГО ЖЕ плана (общая identity, оба в списке)."""
+    first = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world)
+    )
+    identity = first.json()["plan_identity"]
+    first_batch = first.json()["load_batch_id"]
+
+    # Корректировка: та же identity, базис — записанная версия.
+    second = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers,
+        json=_body(
+            world,
+            client_ref="pv-2",
+            plan_identity=identity,
+            basis_batch_id=first_batch,
+        ),
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["created"] is True
+    assert second.json()["plan_identity"] == identity
+    assert second.json()["status"] == "draft"
+
+    vitrine = await planning_client.get(
+        VITRINE_URL,
+        headers=auth_headers,
+        params={"start": "2026-12-01", "horizon": 3},
+    )
+    versions = vitrine.json()["basis"]["versions"]
+    identities = [item["plan_identity"] for item in versions[:2]]
+    assert identities == [identity, identity]
+
+    # Без identity — новый план (своя цепочка). Базис — ПОСЛЕДНЯЯ версия: pv-2
+    # сделал pv-1 несвежим (та же ось 2026/Оперативный, свежее loaded_at) — запись
+    # от старого базиса честно 409, тест берёт живой операнд.
+    third = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers,
+        json=_body(
+            world,
+            client_ref="pv-3",
+            basis_batch_id=second.json()["load_batch_id"],
+            declared_batch_ids=[],
+        ),
+    )
+    assert third.status_code == 200, third.text
+    assert third.json()["plan_identity"] != identity
+
+
+# --- П.5: витрина после записи (списки селектов) -----------------------------------
+
+
+async def test_vitrine_lists_version_fields_and_capture_plan_count(
+    world, planning_client, auth_headers
+) -> None:
+    """basis.versions несёт план-поля; captures — счётчик планов слепка."""
+    before = await planning_client.get(
+        VITRINE_URL, headers=auth_headers,
+        params={"start": "2026-12-01", "horizon": 3},
+    )
+    capture_entry = next(
+        item for item in before.json()["captures"]
+        if item["capture_id"] == world["capture_id"]
+    )
+    assert capture_entry["plan_count"] == 1  # базис 100 привязан к слепку
+
+    created = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world)
+    )
+    assert created.status_code == 200
+
+    after = await planning_client.get(
+        VITRINE_URL, headers=auth_headers,
+        params={"start": "2026-12-01", "horizon": 3},
+    )
+    body = after.json()
+    top = body["basis"]["versions"][0]
+    assert top["load_batch_id"] == created.json()["load_batch_id"]
+    assert top["plan_version_id"] == created.json()["version_id"]
+    assert top["plan_status"] == "draft"
+    assert top["plan_identity"] == created.json()["plan_identity"]
+    assert top["plan_comment"] == "первая версия экрана"
+    assert len(body["basis"]["versions"]) <= 5
+
+    capture_entry = next(
+        item for item in body["captures"]
+        if item["capture_id"] == world["capture_id"]
+    )
+    assert capture_entry["plan_count"] == 2  # базис 100 + экранная версия
+
+    # Файловые версии списка — с NULL-полями заголовка.
+    file_based = next(
+        item for item in body["basis"]["versions"]
+        if item["load_batch_id"] == 100
+    )
+    assert file_based["plan_version_id"] is None
+    assert file_based["plan_status"] is None
+
+
+# --- П.5: capture_id-параметр витрины (селект слепка) --------------------------------
+
+
+async def test_vitrine_capture_id_param_selects_snapshot(
+    world, planning_client, auth_headers
+) -> None:
+    """Явный capture_id собирает срез от указанного слепка; дефолт — последний."""
+    older = await _publish(
+        planning_client, auth_headers,
+        [_row(period="2027-01-01", channel="ВЭД", group="00001", name="Бриллианты",
+              source="ЗаяУтв", mass="777.000")],
+        as_of=datetime(2026, 11, 10, 9, 0, 0),
+    )
+    # Дефолт — последний принятый summary (слепок-основа мира, он свежее older).
+    latest = await planning_client.get(
+        VITRINE_URL, headers=auth_headers,
+        params={"start": "2026-12-01", "horizon": 3},
+    )
+    assert latest.json()["snapshot"]["capture_id"] == world["capture_id"]
+
+    # Явный выбор старого слепка: факты его строк, snapshot — его capture_id.
+    chosen = await planning_client.get(
+        VITRINE_URL, headers=auth_headers,
+        params={"start": "2026-12-01", "horizon": 2, "capture_id": older},
+    )
+    assert chosen.status_code == 200, chosen.text
+    body = chosen.json()
+    assert body["snapshot"]["capture_id"] == older
+    masses = {f["mass_g"] for f in body["facts"]}
+    assert masses == {"777.000"}
+
+
+async def test_vitrine_capture_id_422_on_unknown_and_non_summary(
+    world, planning_client, auth_headers
+) -> None:
+    """Несуществующий слепок и не-summary зерно — 422 (селект среза ФД §2)."""
+    unknown = await planning_client.get(
+        VITRINE_URL, headers=auth_headers, params={"capture_id": 999999}
+    )
+    assert unknown.status_code == 422
+    assert "не найден" in unknown.json()["detail"]
+
+    # Детальный слепок — заводская строка фикстуры (detail-зерно несёт request_ref
+    # и прочие ссылки заявки; самодельная строка summary-формата его не собирает).
+    detail_rows = [make_row(1, GRAIN_DETAIL)]
+    meta = make_meta(detail_rows, GRAIN_DETAIL, as_of=NEW_AS_OF, fingerprint="d" * 64)
+    rows_gz = gzip_bytes(rows_to_csv(detail_rows, GRAIN_DETAIL))
+    response = await planning_client.post(
+        CAPTURE_LOAD_URL, headers=auth_headers, files=upload_files(
+            __import__("json").dumps(meta, ensure_ascii=False), rows_gz
+        )
+    )
+    assert response.status_code == 201, response.text
+    detail_capture_id = response.json()["capture_id"]
+
+    not_summary = await planning_client.get(
+        VITRINE_URL, headers=auth_headers, params={"capture_id": detail_capture_id}
+    )
+    assert not_summary.status_code == 422
+    assert "только зерно" in not_summary.json()["detail"]
+
+
+async def test_vitrine_captures_list_limited_to_five(
+    world, planning_client, auth_headers
+) -> None:
+    """Селект слепка — последние 5: шестой и старее в список не входят."""
+    for day in range(1, 6):
+        await _publish(
+            planning_client, auth_headers,
+            [_row(period="2027-01-01", channel="ВЭД", group="00001", name="Бриллианты",
+                  source="ЗаяУтв", mass=f"{day}.000")],
+            as_of=datetime(2026, 11, day, 9, 0, 0),
+        )
+    body = await planning_client.get(
+        VITRINE_URL, headers=auth_headers, params={"start": "2026-12-01", "horizon": 3}
+    )
+    captures = body.json()["captures"]
+    assert len(captures) == 5
+    # Порядок — свежие первыми: слепок мира (20.11) свежее публикаций 1–5.11.
+    assert captures[0]["as_of"].startswith("2026-11-20")
+    assert captures[0]["capture_id"] == world["capture_id"]
+    # Шестой по свежести (публикация 1.11) в список не входит.
+    assert all(not item["as_of"].startswith("2026-11-01") for item in captures)
+
+
+# --- читательская сторона: повтор записи не зависит от свежести ---------------------
+
+
+async def test_declared_rows_are_not_duplicated(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """Строки declared-регистра не меняются записью версии (read-only операнды)."""
+    async with planning_sessionmaker() as session:
+        before = int(
+            await session.scalar(select(func.count()).select_from(DeclaredInputRow)) or 0
+        )
+    await planning_client.post(VERSIONS_URL, headers=auth_headers, json=_body(world))
+    await planning_client.post(VERSIONS_URL, headers=auth_headers, json=_body(world))
+    async with planning_sessionmaker() as session:
+        after = int(
+            await session.scalar(select(func.count()).select_from(DeclaredInputRow)) or 0
+        )
+    assert before == after == 2

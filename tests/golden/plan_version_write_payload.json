@@ -1,0 +1,137 @@
+{
+  "batch": {
+    "loaded_by": "op@karatov.co",
+    "source_file": "screen",
+    "param_year": 2026,
+    "param_plan_kind": "Оперативный",
+    "as_of": "2026-12-01",
+    "capture_id": 77,
+    "row_count": 8,
+    "status": "succeeded"
+  },
+  "facts": [
+    {
+      "period": "2026-12-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Оперативный",
+      "direction_code": "ВЭД",
+      "analytic_group_code": "00001",
+      "contract_type_code": "С покупателем",
+      "mass_g": "100.00"
+    },
+    {
+      "period": "2027-01-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Оперативный",
+      "direction_code": "ВЭД",
+      "analytic_group_code": "00001",
+      "contract_type_code": "С покупателем",
+      "mass_g": "50.00"
+    },
+    {
+      "period": "2027-02-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Оперативный",
+      "direction_code": "ВЭД",
+      "analytic_group_code": "00001",
+      "contract_type_code": "С покупателем",
+      "mass_g": "40.00"
+    },
+    {
+      "period": "2026-12-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Оперативный",
+      "direction_code": "Розница",
+      "analytic_group_code": "00002",
+      "contract_type_code": "С покупателем",
+      "mass_g": "10.00"
+    },
+    {
+      "period": "2027-01-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Оперативный",
+      "direction_code": "Розница",
+      "analytic_group_code": "00002",
+      "contract_type_code": "С покупателем",
+      "mass_g": "-10.00"
+    },
+    {
+      "period": "2027-01-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Оперативный",
+      "direction_code": "Итого",
+      "analytic_group_code": "00001",
+      "contract_type_code": "С покупателем",
+      "mass_g": "185.00"
+    },
+    {
+      "period": "2027-02-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Оперативный",
+      "direction_code": "Итого",
+      "analytic_group_code": "00001",
+      "contract_type_code": "С покупателем",
+      "mass_g": "65.00"
+    },
+    {
+      "period": "2027-01-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Оперативный",
+      "direction_code": "Итого",
+      "analytic_group_code": "00002",
+      "contract_type_code": "С покупателем",
+      "mass_g": "-10.00"
+    }
+  ],
+  "version": {
+    "client_ref": "golden-pv-1",
+    "capture_id": 77,
+    "basis_batch_id": 500,
+    "plan_identity": "identity-golden",
+    "status": "draft",
+    "comment": "эталон записи версии из экрана",
+    "created_by": "op@karatov.co"
+  },
+  "inputs": [
+    {
+      "declared_batch_id": 9
+    },
+    {
+      "declared_batch_id": 12
+    }
+  ],
+  "balances": [
+    {
+      "period": "2027-01-01",
+      "analytic_group_code": "00001",
+      "delta_orders": "-50.00",
+      "delta_output": "185.00",
+      "divergence": "-235.00",
+      "disposition_status": "open"
+    },
+    {
+      "period": "2027-01-01",
+      "analytic_group_code": "00002",
+      "delta_orders": "-20.00",
+      "delta_output": "-10.00",
+      "divergence": "-10.00",
+      "disposition_status": "open"
+    },
+    {
+      "period": "2027-02-01",
+      "analytic_group_code": "00001",
+      "delta_orders": "-10.00",
+      "delta_output": "-120.00",
+      "divergence": "110.00",
+      "disposition_status": "open"
+    },
+    {
+      "period": "2027-02-01",
+      "analytic_group_code": "00002",
+      "delta_orders": "10.00",
+      "delta_output": "10.00",
+      "divergence": "0.00",
+      "disposition_status": "open"
+    }
+  ]
+}

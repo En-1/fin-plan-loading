@@ -22,6 +22,7 @@ from app.routers import (
     dictionaries,
     health,
     plan_output,
+    plan_versions,
     planning_screen,
 )
 
@@ -94,6 +95,17 @@ app.include_router(
 # Гард на роутере (П5): GET — внутренняя поверхность SPA, наружного контракта нет.
 app.include_router(
     planning_screen.router,
+    prefix=f"{API_PREFIX}/planning",
+    tags=["planning"],
+    dependencies=[Depends(current_user)],
+)
+
+# Версии плана из экрана (Э2-2, окно 027): запись версии «Сохранить» (П.1) и
+# согласование (П.2) — write-путь `app.planning.screen_version`, свёртка сервером
+# (`app.planning.formulas`). Гард на роутере (П5/принцип VI): путь записи не
+# открывается по забывчивости.
+app.include_router(
+    plan_versions.router,
     prefix=f"{API_PREFIX}/planning",
     tags=["planning"],
     dependencies=[Depends(current_user)],

@@ -1093,3 +1093,160 @@ class DeclaredInputAudit(Base):
         ),
         Index("ix_declared_input_audit_batch", "batch_id"),
     )
+
+
+# ---------------------------------------------------------------------------
+# Версия плана из экрана (Э2-2, фича 027, ФД 023 §8) — заголовок записи
+# «Сохранить» + набор входов версии + снимок сверки балансов.
+#
+# Схемное решение: НЕ расширение `load_batch`, а отдельная таблица. `load_batch`
+# — журнал ЗАГРУЗОК (файловых: `source_file`, `status` — аудит исхода загрузки,
+# докстринг прямо запрещает вторую роль для `status`); экранная запись создаёт
+# `load_batch`-строку с сентинелом источника, а семантику версии (статус
+# «черновик»/«согласованный», identity цепочки, комментарий, ключ отправки)
+# несёт `plan_version`. UNIQUE(load_batch_id) — один заголовок на версию строк.
+# ---------------------------------------------------------------------------
+
+
+class PlanVersion(Base):
+    """Заголовок версии плана, записанной из экрана (ФД 023 §8).
+
+    Одна запись = одно «Сохранить» экрана. Строки версии — обычный
+    `plan_output_fact` (две части: план заказов — реальные коды направлений;
+    план выпуска — сентинел «Итого») через `load_batch_id`; регистр, ретенция и
+    пиннинг не различают экранную и файловую версию.
+
+    `client_ref` UNIQUE — ключ отправки (идемпотентность, симметрично
+    `declared_input_batch`): повтор того же тела — идемпотентный ответ; тот же
+    ключ с другим телом — 409, не тихая замена.
+
+    `plan_identity` — цепочка версий одного плана (П.3): запись с переданным
+    identity — корректировка (новая версия того же плана), без identity — новый
+    план, и сервер генерирует её сам: списки версий группируются по identity, а
+    NULL-цепочка означала бы «план без плана». Ссылки операндов: `capture_id`
+    слепок-основа (F18, тот же capture_id, что у `load_batch` версии),
+    `basis_batch_id` — базис (NULL — ГФП-фолбэк «План прошлый»).
+
+    `status` — жизненный цикл ВЕРСИИ (действие «Согласовать», ФД §8), не
+    аудита загрузки: `draft` пишется «Сохранить», `agreed` — переводом.
+    """
+
+    __tablename__ = "plan_version"
+
+    id: Mapped[int] = mapped_column(
+        _bigint_identity(), primary_key=True, autoincrement=True
+    )
+    #: Строки версии (две части) — через обычный `load_batch`/`plan_output_fact`.
+    load_batch_id: Mapped[int] = mapped_column(
+        _bigint_identity(),
+        ForeignKey("load_batch.id", name="fk_plan_version_load_batch"),
+        nullable=False,
+    )
+    #: Ключ отправки (сеанс сохранения UI): идемпотентность write-пути.
+    client_ref: Mapped[str] = mapped_column(Unicode(64), nullable=False)
+    #: Слепок-основа (F18): тот же capture_id, что у `load_batch` этой версии.
+    capture_id: Mapped[int] = mapped_column(
+        _bigint_identity(),
+        ForeignKey("capture_batch.capture_id", name="fk_plan_version_capture"),
+        nullable=False,
+    )
+    #: Базис версии (NULL — «План прошлый» от годового фолбэка, В6).
+    basis_batch_id: Mapped[int | None] = mapped_column(
+        _bigint_identity(),
+        ForeignKey("load_batch.id", name="fk_plan_version_basis"),
+        nullable=True,
+    )
+    #: Цепочка версий одного плана; генерируется сервером, если не передана.
+    plan_identity: Mapped[str] = mapped_column(Unicode(64), nullable=False)
+    status: Mapped[str] = mapped_column(Unicode(20), nullable=False)
+    #: Комментарий версии — «что за версия», показывается в селекте базиса (ФД §8).
+    comment: Mapped[str | None] = mapped_column(Unicode(500), nullable=True)
+    #: Автор записи — из токена (принцип III), клиент задать не может.
+    created_by: Mapped[str] = mapped_column(Unicode(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        _loaded_at_type(), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("load_batch_id", name="uq_plan_version_load_batch"),
+        UniqueConstraint("client_ref", name="uq_plan_version_client_ref"),
+        # Список слепков витрины несёт счётчик планов слепка (П.5).
+        Index("ix_plan_version_capture", "capture_id"),
+        # Группировка списка версий по цепочке (П.3).
+        Index("ix_plan_version_identity", "plan_identity"),
+        CheckConstraint("status IN ('draft', 'agreed')", name="ck_plan_version_status"),
+    )
+
+
+class PlanVersionInput(Base):
+    """Набор входов версии — операнды-батчи declared-регистра (ФД §8).
+
+    Воспроизведение версии = слепок-основа + выбранный базис + ВЕРСИОНИРОВАННЫЙ
+    набор входов (решение владельца по ФД §5): список батчей, строки которых
+    образуют действующие корректировки/переносы расчёта версии. Свёртка берёт
+    строки только этих батчей (max(batch_id) по полному ключу внутри набора) —
+    версия фиксирует, какие входы в неё входят, а не «что было current в момент».
+
+    PK без отдельного position: список — множество ссылок; порядок свёртки —
+    по id батча, порядок вставки семантики не несёт.
+    """
+
+    __tablename__ = "plan_version_input"
+
+    version_id: Mapped[int] = mapped_column(
+        _bigint_identity(),
+        ForeignKey("plan_version.id", name="fk_plan_version_input_version"),
+        primary_key=True,
+        autoincrement=False,
+    )
+    declared_batch_id: Mapped[int] = mapped_column(
+        _bigint_identity(),
+        ForeignKey("declared_input_batch.id", name="fk_plan_version_input_batch"),
+        primary_key=True,
+        autoincrement=False,
+    )
+
+
+class PlanBalanceSnapshot(Base):
+    """Снимок сверки балансов при записи версии (ФД §4 «Контроль», П.4).
+
+    Служебная таблица без UI: Δ каждого баланса месяц-к-месяцу по золото-группам
+    (В4) — по-групповое разложение панели «Контроль балансов». Строки — месяцы
+    со 2-го окна: у первого месяца Δ нет (нет предыдущего в окне), писать ноль
+    значило бы «совпадает», а не «не считалось». Сумма Δ по группам месяца = Δ
+    баланса месяца.
+
+    `disposition_status` — состояние РАЗБОРА расхождения (автоматизации нет,
+    ФД §9.4): `open` пишется при записи, `resolved` — будущей ручной правкой.
+    Снимок — контрольный след (решение 01.12: не источник пересчёта).
+    """
+
+    __tablename__ = "plan_balance_snapshot"
+
+    version_id: Mapped[int] = mapped_column(
+        _bigint_identity(),
+        ForeignKey("plan_version.id", name="fk_plan_balance_snapshot_version"),
+        primary_key=True,
+        autoincrement=False,
+    )
+    period: Mapped[date] = mapped_column(Date, primary_key=True, autoincrement=False)
+    analytic_group_code: Mapped[str] = mapped_column(
+        Unicode(5),
+        ForeignKey("dict_analytic_group.code", name="fk_plan_balance_snapshot_group"),
+        primary_key=True,
+        autoincrement=False,
+    )
+    #: Δ «Заказы» группы месяц-к-месяцу: Δ Σ ПланНовый.
+    delta_orders: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    #: Δ «Выпуск» группы: Δ Σ ПлановыйВыпуск.
+    delta_output: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    #: Расхождение = ΔЗаказы − ΔВыпуск (панель «Контроль балансов»).
+    divergence: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    disposition_status: Mapped[str] = mapped_column(Unicode(20), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "disposition_status IN ('open', 'resolved')",
+            name="ck_plan_balance_snapshot_status",
+        ),
+    )

@@ -1,16 +1,19 @@
-"""Снимок операндов экрана «План выпуска» (Э2-1, UI-2.1) — один агрегирующий GET.
+"""Снимок операндов экрана «План выпуска» (Э2-1/Э2-2) — один агрегирующий GET.
 
 ФД 023 §13/спека §13: срез экрана собирается на ОДНОМ согласованном снимке операндов —
 факты слепка захвата, действующие объявленные входы, базис и годовой планы отдаются одним
 ответом, чтобы клиент не склеивал три чтения с тремя разными моментами. Формулы витрины
 (ЕщеЗаяв, План новый, Плановый выпуск, балансы) считает КЛИЕНТ (REQ-4): сервер отдаёт
-только операнды. Read-only: write-поверхность окна — существующий `POST /declared-inputs/load`
-(019), новых write-эндпоинтов нет.
+только операнды; ЗАПИСЬ версии (окно 027, Э2-2) пересчитывает те же формулы сервером —
+`app.planning.formulas` — и пишет `POST /planning/versions` (роутер `plan_versions`).
+Сам этот модуль остаётся read-only: write-поверхность входов — существующий
+`POST /declared-inputs/load` (019), записи версий — отдельный роутер.
 
 **Слепок-основа** — последний принятый `grain=summary` (порядок `(as_of, capture_id) DESC`,
-канон `capture.queries.latest_capture_batches`); его `capture_id` несётся в ответе: «Сохранить»
-(окно 025) привяжет версию плана именно к нему (F18). Захвата нет → `snapshot: null`,
-остальные блоки пусты: экран честно показывает «нет витрины», а не нули.
+канон `capture.queries.latest_capture_batches`); явный `capture_id`-параметр (окно 027, П.5)
+выбирает слепок среза (селект ФД §2): несуществующий или не-`summary` — 422. Захвата нет →
+`snapshot: null`, остальные блоки пусты: экран честно показывает «нет витрины», а не нули.
+`captures` — список 5 последних слепков с счётчиком планов слепка (подсветка, П.5).
 
 **Факты** — суммы `mass_g` регистра захвата по `(направление × группа × месяц × вид)`;
 `channel` перерабатывается в направление по Power Query (`specs/023-e2-design/sources/
@@ -28,13 +31,16 @@ summary), повторно применить их сервис не может 
 
 **Declared current** — действующие значения регистра входов (последняя строка полного
 ключа, канон `declared_inputs.queries.current_value`): корректировки (`period =
-request_period`) и переносы (оси различны). Направление входов — код справочника
-`dict_plan_direction` (пишет UI через 019); соответствие кодов направлениям витрины —
-предмет владельца, GET коды проходит как есть и не изобретает отображение.
+request_period`) и переносы (оси различны). Каждая строка несёт свой `batch_id` (окно 027,
+П.5/П.6: фронт собирает набор входов версии и `reverts_batch_id` отката). Направление
+входов — код справочника `dict_plan_direction` (пишет UI через 019); соответствие кодов
+направлениям витрины — предмет владельца, GET коды проходит как есть и не изобретает
+отображение.
 
 **Базис** — «оперативный» план, привязанный к батчу выгрузки (`load_batch.capture_id`
 заполнен, F18): последний по умолчанию, явный `basis_batch_id` — выбор версии из списка.
-Список версий — для селекта экрана. **Годовой** — последний план «Годовой» (стр. 2
+Список версий — для селекта экрана: 5 последних (окно 027, П.2), записи несут поля
+экранной записи (`plan_status`/`plan_identity`/`plan_comment`, NULL у файловых). **Годовой** — последний план «Годовой» (стр. 2
 «Сравнение итогов»); годовой файл несёт несколько показателей — берётся последняя версия,
 у которой строки «План выпуска» есть. Оба — строки `plan_output_fact` показателя
 «План выпуска», мера `mass_g` (план пишет 2 знака, захват/входы — 3; витрина приводится
@@ -57,6 +63,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import CurrentUser, RequiredUser
 from app.capture.models import GRAIN_SUMMARY, STATUS_ACCEPTED
 from app.capture.queries import rows_are_hidden
+from app.planning.vitrine import (
+    CHANNEL_TO_DIRECTION,
+    DIRECTION_REFERENCE,
+    FACT_SOURCE_CODES,
+    GRAMS_2,
+    GRAMS_3,
+    INDICATOR,
+    PLAN_KIND_OPERATIONAL,
+    latest_annual_batch,
+    metal_of,
+)
 from db.models import (
     AnalyticGroup,
     CaptureBatch,
@@ -64,63 +81,23 @@ from db.models import (
     DeclaredInputRow,
     LoadBatch,
     PlanOutputFact,
+    PlanVersion,
 )
 from db.session import get_session
 
 router = APIRouter()
 
-# --- PQ-маппинг channel → направление (PowerQuery.txt: ReplaceValue-цепочка) -----------------
-#: Соответствие направлений ФД §2. Каналы, которых нет в таблице, проходят под своим
-#: именем (правило «Казахстан, Е-ком — имена совпадают» — общий случай совпадения).
-CHANNEL_TO_DIRECTION: dict[str, str] = {
-    "ВЭД": "Клиенты ВЭД",
-    "Сетевики+ТМ": "Клиенты Сетевики",
-    "Суриков": "Клиенты ОСП",
-    "Розн": "Розница",
-    "Выст": "Остатки Выст",
-    "ОСП": "Остатки ОСП",
-    "Казахстан": "Казахстан",
-    "Е-ком": "Е-ком",
-}
+#: Селект базиса экрана — последние привязанные оперативные версии (П.2 окна 027:
+#: 5 записей для селекта — метка слепка-основы, дата, статус, комментарий, identity;
+#: реже — редкий случай, обрабатываемый перезапросом с явным basis_batch_id).
+BASIS_VERSIONS_LIMIT = 5
 
-#: Справочник направлений ответа — сам маппинг (соответствия), не перечень строк.
-DIRECTION_REFERENCE: list[dict[str, str]] = [
-    {"channel": channel, "name": name} for channel, name in CHANNEL_TO_DIRECTION.items()
-]
-
-#: Металл — производный группы (PQ: Text.Contains(Группа, "Серебро")).
-SILVER = "Серебро"
-GOLD = "Золото"
-
-#: Виды фактов экрана (ФД §2): всё, что читает витрина. `Коррект` не входит (решение
-#: 23.11 — не показывается и в ЕщеЗаяв не входит), `ОстаткиНепр`/`ОстатокПланов`/`СОстСУ` —
-#: открытые пункты ФД §9, операндами экрана не объявлены. `ЗаяУтвД` в таблице нет —
-#: производный от `ЗаяУтв` + вид договора «Д», собирается в `_fact_sums`.
-FACT_SOURCE_CODES: tuple[str, ...] = (
-    "ЗаяУтв",
-    "ЗаяНеСогл",
-    "Остатки",
-    "ФактПлан",
-    "ФактБрак",
-)
-
-#: Фиксированные параметры чтения планов: показатель «План выпуска», мера mass_g.
-INDICATOR = "План выпуска"
-PLAN_KIND_OPERATIONAL = "Оперативный"
-PLAN_KIND_ANNUAL = "Годовой"
-
-#: Селект базиса экрана — последние привязанные оперативные версии (реже — редкий
-#: случай, обрабатываемый перезапросом с явным basis_batch_id).
-BASIS_VERSIONS_LIMIT = 10
+#: Селект слепка экрана (П.5 окна 027, ФД §2 «Управление срезом»): список последних
+#: принятых `summary`-слепков с счётчиком планов, привязанных к слепку.
+CAPTURES_LIMIT = 5
 
 #: Горизонт окна: ≥1 и ≤12 (год); значение по умолчанию 4 — ФД §6.
 HORIZON_MAX = 12
-
-#: Шкала сумм: захват/входы — 3 знака (Numeric(18,3)), план-выпуск — 2 (Numeric(18,2)).
-#: Квантование ЯВНОЕ: `SUM` на SQLite не держит масштаб, а ответ обязан быть одинаковым
-#: на обоих диалектах (детерминизм повторного запроса — байт в байт).
-GRAMS_3 = Decimal("0.001")
-GRAMS_2 = Decimal("0.01")
 
 #: Сумма мер захвата. qty_pcs витрине не нужен (§3 ФД: кортеж и меры — масса).
 MASS = func.sum(CaptureRow.mass_g)
@@ -138,10 +115,6 @@ def _month_window(start: date, horizon: int) -> list[date]:
     return months
 
 
-def _metal(group_name: str) -> str:
-    return SILVER if SILVER in group_name else GOLD
-
-
 def _batch_to_jsonable(batch: LoadBatch) -> dict[str, Any]:
     return {
         "load_batch_id": batch.id,
@@ -152,6 +125,22 @@ def _batch_to_jsonable(batch: LoadBatch) -> dict[str, Any]:
         "source_file": batch.source_file,
         "capture_id": batch.capture_id,
     }
+
+
+def _version_to_jsonable(
+    batch: LoadBatch, version: PlanVersion | None
+) -> dict[str, Any]:
+    """Запись селекта базиса (П.2): метаданные версии + поля экранной записи.
+
+    `plan_status`/`plan_identity`/`plan_comment` — NULL у файловых версий (заголовка
+    экранной записи нет); селект фронта различает черновики и группирует по identity.
+    """
+    entry = _batch_to_jsonable(batch)
+    entry["plan_version_id"] = version.id if version else None
+    entry["plan_status"] = version.status if version else None
+    entry["plan_identity"] = version.plan_identity if version else None
+    entry["plan_comment"] = version.comment if version else None
+    return entry
 
 
 def _month_start(value: date) -> date:
@@ -179,6 +168,52 @@ async def _latest_snapshot(session: AsyncSession) -> CaptureBatch | None:
         .limit(1)
     )
     return result.scalar_one_or_none()
+
+
+async def _capture_list(session: AsyncSession) -> list[dict[str, Any]]:
+    """Список слепков для селекта среза (П.5): 5 последних принятых `summary`.
+
+    `plan_count` — счётчик планов, привязанных к слепку (подсветка слепков, по которым
+    сохранены планы, ФД §2): считаем `load_batch` по `capture_id` — и файловые загрузки
+    с меткой батча-основы (F18), и экранную запись версии (окно 027), которая создаёт
+    `load_batch` той же привязкой. Скрытые очисткой строки — не признак «не показывать»:
+    селект выбирает СЛЕПОК, а видимость его строк — отдельное правило `rows_are_hidden`.
+    """
+    captures = list(
+        (
+            await session.execute(
+                select(CaptureBatch)
+                .where(
+                    CaptureBatch.grain == GRAIN_SUMMARY,
+                    CaptureBatch.status == STATUS_ACCEPTED,
+                )
+                .order_by(CaptureBatch.as_of.desc(), CaptureBatch.capture_id.desc())
+                .limit(CAPTURES_LIMIT)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    counts: dict[int, int] = {}
+    if captures:
+        rows = (
+            await session.execute(
+                select(LoadBatch.capture_id, func.count())
+                .where(LoadBatch.capture_id.in_([c.capture_id for c in captures]))
+                .group_by(LoadBatch.capture_id)
+            )
+        ).all()
+        counts = {capture_id: int(total) for capture_id, total in rows}
+    return [
+        {
+            "capture_id": capture.capture_id,
+            "as_of": capture.as_of.isoformat(),
+            "row_count": capture.row_count,
+            "grain": capture.grain,
+            "plan_count": counts.get(capture.capture_id, 0),
+        }
+        for capture in captures
+    ]
 
 
 async def _fact_sums(
@@ -315,6 +350,7 @@ async def _declared_current(
         if row.period == row.request_period:
             corrections.append(
                 {
+                    "batch_id": row.batch_id,
                     "direction_code": row.direction_code,
                     "analytic_group_code": row.analytic_group_code,
                     "period": row.period.isoformat(),
@@ -324,6 +360,7 @@ async def _declared_current(
         else:
             transfers.append(
                 {
+                    "batch_id": row.batch_id,
                     "direction_code": row.direction_code,
                     "analytic_group_code": row.analytic_group_code,
                     "period": row.period.isoformat(),
@@ -437,23 +474,27 @@ async def _group_reference(
     reference = []
     for code in sorted(codes):
         name = names_from_dict.get(code) or names_from_capture.get(code) or code
-        reference.append({"code": code, "name": name, "metal": _metal(name)})
+        reference.append({"code": code, "name": name, "metal": metal_of(name)})
     return reference
 
 
 async def _basis_versions(
     session: AsyncSession,
-) -> list[LoadBatch]:
-    """Оперативные версии, привязанные к батчу выгрузки, — от свежей к старым.
+) -> list[tuple[LoadBatch, PlanVersion | None]]:
+    """Оперативные версии (пары «батч + заголовок экранной записи») — от свежей к старым.
 
     Вычищенные (rows_purged_at) не предлагаются: селект базиса обязан предлагать только
     версии, чьи строки читаются (канон planning.queries: «версия НЕПОЛНА — не отдавать»).
     Показатель не фильтруем: «Оперативный» объявлен только для «План выпуска» (FR-020).
+    Заголовок `PlanVersion` — LEFT JOIN: файловые версии его не имеют (NULL-поля статуса/
+    identity/комментария), экранные (окно 027) — имеют. П.2: список несёт метку
+    слепка-основы, дату, статус, комментарий, identity — поля для селекта базиса.
     """
     return list(
         (
             await session.execute(
-                select(LoadBatch)
+                select(LoadBatch, PlanVersion)
+                .outerjoin(PlanVersion, PlanVersion.load_batch_id == LoadBatch.id)
                 .where(
                     LoadBatch.param_plan_kind == PLAN_KIND_OPERATIONAL,
                     LoadBatch.capture_id.is_not(None),
@@ -463,37 +504,8 @@ async def _basis_versions(
                 .limit(BASIS_VERSIONS_LIMIT)
             )
         )
-        .scalars()
         .all()
     )
-
-
-async def _latest_annual_batch(session: AsyncSession) -> LoadBatch | None:
-    """Последняя годовая версия, НЕСУЩАЯ «План выпуска» (стр. 2 «Год ФП»).
-
-    Годовой файл несёт несколько показателей: последняя версия без «План выпуска»
-    строк не операнд экрана — берётся последняя, у которой строки есть (EXISTS, а не
-    JOIN — канон latest_load_batches, R6). Вычищенные версии не читаются.
-    """
-    has_indicator = (
-        select(PlanOutputFact.id)
-        .where(
-            PlanOutputFact.load_batch_id == LoadBatch.id,
-            PlanOutputFact.indicator_code == INDICATOR,
-        )
-        .exists()
-    )
-    result = await session.execute(
-        select(LoadBatch)
-        .where(
-            LoadBatch.param_plan_kind == PLAN_KIND_ANNUAL,
-            LoadBatch.rows_purged_at.is_(None),
-            has_indicator,
-        )
-        .order_by(LoadBatch.loaded_at.desc(), LoadBatch.id.desc())
-        .limit(1)
-    )
-    return result.scalar_one_or_none()
 
 
 @router.get("/release-plan", response_model=None)
@@ -507,14 +519,44 @@ async def release_plan(
     basis_batch_id: int | None = Query(
         None, ge=1, description="Явная версия базиса (оперативный план)"
     ),
+    capture_id: int | None = Query(
+        None, ge=1, description="Селект слепка-основы; по умолчанию — последний"
+    ),
 ) -> dict[str, Any]:
-    """Согласованный снимок операндов экрана «План выпуска» на окно (REQ-2)."""
+    """Согласованный снимок операндов экрана «План выпуска» на окно (REQ-2).
+
+    П.5 окна 027: `capture_id` собирает снимок от указанного слепка (селект среза
+    ФД §2); несуществующий или не-`summary` — 422. `captures` — список для селекта
+    (5 последних, с счётчиком планов слепка).
+    """
     if start is None:
         start = _month_start(date.today())
     _first_day_of_month_or_422(start, "start")
     window = _month_window(start, horizon)
 
     snapshot = await _latest_snapshot(session)
+    if capture_id is not None:
+        found = (
+            (
+                await session.execute(
+                    select(CaptureBatch).where(CaptureBatch.capture_id == capture_id)
+                )
+            )
+            .scalars()
+            .one_or_none()
+        )
+        if found is None:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"capture_id {capture_id}: слепок не найден (capture_batch)",
+            )
+        if found.grain != GRAIN_SUMMARY:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"capture_id {capture_id}: селект слепка — только зерно"
+                f" «{GRAIN_SUMMARY}», получено «{found.grain}»",
+            )
+        snapshot = found
     facts: list[dict[str, Any]] = []
     if snapshot is not None and not rows_are_hidden(snapshot):
         facts = await _fact_sums(session, snapshot.capture_id, window)
@@ -522,7 +564,7 @@ async def release_plan(
     corrections, transfers = await _declared_current(session, window)
 
     versions = await _basis_versions(session)
-    selected: LoadBatch | None = versions[0] if versions else None
+    selected: LoadBatch | None = versions[0][0] if versions else None
     if basis_batch_id is not None:
         found = (
             (
@@ -552,7 +594,7 @@ async def release_plan(
     if selected is not None and selected.rows_purged_at is None:
         basis_plan = await _plan_sums(session, selected.id, window)
 
-    annual_batch = await _latest_annual_batch(session)
+    annual_batch = await latest_annual_batch(session)
     annual_plan: list[dict[str, Any]] = []
     if annual_batch is not None:
         annual_plan = await _plan_sums(session, annual_batch.id, window)
@@ -566,6 +608,8 @@ async def release_plan(
         [*basis_plan, *annual_plan],
     )
 
+    captures = await _capture_list(session)
+
     return {
         "snapshot": (
             None
@@ -577,10 +621,11 @@ async def release_plan(
                 "grain": snapshot.grain,
             }
         ),
+        "captures": captures,
         "window": [month.isoformat() for month in window],
         "basis": {
             "selected": None if selected is None else _batch_to_jsonable(selected),
-            "versions": [_batch_to_jsonable(batch) for batch in versions],
+            "versions": [_version_to_jsonable(batch, version) for batch, version in versions],
         },
         "annual_batch": (
             None if annual_batch is None else _batch_to_jsonable(annual_batch)

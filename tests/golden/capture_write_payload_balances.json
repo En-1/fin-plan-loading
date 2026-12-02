@@ -7,6 +7,7 @@
     "checksum_qty_pcs": "9.000",
     "checksum_mass_g": "8.490",
     "checksum_mass_fine_g": null,
+    "checksum_cost_rub": null,
     "status": "accepted",
     "loaded_by": "finplan-job@karatov.co",
     "unknown_group_codes": null,
@@ -38,6 +39,7 @@
       "cw_ref": null,
       "cw_name": null,
       "plan_type_name": null,
+      "cost_rub": null,
       "grain": "balances"
     },
     {
@@ -65,6 +67,7 @@
       "cw_ref": null,
       "cw_name": null,
       "plan_type_name": null,
+      "cost_rub": null,
       "grain": "balances"
     },
     {
@@ -92,6 +95,7 @@
       "cw_ref": null,
       "cw_name": null,
       "plan_type_name": null,
+      "cost_rub": null,
       "grain": "balances"
     },
     {
@@ -119,6 +123,7 @@
       "cw_ref": null,
       "cw_name": null,
       "plan_type_name": null,
+      "cost_rub": null,
       "grain": "balances"
     }
   ]

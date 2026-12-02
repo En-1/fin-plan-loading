@@ -21,11 +21,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.capture.csv_reader import (
     COLUMNS_BALANCES,
     COLUMNS_DETAIL_EXTENDED,
+    COLUMNS_SALES,
     COLUMNS_SUMMARY_EXTENDED,
 )
 from app.capture.models import (
     GRAIN_BALANCES,
     GRAIN_DETAIL,
+    GRAIN_SALES,
     GRAIN_SUMMARY,
     STATUSES_WITHOUT_ROWS,
     decode_unknown_codes,
@@ -41,6 +43,7 @@ RESPONSE_COLUMNS_BY_GRAIN: dict[str, tuple[str, ...]] = {
     GRAIN_SUMMARY: COLUMNS_SUMMARY_EXTENDED,
     GRAIN_DETAIL: COLUMNS_DETAIL_EXTENDED,
     GRAIN_BALANCES: COLUMNS_BALANCES,
+    GRAIN_SALES: COLUMNS_SALES,
 }
 
 
@@ -212,6 +215,9 @@ def batch_to_jsonable(batch: CaptureBatch) -> dict[str, Any]:
             "qty_pcs": decimal_to_str(batch.checksum_qty_pcs),
             "mass_g": decimal_to_str(batch.checksum_mass_g),
             "mass_fine_g": decimal_to_str(batch.checksum_mass_fine_g),
+            # F20: у `sales` — заявленная сумма меры; у прочих зерён — null
+            # («мера не заявлена»), единая точка сериализации `decimal_to_str`.
+            "cost_rub": decimal_to_str(batch.checksum_cost_rub),
         },
         "status": batch.status,
         # Признак очистки строк (F8.2). `null` = строки не удалялись. Вместе со `status`

@@ -17,12 +17,13 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import func, select
 
-from app.capture.models import GRAIN_BALANCES, GRAIN_DETAIL, GRAIN_SUMMARY
+from app.capture.models import GRAIN_BALANCES, GRAIN_DETAIL, GRAIN_SALES, GRAIN_SUMMARY
 from db.models import CaptureBatch, CaptureRow
 from tests.conftest import make_token
 from tests.fixtures_capture import (
     DEFAULT_AS_OF,
     DEFAULT_FINGERPRINT,
+    cost_rub_checksum,
     gzip_bytes,
     make_capture,
     make_meta,
@@ -1067,3 +1068,361 @@ async def test_zayafakt_repeat_is_idempotent(
     assert body["capture_id"] == first.json()["capture_id"]
     assert body["row_count"] == len(rows)
     assert await _registry_state(planning_sessionmaker) == state_after_first
+
+
+# --- зерно sales (F20) --------------------------------------------------------------------
+
+
+#: Заголовок провода соседей (кейс-файл 01.12, фактический, разделитель запятая, UTF-8):
+#: 15 колонок — `mass_fine_g` присутствует и всегда пустая (wire-None, вариант (а) 01.12).
+SALES_HEADER = (
+    "period,source_code,contractor_ref,contract_type_d,channel,analytic_group_code,"
+    "analytic_group_name,dept_group,nomenclature_ref,series_ref,use_flag,qty_pcs,mass_g,"
+    "mass_fine_g,cost_rub"
+)
+
+#: Кейс-строки K1–K6 из кейс-файла соседей (`docs/task-specs/sales-capture-edge-cases.md`,
+#: живой прогон 1.12 18:39) — ДОСЛОВНО, включая вторую строку K1 и строку K2 с пустой
+#: `cost_rub`: приёмник тестируется на правилах соседей, не на нашей интерпретации.
+SALES_CASE_LINES = (
+    # K1 — отрицательная строка-возврат (нетто-семантика; живых строк класса 445)
+    "2026-11-01,Продажи,83e900155d04190f11ebd570f86c5a0b,0,ОСП,00001,Бриллианты,"
+    "Остатки ОСП,b8c73cecef5d465311ef8fa6350e7332,b8b83cecef5d465311efb1573559c9b5,"
+    "1,-1.000,-3.810,,-54155.980",
+    "2026-11-01,Продажи,86e90015176c443711e0e83daabaed5d,0,ОСП,00005,Цепи,"
+    "СУ,b1320015176c470511de6a0a07411ce0,b8cb3cecef5d465311efe947309c901a,"
+    "1,-1.000,-4.810,,-38677.070",
+    # K2 — NULL `cost_rub` («мера не объявлена для строки»; живой слепок 10:07 имел 92)
+    "2026-11-01,Продажи,83e900155d04190f11ebd570f86c5a0b,0,ОСП,00001,Бриллианты,"
+    "Остатки ОСП,b8c73cecef5d465311ef8fa6350e7332,b8b83cecef5d465311efb1573559c9b5,"
+    "1,-1.000,-3.810,,",
+    # K3 — ветка 2/3 (Е-ком / Розница) с реальным контрагентом
+    "2026-11-01,Продажи,a2d90cc47a4d832911ea52fe3ad54853,0,,00001,Бриллианты,"
+    ",94290025904c71d711e4e82cf290cd55,b2eeb83fd21b9ded11f17c4c7f685444,"
+    "1,1.000,0.290,,14758.000",
+    # K4 — ветка 4: контрагент = ref группы «Интернет покупатели» (230 строк)
+    "2026-11-01,Продажи,a3c247a0d6b3b79e40993d6ba56a9e69,0,,00001,Бриллианты,"
+    ",83f000155d04191711ec86491263c27e,b8b43cecef5d465311ee7f9febcab2fb,"
+    "1,1.000,2.780,,78749.000",
+    # K5 — сентинел `contractor_ref` (32 нуля) + сентинел-группа '00000' (10 795 строк)
+    "2026-11-01,Продажи,00000000000000000000000000000000,0,,00000,00000,"
+    ",83ca0015176c470511ded37ce21e8106,83ed00155d04191011ec415eac8a849a,"
+    "1,1.000,1.000,,2200.000",
+    # K6 — `mass_g` ≠ `qty_pcs` × Вес серии: мера документа как есть (1 108 строк)
+    "2026-11-01,Продажи,00000000000000000000000000000000,0,,00000,00000,"
+    ",b8cc3cecef5d465311eff9c837b05c1a,b8cd3cecef5d465311f02feefc3a1c8e,"
+    "1,1.000,1.000,,4850.000",
+)
+
+#: Мета-счётчики соседей (ТЗ, «Мета хранится как прислана»): `null_rub_rows` — их
+#: диагностика, сервис не интерпретирует и не валидирует.
+SALES_DIAGNOSTICS = {
+    "sources": [{"code": "Продажи", "vintage": "2026-12-01T18:39:11", "class": "snapshot"}],
+    "null_rub_rows": 1,
+}
+
+
+def _sales_case_rows() -> list[dict[str, str]]:
+    """Кейс-строки в строковых словарях — по заголовку провода соседей, без мутаций."""
+    columns = SALES_HEADER.split(",")
+    return [dict(zip(columns, line.split(","), strict=True)) for line in SALES_CASE_LINES]
+
+
+def _sales_case_publication() -> tuple[str, bytes, list[dict[str, str]]]:
+    """Публикация из кейс-строк: мета строится ПО строкам (согласована по построению).
+
+    Счётчик `null_rub_rows` едет в `source_diagnostics` — как у соседей: произвольный
+    JSON, хранимый как есть.
+    """
+    from tests.fixtures_capture import checksums
+
+    rows = _sales_case_rows()
+    qty, mass = checksums(rows)
+    meta = {
+        "as_of": "2026-12-01T18:39:11.000000",
+        "grain": GRAIN_SALES,
+        "fingerprint": "5a20" + "0" * 60,
+        "row_count": len(rows),
+        "checksums": {
+            "qty_pcs": str(qty),
+            "mass_g": str(mass),
+            "cost_rub": str(cost_rub_checksum(rows)),
+        },
+        "source_diagnostics": SALES_DIAGNOSTICS,
+    }
+    csv_text = SALES_HEADER + "\n" + "\n".join(SALES_CASE_LINES) + "\n"
+    return json.dumps(meta, ensure_ascii=False), gzip_bytes(csv_text), rows
+
+
+async def test_sales_capture_is_published(planning_client, auth_headers) -> None:
+    """SC-001: полный путь публикации sales; Σ`cost_rub` обязательна числом, Σ`mass_fine_g`
+    — NULL (wire-None, ровно как balances)."""
+    meta_json, rows_gz, rows = make_capture(7, GRAIN_SALES)
+
+    response = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["created"] is True
+    assert body["grain"] == GRAIN_SALES
+    assert body["status"] == "accepted"
+    assert body["row_count"] == 7
+    assert Decimal(body["checksums"]["qty_pcs"]) == sum(Decimal(r["qty_pcs"]) for r in rows)
+    assert Decimal(body["checksums"]["mass_g"]) == sum(Decimal(r["mass_g"]) for r in rows)
+    assert Decimal(body["checksums"]["cost_rub"]) == cost_rub_checksum(rows)
+    assert body["checksums"]["mass_fine_g"] is None
+    assert body["unknown_analytic_group_codes"] == []
+
+
+async def test_sales_case_lines_are_published_verbatim(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """REQ-9: кейс-строки K1–K6 соседей — дословно (raw-провода, включая вторую строку K1
+    и строку K2 с пустой `cost_rub`): 201/accepted, строки в БД с их семантикой, чтение API
+    несёт новые колонки (критерий соседей №3 «чтение их средствами без отдельной ветки»)."""
+    meta_json, rows_gz, rows = _sales_case_publication()
+
+    response = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["status"] == "accepted"
+    assert body["row_count"] == len(rows) == 7
+    assert Decimal(body["checksums"]["qty_pcs"]) == sum(Decimal(r["qty_pcs"]) for r in rows)
+    assert Decimal(body["checksums"]["mass_g"]) == sum(Decimal(r["mass_g"]) for r in rows)
+    assert Decimal(body["checksums"]["cost_rub"]) == cost_rub_checksum(rows)
+    # Сентинел-группа K5/K6 — код вне зеркала: принят и раскрыт, не блокирует приём
+    assert body["unknown_analytic_group_codes"] == ["00000"]
+    capture_id = body["capture_id"]
+
+    # Мета соседей хранится как прислана: счётчик NULL-руб не валидируется (K2) —
+    # проверяется чтением (сводка версии отдаёт диагностику в исходном виде)
+    summary = await planning_client.get(
+        f"{BATCHES_URL}?grain={GRAIN_SALES}&limit=1", headers=auth_headers
+    )
+    assert summary.status_code == 200
+    assert summary.json()["items"][0]["source_diagnostics"] == SALES_DIAGNOSTICS
+
+    async with planning_sessionmaker() as session:
+        stored = (
+            await session.execute(
+                select(
+                    CaptureRow.qty_pcs,
+                    CaptureRow.mass_g,
+                    CaptureRow.cost_rub,
+                    CaptureRow.contractor_ref,
+                    CaptureRow.channel,
+                    CaptureRow.dept_group,
+                )
+                .where(CaptureRow.capture_id == capture_id)
+                .order_by(CaptureRow.row_no)
+            )
+        ).all()
+    assert len(stored) == 7
+    # K1/K1-2 — отрицательные меры приняты (нетто), в Σ входят со знаком
+    assert Decimal(stored[0][0]) == Decimal("-1.000")
+    assert Decimal(stored[0][1]) == Decimal("-3.810")
+    assert Decimal(stored[1][2]) == Decimal("-38677.07")
+    # K2 — NULL руб (мера не объявлена для строки), НЕ ноль
+    assert stored[2][2] is None
+    # K3/K4 — channel/dept_group NULL по построению источника (ветки 2–4)
+    assert stored[3][4] is None and stored[3][5] is None
+    # K5/K6 — сентинел контрагента: 16 нулевых байт (значение, не отсутствие)
+    assert stored[5][3] == bytes(16)
+    assert stored[6][3] == bytes(16)
+    # K1 — контрагент распарсен в 16 байт
+    assert stored[0][3] == bytes.fromhex("83e900155d04190f11ebd570f86c5a0b")
+
+    read = await planning_client.get(
+        f"{ROWS_URL}?capture_id={capture_id}", headers=auth_headers
+    )
+    assert read.status_code == 200
+    items = read.json()["items"]
+    assert len(items) == 7
+    # Новые колонки в чтении API — единый кодовый путь, без отдельной sales-ветки
+    for row, item in zip(rows, items, strict=True):
+        assert item["contractor_ref"] == row["contractor_ref"].lower()
+        assert Decimal(item["qty_pcs"]) == Decimal(row["qty_pcs"])
+        assert Decimal(item["mass_g"]) == Decimal(row["mass_g"])
+        assert item["dept_group"] == (row["dept_group"] or None)
+        assert item["channel"] == (row["channel"] or None)
+        assert item["mass_fine_g"] is None
+        if row["cost_rub"]:
+            assert Decimal(item["cost_rub"]) == Decimal(row["cost_rub"])
+        else:
+            assert item["cost_rub"] is None
+
+
+async def test_sales_repeat_is_idempotent(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Ежедневный поезд соседей ходит одним составом: повтор — та же версия, регистр не растёт."""
+    meta_json, rows_gz, _ = _sales_case_publication()
+    first = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+    assert first.status_code == 201
+    state_after_first = await _registry_state(planning_sessionmaker)
+
+    repeat = await _publish(planning_client, auth_headers, meta_json, rows_gz)
+
+    assert repeat.status_code == 200
+    body = repeat.json()
+    assert body["created"] is False
+    assert body["capture_id"] == first.json()["capture_id"]
+    assert await _registry_state(planning_sessionmaker) == state_after_first
+
+
+async def test_sales_negative_measures_stay_rejected_for_other_grains(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """REQ-2 (регресс): знак расшарен ТОЛЬКО sales — отрицательная мера у summary — 422,
+    регистр нетронут (K1 у НЕ-sales)."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3, GRAIN_SUMMARY)
+    rows[0]["mass_g"] = "-3.810"
+    meta = make_meta(rows, GRAIN_SUMMARY)
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)),
+    )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["error"] == "row_invalid"
+    assert detail["column"] == "mass_g"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_sales_rejects_header_with_extra_column(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Лишняя колонка заголовка — чужой заголовок, ровно как у balances."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3, GRAIN_SALES)
+    meta = make_meta(rows, GRAIN_SALES)
+    header = ["period", "source_code", "channel"] + [
+        c for c in SALES_HEADER.split(",") if c not in ("period", "source_code")
+    ]
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SALES, header=header)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "header_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_sales_cost_rub_mutation_is_a_checksum_defect(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Мутация эталона (T015): ячейка рубля изменена — Σ`cost_rub` расходится, 422."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(6, GRAIN_SALES)
+    meta = make_meta(rows, GRAIN_SALES)
+    rows[0]["cost_rub"] = str(Decimal(rows[0]["cost_rub"]) + Decimal("1.00"))
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SALES)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "checksum_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_sales_missing_cost_rub_key_is_a_checksum_defect(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """REQ-5: мера зерном ЗАЯВЛЕНА — ключ `cost_rub` в checksums обязателен; его отсутствие
+    (None против фактического нуля-в-шкале) — структурный дефект, не «легаси-заголовок»."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3, GRAIN_SALES)
+    meta = make_meta(rows, GRAIN_SALES)
+    del meta["checksums"]["cost_rub"]
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SALES)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "checksum_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_sales_declared_cost_rub_key_at_other_grains_is_a_checksum_defect(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """REQ-5 (зеркало balances): у НЕ-sales мера не заявлена — присланный ключ `cost_rub`
+    ловится сверкой (заявлено число против фактического None)."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3, GRAIN_SUMMARY)
+    meta = make_meta(rows, GRAIN_SUMMARY)
+    meta["checksums"]["cost_rub"] = "0.00"
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SUMMARY)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "checksum_mismatch"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_sales_non_empty_mass_fine_cell_is_rejected(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """Wire-None (вариант (а) 01.12): НЕ-пустая `mass_fine_g` у sales — бито у источника,
+    422 с координатами; регистр нетронут."""
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3, GRAIN_SALES)
+    rows[2]["mass_fine_g"] = "0.000"
+    meta = make_meta(rows, GRAIN_SALES)
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SALES)),
+    )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["error"] == "row_invalid"
+    assert detail["row"] == 3
+    assert detail["column"] == "mass_fine_g"
+    assert await _registry_state(planning_sessionmaker) == before
+
+
+async def test_sales_grain_literal_is_case_sensitive(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    before = await _registry_state(planning_sessionmaker)
+    rows = make_rows(3, GRAIN_SALES)
+    meta = make_meta(rows, GRAIN_SALES)
+    meta["grain"] = "Sales"
+
+    response = await _publish(
+        planning_client,
+        auth_headers,
+        json.dumps(meta),
+        gzip_bytes(rows_to_csv(rows, GRAIN_SALES)),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "meta_invalid"
+    assert await _registry_state(planning_sessionmaker) == before

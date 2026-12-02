@@ -558,7 +558,7 @@ async def test_balances_limit_is_counted_independently(
 
     report = await _run(planning_client, auth_headers, confirm=True)
 
-    assert report["limits"] == {"summary": 60, "detail": 6, "balances": 6}
+    assert report["limits"] == {"summary": 60, "detail": 6, "balances": 6, "sales": 4}
     assert {item["grain"] for item in report["items"]} == {GRAIN_BALANCES}
     assert report["versions_purged"] == 2  # 8 версий − лимит 6
     rows_after = await _rows_by_version(session)

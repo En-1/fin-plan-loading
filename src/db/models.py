@@ -617,6 +617,10 @@ class CaptureBatch(Base):
     #: «чистого металла нет»); иначе — сумма построчных значений, включая заполненные нулями
     #: (см. ADR-0006 и research.md фичи 016).
     checksum_mass_fine_g: Mapped[Decimal | None] = mapped_column(Numeric(28, 3), nullable=True)
+    #: Сумма рублей (F20): мера `cost_rub` объявлена только для зерна `sales`, поэтому у
+    #: версий прочих зерн — NULL («мера не заявлена»), а не ноль. Шкала 2 знака — шкала
+    #: меры; разрядность 28 — как у прочих контрольных сумм, до 150 тыс. слагаемых.
+    checksum_cost_rub: Mapped[Decimal | None] = mapped_column(Numeric(28, 2), nullable=True)
     #: Де-факто всегда `accepted`: неуспешная публикация записи НЕ создаёт (критерий
     #: «после отказа — ноль записей» понимается буквально). Колонка — поле аудита,
     #: требуемое принципом III, и точка расширения под жизненный цикл версии (F8.2).
@@ -723,6 +727,15 @@ class CaptureRow(Base):
     wh_type: Mapped[str | None] = mapped_column(Unicode(30), nullable=True)
     wh_type_rest: Mapped[str | None] = mapped_column(Unicode(30), nullable=True)
 
+    # --- только `sales` (F20, контракт владельца §4.7) --------------------------------
+    # `contractor_ref` — собственная ссылка зерна: пустой контрагент передаётся СЕНТИНЕЛОМ
+    # 16 нулевых байт (розница с анонимным покупателем, K5), NULL означает «строка другого
+    # зерна» — то же правило, что у balances-блока. `dept_group` — NULL по построению
+    # источника (ветки 2–4). `cost_rub` — NULL «мера не объявлена для строки» (K2), не ноль.
+    contractor_ref: Mapped[bytes | None] = mapped_column(_ref_type(), nullable=True)
+    dept_group: Mapped[str | None] = mapped_column(Unicode(30), nullable=True)
+    cost_rub: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+
     # --- только `detail` (контракт владельца §4.2) ----------------------------------
     # Пустая ссылка приходит как 16 НУЛЕВЫХ БАЙТ, а не как отсутствие значения
     # (конвенция 1С): NULL здесь означает «строка суточной гранулярности, поля нет».
@@ -756,11 +769,17 @@ class CaptureRow(Base):
         # (постановка §4.4). WITH CHECK на MS SQL валидирует и уже лежащие строки.
         # F17.1: у balances `wh_type` больше НЕ обязателен — NULL по построению источника
         # (ТЗ соседей §13); текст синхронен миграции 0012 (тест сведения литералов).
+        # F20: три новые колонки у строк ЧУЖИХ зерён — NULL (инвариант аддитивности),
+        # у `sales` `contractor_ref` заполнен (сентинел 16 нулей допускается — это
+        # значение, а не отсутствие), `dept_group`/`cost_rub` — NULL допустимы
+        # (NULL-семантика источника); текст синхронен миграции 0017 тройной сверкой.
         CheckConstraint(
             "(grain = 'summary' AND request_ref IS NULL AND plan_ref IS NULL"
-            " AND cw_ref IS NULL AND nomenclature_ref IS NULL)"
+            " AND cw_ref IS NULL AND nomenclature_ref IS NULL"
+            " AND contractor_ref IS NULL AND dept_group IS NULL AND cost_rub IS NULL)"
             " OR (grain = 'detail' AND request_ref IS NOT NULL AND plan_ref IS NOT NULL"
-            " AND cw_ref IS NOT NULL AND nomenclature_ref IS NOT NULL)"
+            " AND cw_ref IS NOT NULL AND nomenclature_ref IS NOT NULL"
+            " AND contractor_ref IS NULL AND dept_group IS NULL AND cost_rub IS NULL)"
             " OR (grain = 'balances'"
             " AND channel IS NULL AND analytic_group_code IS NULL"
             " AND analytic_group_name IS NULL AND mass_fine_g IS NULL"
@@ -768,7 +787,16 @@ class CaptureRow(Base):
             " AND plan_name IS NULL AND cw_ref IS NULL AND cw_name IS NULL"
             " AND plan_type_name IS NULL AND nomenclature_ref IS NOT NULL"
             " AND series_ref IS NOT NULL AND warehouse_ref IS NOT NULL"
-            " AND warehouse_rest_ref IS NOT NULL)",
+            " AND warehouse_rest_ref IS NOT NULL"
+            " AND contractor_ref IS NULL AND dept_group IS NULL AND cost_rub IS NULL)"
+            " OR (grain = 'sales'"
+            " AND request_ref IS NULL AND request_name IS NULL"
+            " AND plan_ref IS NULL AND plan_name IS NULL"
+            " AND cw_ref IS NULL AND cw_name IS NULL AND plan_type_name IS NULL"
+            " AND warehouse_ref IS NULL AND warehouse_rest_ref IS NULL"
+            " AND wh_type IS NULL AND wh_type_rest IS NULL AND mass_fine_g IS NULL"
+            " AND contractor_ref IS NOT NULL"
+            " AND nomenclature_ref IS NOT NULL AND series_ref IS NOT NULL)",
             name="ck_capture_row_grain_matches_references",
         ),
     )
@@ -811,10 +839,12 @@ class CapturePurgeRun(Base):
     #: Фактически применённые лимиты. NULL для `delete_version`: там правила нет, есть
     #: решение человека по конкретному идентификатору. `balances_limit` появился позже
     #: остальных (миграция 0014): NULL у прогонов до Ш6.2 — это «правило balances ещё
-    #: не фиксировалось», а не «фиксировалось пустым».
+    #: не фиксировалось», а не «фиксировалось пустым». `sales_limit` — с миграции 0017
+    #: (F20): NULL у прогонов до F20 — та же семантика «правило ещё не фиксировалось».
     summary_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     detail_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     balances_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sales_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     chunk_rows: Mapped[int] = mapped_column(Integer, nullable=False)
     #: Итоги. NULL до финализации — вместе с `finished_at`.
     versions_purged: Mapped[int | None] = mapped_column(Integer, nullable=True)

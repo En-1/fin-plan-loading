@@ -65,7 +65,7 @@ log = logging.getLogger("fin_plan.capture")
 
 router = APIRouter()
 
-GrainParam = Query(None, description="Гранулярность: summary, detail или balances")
+GrainParam = Query(None, description="Гранулярность: summary, detail, balances или sales")
 
 #: Предел части `meta`. Она читается в память целиком (в отличие от `rows`), поэтому предел
 #: обязателен; по контракту это несколько килобайт JSON, здесь запас на порядки.
@@ -98,6 +98,7 @@ def _accepted_to_jsonable(result: CaptureAccepted) -> dict[str, Any]:
             "qty_pcs": str(result.checksum_qty_pcs),
             "mass_g": str(result.checksum_mass_g),
             "mass_fine_g": decimal_to_str(result.checksum_mass_fine_g),
+            "cost_rub": decimal_to_str(result.checksum_cost_rub),
         },
         "status": result.status,
         "loaded_at": result.loaded_at.isoformat(),
@@ -330,6 +331,7 @@ class RetentionRequest(BaseModel):
     summary_limit: StrictInt | None = None
     detail_limit: StrictInt | None = None
     balances_limit: StrictInt | None = None
+    sales_limit: StrictInt | None = None
     chunk_rows: StrictInt | None = None
     confirm: StrictBool = False
 
@@ -358,6 +360,7 @@ def _outcome_to_jsonable(outcome: PurgeOutcome) -> dict[str, Any]:
             "summary": outcome.summary_limit,
             "detail": outcome.detail_limit,
             "balances": outcome.balances_limit,
+            "sales": outcome.sales_limit,
         }
     return body
 
@@ -429,6 +432,9 @@ async def run_retention(
             balances_limit=params.balances_limit
             if params.balances_limit is not None
             else settings.capture_retention_balances_limit,
+            sales_limit=params.sales_limit
+            if params.sales_limit is not None
+            else settings.capture_retention_sales_limit,
             chunk_rows=params.chunk_rows
             if params.chunk_rows is not None
             else settings.capture_purge_chunk_rows,

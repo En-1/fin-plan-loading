@@ -5,7 +5,8 @@
 прочие требования ветки `balances` — без изменений), `upgrade → downgrade → upgrade` на
 непустых таблицах, отказ отката ДО изменения схемы при живых NULL-строках (принцип III),
 компиляция DDL/CHECK под целевой диалект (SQLite его не воспроизводит) и сведение литералов
-CHECK `db.models` ↔ миграция ↔ прежняя ревизия (грабля F8.3).
+CHECK миграция ↔ прежняя ревизия (грабля F8.3; сверка с моделями живёт у головной ревизии —
+`test_migration_0017_capture_sales.py`).
 """
 from __future__ import annotations
 
@@ -18,11 +19,9 @@ import pytest
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import CheckConstraint, create_engine, text
+from sqlalchemy import create_engine, text
 from sqlalchemy.dialects import mssql
 from sqlalchemy.exc import IntegrityError
-
-from db.models import CaptureRow
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VERSIONS_DIR = REPO_ROOT / "migrations" / "versions"
@@ -294,29 +293,11 @@ def test_replacement_ddl_compiles_under_mssql_dialect() -> None:
         assert CHECK_CONSTRAINT_NAME in compiled
 
 
-# --- сведение литералов (грабля F8.3: models ↔ миграция ↔ прежняя ревизия) ---------------
-
-
-def _models_check_text() -> str:
-    constraint = next(
-        c
-        for c in CaptureRow.__table__.constraints
-        if isinstance(c, CheckConstraint) and c.name == CHECK_CONSTRAINT_NAME
-    )
-    return str(constraint.sqltext)
-
-
-def test_check_literal_matches_models() -> None:
-    """`db.models` и миграция обязаны нести ОДИН текст инварианта: модель строит схему
-    тестов, миграция — схему боевой БД; расхождение ловится только здесь."""
-    assert _models_check_text() == MIGRATION_0012.CHECK_CONDITION
-
-
-def test_models_check_compiles_under_mssql_dialect() -> None:
-    ddl = str(
-        sa.schema.CreateTable(CaptureRow.__table__).compile(dialect=mssql.dialect())
-    )
-    assert MIGRATION_0012.CHECK_CONDITION in ddl
+# --- сведение литералов (грабля F8.3: миграция ↔ прежняя ревизия) -------------------------
+# Сверка «models == литерал ГОЛОВНОЙ ревизии» переехала в `test_migration_0017_capture_
+# sales.py` (F20): владелец инварианта — головная ревизия, тест, пиннящий модели на
+# ревизию 0012, краснел бы от каждой следующей замены CHECK (грабля «схема миграции vs
+# модели ЦЕЛИКОМ», pitfalls). Здесь остаётся сверка самой 0012 с её предком.
 
 
 def test_downgrade_literal_is_verbatim_0011() -> None:

@@ -98,6 +98,7 @@ async def test_run_records_applied_rule_by_value(planning_client, auth_headers, 
 
     `balances_limit` — с Ш6.2 (бэклог 017): журнал отвечает «каким правилом сработал
     прогон» и для третьей гранулярности, а не только в HTTP-ответе момента.
+    `sales_limit` — с F20 (миграция 0017): та же гарантия для четвёртой.
     """
     await seed_versions(session, 4, GRAIN_SUMMARY, rows_each=4)
 
@@ -108,16 +109,24 @@ async def test_run_records_applied_rule_by_value(planning_client, auth_headers, 
             "summary_limit": 2,
             "detail_limit": 1,
             "balances_limit": 4,
+            "sales_limit": 3,
             "chunk_rows": 7,
             "confirm": True,
         },
     )
 
     run = (await _runs(session))[0]
-    assert (run.summary_limit, run.detail_limit, run.balances_limit, run.chunk_rows) == (
+    assert (
+        run.summary_limit,
+        run.detail_limit,
+        run.balances_limit,
+        run.sales_limit,
+        run.chunk_rows,
+    ) == (
         2,
         1,
         4,
+        3,
         7,
     )
     assert run.requested_by == "user@karatov.co", "автор — из токена, не из запроса"

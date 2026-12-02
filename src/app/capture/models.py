@@ -33,7 +33,11 @@ log = logging.getLogger("fin_plan.capture.models")
 GRAIN_SUMMARY = "summary"
 GRAIN_DETAIL = "detail"
 GRAIN_BALANCES = "balances"
-GRAINS: tuple[str, ...] = (GRAIN_SUMMARY, GRAIN_DETAIL, GRAIN_BALANCES)
+#: Ежедневный слепок факта продаж соседей (F20, домен 2/Э4): нетто-семантика (возвраты —
+#: отрицательные строки), период — бакет месяца (day=1), мера `cost_rub` (18,2) с
+#: NULL-семантикой «мера не объявлена для строки».
+GRAIN_SALES = "sales"
+GRAINS: tuple[str, ...] = (GRAIN_SUMMARY, GRAIN_DETAIL, GRAIN_BALANCES, GRAIN_SALES)
 
 #: Единственный статус, попадающий в регистр ПРИ ПУБЛИКАЦИИ: неуспешная публикация записи
 #: не создаёт (критерий приёмки «после отказа — ноль записей» понимается буквально).
@@ -212,6 +216,10 @@ class CaptureMeta:
     #: (payload до расширения контракта); иначе — заявленная сумма (см. `_parse_optional_
     #: checksum`, ADR-0006).
     checksum_mass_fine_g: Decimal | None
+    #: Сумма рублей (F20). `None` — ключ `cost_rub` в `meta.checksums` не заявлен; для зерна
+    #: `sales` заявленная сумма ОБЯЗАТЕЛЬНА (сверка в `writer._verify_structure` ловит
+    #: отсутствие как `checksum_mismatch`), у прочих зерн ключа быть не должно.
+    checksum_cost_rub: Decimal | None
     #: Диагностика источников владельца КАК ПРИСЛАНА. Сервис её не интерпретирует:
     #: состав метрик принадлежит владельцу и уточняется им (решение /speckit-clarify).
     source_diagnostics: dict[str, Any] | None = None
@@ -241,6 +249,9 @@ class CaptureAccepted:
     checksum_qty_pcs: Decimal
     checksum_mass_g: Decimal
     checksum_mass_fine_g: Decimal | None
+    #: Сумма рублей версии (F20): заполнена только у `sales` (`cost_rub` объявлена
+    #: только на этом зерне); у прочих зерн — NULL, как «мера не объявлена».
+    checksum_cost_rub: Decimal | None
     status: str
     loaded_at: datetime
     loaded_by: str
@@ -380,6 +391,7 @@ class PurgePlan:
     summary_limit: int | None = None
     detail_limit: int | None = None
     balances_limit: int | None = None
+    sales_limit: int | None = None
 
     @property
     def actionable(self) -> tuple[PurgeCandidate, ...]:
@@ -422,6 +434,7 @@ class PurgeOutcome:
     summary_limit: int | None = None
     detail_limit: int | None = None
     balances_limit: int | None = None
+    sales_limit: int | None = None
 
     @property
     def versions_purged(self) -> int:
@@ -451,6 +464,7 @@ def validate_purge_params(
     summary_limit: int | None = None,
     detail_limit: int | None = None,
     balances_limit: int | None = None,
+    sales_limit: int | None = None,
 ) -> None:
     """Проверить параметры прогона. Лимит меньше единицы — дефект запроса, а не «удалить всё».
 
@@ -472,6 +486,7 @@ def validate_purge_params(
         ("summary_limit", summary_limit),
         ("detail_limit", detail_limit),
         ("balances_limit", balances_limit),
+        ("sales_limit", sales_limit),
     ):
         if value is None:
             continue
@@ -557,6 +572,7 @@ def parse_capture_meta(raw: str | bytes) -> CaptureMeta:
         checksum_qty_pcs=_parse_checksum(checksums, "qty_pcs"),
         checksum_mass_g=_parse_checksum(checksums, "mass_g"),
         checksum_mass_fine_g=_parse_optional_checksum(checksums, "mass_fine_g"),
+        checksum_cost_rub=_parse_optional_checksum(checksums, "cost_rub"),
         source_diagnostics=diagnostics,
     )
 

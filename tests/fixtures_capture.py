@@ -16,8 +16,14 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from app.capture.csv_reader import COLUMNS_BALANCES, COLUMNS_BY_GRAIN
-from app.capture.models import GRAIN_BALANCES, GRAIN_DETAIL, GRAIN_SUMMARY, STATUS_ACCEPTED
+from app.capture.csv_reader import COLUMNS_BALANCES, COLUMNS_BY_GRAIN, COLUMNS_SALES
+from app.capture.models import (
+    GRAIN_BALANCES,
+    GRAIN_DETAIL,
+    GRAIN_SALES,
+    GRAIN_SUMMARY,
+    STATUS_ACCEPTED,
+)
 
 EMPTY_REF = "0" * 32
 
@@ -50,6 +56,10 @@ KNOWN_GROUP_CODES = tuple(f"{i:05d}" for i in range(1, 11))
 #: Три источника и две классификации зерна `balances` (контракт владельца §4.6, F17).
 BALANCES_SOURCE_CODES = ("Ост", "Пути", "Резерв")
 WH_TYPES = ("Оптовое подразделение", "Розничное подразделение", "Резервный склад")
+
+#: Источник №9 «Продажи» (F20, зерно `sales`): перечнем значений не валидируется —
+#: проходит общим правилом «непустой ≤ 20» (§3.3 контракта), запись документарная (§7).
+SALES_SOURCE_CODE = "Продажи"
 
 DEFAULT_AS_OF = datetime(2026, 8, 14, 9, 0, 42, 123456)
 DEFAULT_FINGERPRINT = "3f8a" + "0" * 60
@@ -85,6 +95,35 @@ def make_row(
             "qty_pcs": f"{row_no % 97 + 1}.000",
             "mass_g": "0.000" if row_no % 4 == 0 else f"{(row_no % 89 + 1)}.{row_no % 1000:03d}",
             "mass_fine_g": "",
+        }
+        values.update(overrides)
+        return values
+    if grain == GRAIN_SALES:
+        # Зерно sales (F20): 15 колонок провода; `mass_fine_g` ПУСТАЯ всегда — wire-None
+        # «мера не объявлена» (вариант (а) 01.12), ровно как у balances. Нетто-семантика:
+        # каждая 11-я строка — возврат/корректировка с ОТРИЦАТЕЛЬНЫМИ мерами (K1);
+        # каждая 3-я — ветки 2–4 с NULL `channel`/`dept_group` (K3–K5); каждая 4-я —
+        # NULL `cost_rub` «мера не объявлена для строки» (K2); каждая 7-я — сентинел
+        # контрагента 32 нуля (K5, розница с анонимным покупателем).
+        returns = row_no % 11 == 0
+        sign = "-" if returns else ""
+        branch = row_no % 3 == 0
+        values: dict[str, str] = {
+            "period": f"2026-{month:02d}-01",
+            "source_code": SALES_SOURCE_CODE,
+            "contractor_ref": EMPTY_REF if row_no % 7 == 0 else f"{row_no + 9:032x}",
+            "contract_type_d": "1" if row_no % 5 == 0 else "0",
+            "channel": "" if branch else "ОСП",
+            "analytic_group_code": KNOWN_GROUP_CODES[row_no % len(KNOWN_GROUP_CODES)],
+            "analytic_group_name": f"Группа {row_no % len(KNOWN_GROUP_CODES) + 1}",
+            "dept_group": "" if branch else "СУ",
+            "nomenclature_ref": f"{row_no + 3:032x}",
+            "series_ref": f"{row_no:032x}",
+            "use_flag": "0" if row_no % 17 == 0 else "1",
+            "qty_pcs": f"{sign}{row_no % 97 + 1}.000",
+            "mass_g": f"{sign}{(row_no % 89 + 1)}.{row_no % 1000:03d}",
+            "mass_fine_g": "",
+            "cost_rub": "" if row_no % 4 == 0 else f"{sign}{row_no % 900 + 100}.{row_no % 100:02d}",
         }
         values.update(overrides)
         return values
@@ -170,6 +209,21 @@ def mass_fine_checksum(rows: list[dict[str, str]]) -> Decimal:
     )
 
 
+def cost_rub_checksum(rows: list[dict[str, str]]) -> Decimal:
+    """Σ`cost_rub` (F20) — сумма непустых ячеек, квантованная к 2 знакам.
+
+    NULL-строки рубля (K2: «мера не объявлена для строки») в сумму НЕ входят — зеркалит
+    аккумулятор приёмника. Квантование явное (`Decimal("0.00")`, не `Decimal(0)`): у зерна
+    `sales` мера заявлена всегда, и «все ячейки пустые» обязано давать заявленный ноль
+    `0.00`, а не голый scale-0, — сверка `_verify_structure` числовая и форму пропустила бы,
+    но эталон должен совпадать с тем, что присылал бы настоящий клиент.
+    """
+    return sum(
+        (Decimal(row["cost_rub"]) for row in rows if row.get("cost_rub")),
+        Decimal("0.00"),
+    )
+
+
 def make_meta(
     rows: list[dict[str, str]],
     grain: str = GRAIN_SUMMARY,
@@ -196,6 +250,11 @@ def make_meta(
     }
     if mass_fine:
         meta["checksums"]["mass_fine_g"] = str(mass_fine_checksum(rows))
+    if grain == GRAIN_SALES:
+        # F20: мера заявлена только зерном `sales` — ключ `cost_rub` в checksums
+        # ОБЯЗАТЕЛЕН (REQ-5); тесты «мутация/отсутствие ключа» ломают это явно через
+        # meta_overrides, не флагом.
+        meta["checksums"]["cost_rub"] = str(cost_rub_checksum(rows))
     if source_diagnostics is not None:
         meta["source_diagnostics"] = source_diagnostics
     meta.update(overrides)
@@ -223,7 +282,9 @@ def make_capture(
     rows = make_rows(count, grain, mass_fine=mass_fine)
     # У balances (F17) мера не объявлена вовсе: meta не несёт ключа, заголовок всегда
     # фиксированный 13-колоночный — аргумент `mass_fine` для этого зерна не действует.
-    effective_mass_fine = mass_fine and grain != GRAIN_BALANCES
+    # У sales (F20) — то же wire-None: заголовок фиксированный 15-колоночный, `mass_fine`
+    # не действует, но meta несёт ОБЯЗАТЕЛЬНЫЙ ключ `cost_rub` (заявленная мера зерна).
+    effective_mass_fine = mass_fine and grain not in (GRAIN_BALANCES, GRAIN_SALES)
     meta = make_meta(
         rows,
         grain,
@@ -236,6 +297,8 @@ def make_capture(
     header = None
     if grain == GRAIN_BALANCES:
         header = list(COLUMNS_BALANCES)
+    elif grain == GRAIN_SALES:
+        header = list(COLUMNS_SALES)
     elif mass_fine:
         header = list(
             COLUMNS_SUMMARY_EXTENDED if grain == GRAIN_SUMMARY else COLUMNS_DETAIL_EXTENDED
@@ -286,6 +349,11 @@ async def seed_versions(
     checksum_mass_fine_g = (
         None if mass_fine_g_each is None else Decimal(rows_each) * mass_fine_g_each
     )
+    # F20: у `sales` Σ`cost_rub` — заявленная мера зерна; посев без значений рубля даёт
+    # версии с суммой-нулём (заявлена, ячеек нет — законный edge, не «мера не заявлена»).
+    checksum_cost_rub = (
+        None if grain != GRAIN_SALES else Decimal(rows_each) * Decimal("100.00")
+    )
 
     base = first_as_of or datetime(2026, 1, 1, 9, 0, 0)
     created: list[int] = []
@@ -298,6 +366,7 @@ async def seed_versions(
             checksum_qty_pcs=Decimal(rows_each),
             checksum_mass_g=Decimal(rows_each) * Decimal("2.500"),
             checksum_mass_fine_g=checksum_mass_fine_g,
+            checksum_cost_rub=checksum_cost_rub,
             status=status,
             loaded_at=base + timedelta(days=index, minutes=1),
             loaded_by="finplan-job@karatov.co",
@@ -355,6 +424,28 @@ def _seeded_row_values(grain: str, row_no: int, mass_fine_g: Decimal | None) -> 
             "warehouse_rest_ref": bytes(16),
             "wh_type": WH_TYPES[row_no % 3],
             "wh_type_rest": None if row_no % 3 == 1 else WH_TYPES[(row_no + 1) % 3],
+        }
+    if grain == GRAIN_SALES:
+        # F20: форма sales-строки — собственные ссылки зерна (`contractor_ref`/
+        # `nomenclature_ref`/`series_ref`) заполнены, detail- и balances-поля NULL,
+        # `mass_fine_g` NULL (wire-None); `channel`/`dept_group`/`cost_rub` — NULL-ветки
+        # по построению источника. `contractor_ref` может быть сентинелом (значение,
+        # а не отсутствие — K5), CHECK допускает.
+        return {
+            "channel": None if row_no % 3 == 0 else "ОСП",
+            "analytic_group_code": KNOWN_GROUP_CODES[row_no % len(KNOWN_GROUP_CODES)],
+            "analytic_group_name": "Группа",
+            "source_code": SALES_SOURCE_CODE,
+            "contract_type_d": False,
+            "use_flag": True,
+            "qty_pcs": Decimal("1.000"),
+            "mass_g": Decimal("2.500"),
+            "mass_fine_g": None,
+            "nomenclature_ref": bytes.fromhex(f"{row_no + 3:032x}"),
+            "series_ref": bytes.fromhex(f"{row_no:032x}"),
+            "contractor_ref": bytes(16) if row_no % 7 == 0 else bytes.fromhex(f"{row_no + 9:032x}"),
+            "dept_group": None if row_no % 3 == 0 else "СУ",
+            "cost_rub": Decimal("100.00"),
         }
     return {
         "channel": CHANNELS[row_no % len(CHANNELS)],

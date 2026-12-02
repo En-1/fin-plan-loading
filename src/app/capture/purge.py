@@ -130,6 +130,7 @@ async def _open_run(
         summary_limit=plan.summary_limit,
         detail_limit=plan.detail_limit,
         balances_limit=plan.balances_limit,
+        sales_limit=plan.sales_limit,
         chunk_rows=plan.chunk_rows,
     )
     session.add(run)
@@ -324,6 +325,7 @@ async def execute_plan(
         summary_limit=plan.summary_limit,
         detail_limit=plan.detail_limit,
         balances_limit=plan.balances_limit,
+        sales_limit=plan.sales_limit,
     )
     log.info(
         "Прогон удаления %s: операция=%s, режим=%s, версий=%s, пропущено=%s, строк=%s",

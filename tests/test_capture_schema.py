@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateTable
 
 from app.capture.csv_reader import CaptureRowReader
-from app.capture.models import GRAIN_BALANCES, GRAIN_DETAIL, GRAIN_SUMMARY
+from app.capture.models import GRAIN_BALANCES, GRAIN_DETAIL, GRAIN_SALES, GRAIN_SUMMARY
 from db.models import CaptureBatch, CaptureRow, LoadBatch
 from tests.fixtures_capture import gzip_bytes, make_rows, rows_to_csv
 
@@ -624,6 +624,181 @@ def test_balances_columns_types_on_mssql() -> None:
         assert f"{column} BINARY(16)" in ddl
     for column in ("wh_type", "wh_type_rest"):
         assert f"{column} NVARCHAR(30)" in ddl
+
+
+# --- инвариант формы sales (F20) ---------------------------------------------------------
+
+
+def _sales_row_values(**overrides) -> dict:
+    """Корректная форма строки `sales`: собственные ссылки заполнены (сентинел
+    `contractor_ref` — значение, K5), NULL-ветки источника — `dept_group`/`cost_rub`,
+    detail- и balances-поля — NULL, `mass_fine_g` — NULL (wire-None)."""
+    values = {
+        "period": date(2026, 11, 1),
+        "channel": None,
+        "analytic_group_code": "00001",
+        "analytic_group_name": "Бриллианты",
+        "source_code": "Продажи",
+        "contract_type_d": False,
+        "use_flag": True,
+        "qty_pcs": Decimal("-1.000"),
+        "mass_g": Decimal("-3.810"),
+        "mass_fine_g": None,
+        "request_ref": None,
+        "request_name": None,
+        "plan_ref": None,
+        "plan_name": None,
+        "cw_ref": None,
+        "cw_name": None,
+        "nomenclature_ref": bytes.fromhex("b8c73cecef5d465311ef8fa6350e7332"),
+        "plan_type_name": None,
+        "series_ref": bytes.fromhex("b8b83cecef5d465311efb1573559c9b5"),
+        "warehouse_ref": None,
+        "warehouse_rest_ref": None,
+        "wh_type": None,
+        "wh_type_rest": None,
+        "contractor_ref": bytes(16),
+        "dept_group": None,
+        "cost_rub": None,
+    }
+    values.update(overrides)
+    return values
+
+
+async def _seed_sales_version(db_sessionmaker) -> int:
+    async with db_sessionmaker() as session:
+        await session.execute(insert(CaptureBatch), _batch_values(grain=GRAIN_SALES))
+        await session.commit()
+        return await session.scalar(select(CaptureBatch.capture_id))
+
+
+async def test_well_formed_sales_row_is_accepted(db_sessionmaker) -> None:
+    """Штатная форма sales проходит: сентинел-контрагент (K5), NULL `dept_group`/`cost_rub`
+    (K2/K3–K5), отрицательные меры (K1 — нетто), NULL wire-None `mass_fine_g`."""
+    capture_id = await _seed_sales_version(db_sessionmaker)
+    async with db_sessionmaker() as session:
+        await session.execute(
+            insert(CaptureRow), _row_values(capture_id, grain=GRAIN_SALES, **_sales_row_values())
+        )
+        # Ветка 1 с НЕ-пустыми channel/dept_group и рублём — тоже штатная форма
+        await session.execute(
+            insert(CaptureRow),
+            _row_values(
+                capture_id,
+                row_no=2,
+                grain=GRAIN_SALES,
+                **_sales_row_values(
+                    contractor_ref=bytes.fromhex("83e900155d04190f11ebd570f86c5a0b"),
+                    channel="ОСП",
+                    dept_group="Остатки ОСП",
+                    cost_rub=Decimal("-54155.98"),
+                ),
+            ),
+        )
+        await session.commit()
+        total = await session.scalar(select(func.count()).select_from(CaptureRow))
+    assert total == 2
+
+
+async def test_sales_row_with_null_contractor_ref_is_rejected(db_sessionmaker) -> None:
+    """`contractor_ref` у sales — NOT NULL: пустой контрагент — сентинел 16 нулей (K5),
+    а NULL означает «строка другого зерна» — то же правило, что у ссылок balances."""
+    capture_id = await _seed_sales_version(db_sessionmaker)
+    async with db_sessionmaker() as session:
+        with pytest.raises(IntegrityError):
+            await session.execute(
+                insert(CaptureRow),
+                _row_values(capture_id, grain=GRAIN_SALES, **_sales_row_values(contractor_ref=None)),
+            )
+            await session.commit()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"request_ref": bytes(16), "request_name": "Заявка 1"}, id="detail_ref"),
+        pytest.param({"plan_type_name": "Ручной запуск"}, id="plan_type"),
+        pytest.param({"warehouse_ref": bytes(16)}, id="warehouse_ref"),
+        pytest.param({"wh_type": "Оптовое подразделение"}, id="wh_type"),
+        pytest.param({"mass_fine_g": Decimal("1.000")}, id="mass_fine_g_filled"),
+    ],
+)
+async def test_sales_row_with_foreign_grain_fields_is_rejected(
+    db_sessionmaker, overrides
+) -> None:
+    """Заполненные поля прочих зерён у sales-строки — битое содержимое: CHECK четвертой
+    ветви требует их NULL (инвариант аддитивности, `mass_fine_g` — wire-None)."""
+    capture_id = await _seed_sales_version(db_sessionmaker)
+    async with db_sessionmaker() as session:
+        with pytest.raises(IntegrityError):
+            await session.execute(
+                insert(CaptureRow),
+                _row_values(capture_id, grain=GRAIN_SALES, **_sales_row_values(**overrides)),
+            )
+            await session.commit()
+
+
+async def test_sales_row_without_own_references_is_rejected(db_sessionmaker) -> None:
+    """Собственные ссылки зерна (`nomenclature_ref`/`series_ref`) — NOT NULL: сентинел
+    вместо значения, не отсутствие (§4.2.2, симметрия balances)."""
+    capture_id = await _seed_sales_version(db_sessionmaker)
+    async with db_sessionmaker() as session:
+        with pytest.raises(IntegrityError):
+            await session.execute(
+                insert(CaptureRow),
+                _row_values(capture_id, grain=GRAIN_SALES, **_sales_row_values(series_ref=None)),
+            )
+            await session.commit()
+
+
+@pytest.mark.parametrize(
+    ("grain", "overrides"),
+    [
+        pytest.param("summary", {"contractor_ref": bytes(16)}, id="summary_contractor_ref"),
+        pytest.param("detail", {"cost_rub": Decimal("1.00")}, id="detail_cost_rub"),
+        pytest.param(
+            GRAIN_BALANCES, {"dept_group": "СУ"}, id="balances_dept_group"
+        ),
+    ],
+)
+async def test_foreign_rows_carry_null_sales_columns_or_are_rejected(
+    db_sessionmaker, grain, overrides
+) -> None:
+    """Инвариант аддитивности: у строк ЧУЖИХ зерён все три новые колонки — NULL; заполненная
+    — CHECK отвергает (расширение ветвей прежних зерён, миграция 0017)."""
+    async with db_sessionmaker() as session:
+        await session.execute(insert(CaptureBatch), _batch_values(grain=grain))
+        await session.commit()
+        capture_id = await session.scalar(select(CaptureBatch.capture_id))
+    if grain == GRAIN_BALANCES:
+        values = _row_values(capture_id, grain=grain, **_balances_row_values())
+    elif grain == "detail":
+        values = _row_values(capture_id, grain=grain, **_detail_ref_values())
+    else:
+        values = _row_values(capture_id, grain=grain)
+    values.update(overrides)
+    async with db_sessionmaker() as session:
+        with pytest.raises(IntegrityError):
+            await session.execute(
+                insert(CaptureRow), values
+            )
+            await session.commit()
+
+
+def test_sales_columns_types_on_mssql() -> None:
+    """Та же ловушка, что F17: `LargeBinary(16)` без варианта — IMAGE (длина теряется).
+    `cost_rub` — NUMERIC(18,2) (шкала рубля), `dept_group` — NVARCHAR(30) как `channel`."""
+    ddl = _mssql_ddl(CaptureRow.__table__)
+    assert "contractor_ref BINARY(16)" in ddl
+    assert "dept_group NVARCHAR(30)" in ddl
+    assert "cost_rub NUMERIC(18, 2)" in ddl
+
+
+def test_sales_checksum_column_type_on_mssql() -> None:
+    """Σ`cost_rub` версии — NUMERIC(28,2): разрядность как у прочих контрольных сумм,
+    шкала — меры. Подмена масштаба молча прошла бы и создание, и SQLite-тесты."""
+    ddl = _mssql_ddl(CaptureBatch.__table__)
+    assert "checksum_cost_rub NUMERIC(28, 2)" in ddl
 
 
 # --- журнал удалений и признак очистки (F8.2) -------------------------------------------

@@ -19,12 +19,14 @@ import pytest
 from app.capture.csv_reader import (
     COLUMNS_BALANCES,
     COLUMNS_DETAIL,
+    COLUMNS_SALES,
     COLUMNS_SUMMARY,
     CaptureRowReader,
 )
 from app.capture.models import (
     GRAIN_BALANCES,
     GRAIN_DETAIL,
+    GRAIN_SALES,
     GRAIN_SUMMARY,
     CaptureRejectedError,
     parse_capture_meta,
@@ -32,6 +34,7 @@ from app.capture.models import (
 from tests.fixtures_capture import (
     DEFAULT_FINGERPRINT,
     KNOWN_GROUP_CODES,
+    cost_rub_checksum,
     gzip_bytes,
     make_meta,
     make_rows,
@@ -83,14 +86,16 @@ def test_summary_rows_carry_detail_columns_as_absent() -> None:
     `mass_fine_g` (F8.4) — тоже ключ, ПРИСУТСТВУЮЩИЙ всегда, даже когда легаси-заголовок не
     нёс такой колонки вовсе: значение `None` («принята до расширения контракта»), а не
     отсутствие ключа — тот же приём, что уже применялся к `request_ref` и другим полям
-    `detail`, только теперь к мере.
+    `detail`, только теперь к мере. `cost_rub` (F20) — тот же приём: у зерён без заявленной
+    меры ключ несёт `None` («мера не заявлена»), а не отсутствует.
     """
     _, parsed = _read(_csv(make_rows(2, GRAIN_SUMMARY)))
     for row in parsed:
-        assert set(row) == {"row_no", "mass_fine_g", *COLUMNS_DETAIL}
+        assert set(row) == {"row_no", "mass_fine_g", "cost_rub", *COLUMNS_DETAIL}
         assert row["request_ref"] is None
         assert row["plan_type_name"] is None
         assert row["mass_fine_g"] is None
+        assert row["cost_rub"] is None
 
 
 def test_detail_rows_decode_references_into_sixteen_bytes() -> None:
@@ -663,3 +668,206 @@ def test_balances_sums_only_declared_measures() -> None:
     assert reader.checksum_qty_pcs == qty
     assert reader.checksum_mass_g == mass
     assert reader.checksum_mass_fine_g is None
+
+
+# --- зерно sales (F20) --------------------------------------------------------------------
+
+
+def test_sales_rows_are_parsed_into_storable_values() -> None:
+    """REQ-1: 15 колонок фиксированного заголовка; wire-None `mass_fine_g` → NULL."""
+    rows = make_rows(4, GRAIN_SALES)
+    reader, parsed = _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+
+    assert reader.row_count == 4
+    assert all(row["mass_fine_g"] is None for row in parsed)
+    assert all(row["period"].day == 1 for row in parsed)
+    assert set(parsed[0]) == {"row_no", *COLUMNS_SALES, *COLUMNS_BALANCES, *COLUMNS_DETAIL}
+
+
+def test_sales_header_mismatch_hint_names_the_only_header() -> None:
+    """У `sales` ОДИН вариант заголовка (15 колонок) — подсказка без фальшивого «ИЛИ»
+    (N1-канон balances)."""
+    rows = make_rows(1, GRAIN_SALES)
+    header = list(COLUMNS_SALES)[:-1]
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_SALES, header=header), GRAIN_SALES)
+    assert exc.value.code == "header_mismatch"
+    message = exc.value.message
+    assert "Ожидается заголовок:" in message
+    assert "один из вариантов" not in message
+    assert "ИЛИ" not in message
+
+
+@pytest.mark.parametrize("column", ["qty_pcs", "mass_g", "cost_rub"])
+def test_sales_measures_may_be_negative(column: str) -> None:
+    """REQ-2: нетто-семантика ТОЛЬКО у `sales` — возвраты/корректировки отрицательные (K1)."""
+    rows = make_rows(2, GRAIN_SALES)
+    rows[0][column] = "-1.000" if column != "cost_rub" else "-54155.980"
+    _, parsed = _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    assert parsed[0][column] == Decimal(rows[0][column])
+
+
+@pytest.mark.parametrize("grain", [GRAIN_SUMMARY, GRAIN_DETAIL, GRAIN_BALANCES])
+def test_negative_measures_stay_rejected_for_other_grains(grain: str) -> None:
+    """REQ-2 (регресс): у прочих зерн знак остаётся неотрицательным — K1 у НЕ-sales — 422."""
+    rows = make_rows(2, grain)
+    rows[0]["mass_g"] = "-3.810"
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, grain), grain)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.column == "mass_g"
+    assert "отрицательное" in exc.value.message
+
+
+def test_sales_period_must_be_first_day_of_month() -> None:
+    """REQ-7: `period` у sales — бакет месяца, день ≠ 1 — ошибка выгрузки (422 row_invalid)."""
+    rows = make_rows(2, GRAIN_SALES)
+    rows[0]["period"] = "2026-11-15"
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.column == "period"
+    assert "первое число месяца" in exc.value.message
+
+
+@pytest.mark.parametrize("grain", [GRAIN_SUMMARY, GRAIN_DETAIL])
+def test_other_grains_keep_any_day_of_month(grain: str) -> None:
+    """REQ-7 (регресс): суточная гранулярность — день любой, `2026-11-15` проходит."""
+    rows = make_rows(2, grain)
+    rows[0]["period"] = "2026-11-15"
+    _, parsed = _read(_csv(rows, grain), grain)
+    assert parsed[0]["period"] == date(2026, 11, 15)
+
+
+def test_sales_cost_rub_scale_is_two_digits() -> None:
+    """REQ-3: шкала 2 знака; форма записи значения не меняет (`14758.000` проходит),
+    реальная потеря точности (`14758.001`) — отказ."""
+    rows = make_rows(2, GRAIN_SALES)
+    rows[0]["cost_rub"] = "14758.000"
+    _, parsed = _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    assert parsed[0]["cost_rub"] == Decimal("14758.00")
+
+    rows[0]["cost_rub"] = "14758.001"
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.column == "cost_rub"
+    assert "2 знаков дробной части" in exc.value.message
+
+
+def test_sales_cost_rub_exponent_is_rejected() -> None:
+    rows = make_rows(2, GRAIN_SALES)
+    rows[0]["cost_rub"] = "1e5"
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.column == "cost_rub"
+
+
+def test_sales_cost_rub_limit_is_16_integer_digits() -> None:
+    """REQ-3: NUMERIC(18,2) — 16 целых; 17-я цифра — отказ (SQLite бы молчал, MS SQL — нет)."""
+    rows = make_rows(2, GRAIN_SALES)
+    rows[0]["cost_rub"] = "10000000000000000.00"  # 17 цифр целой части
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.column == "cost_rub"
+
+
+def test_sales_null_cost_rub_is_none_and_outside_the_sum() -> None:
+    """REQ-3/REQ-5 (K2): пустая ячейка — NULL «мера не объявлена для строки», НЕ ноль;
+    в Σ`cost_rub` не входит; при заявленной мере и всех пустых ячейках Σ = 0.00, не NULL."""
+    rows = make_rows(4, GRAIN_SALES)  # row_no % 4 == 0 → cost_rub ""
+    rows[2]["cost_rub"] = ""
+    reader, parsed = _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    assert parsed[2]["cost_rub"] is None
+    assert parsed[3]["cost_rub"] is None
+    filled = [row for row in parsed if row["cost_rub"] is not None]
+    assert filled, "фикстура обязана давать и заполненные значения"
+    assert reader.checksum_cost_rub == cost_rub_checksum(rows)
+
+
+def test_sales_sums_declared_measures_only() -> None:
+    """REQ-5: Σ`cost_rub` считается у sales; Σ`mass_fine_g` — нет (wire-None, ровно как
+    balances); у прочих зерн Σ`cost_rub` не стартует вовсе."""
+    rows = make_rows(5, GRAIN_SALES)
+    reader, _ = _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    qty = sum((Decimal(row["qty_pcs"]) for row in rows), Decimal(0))
+    mass = sum((Decimal(row["mass_g"]) for row in rows), Decimal(0))
+    assert reader.checksum_qty_pcs == qty
+    assert reader.checksum_mass_g == mass
+    assert reader.checksum_cost_rub == cost_rub_checksum(rows)
+    assert reader.checksum_mass_fine_g is None
+
+    other, _ = _read(_csv(make_rows(3, GRAIN_SUMMARY), GRAIN_SUMMARY), GRAIN_SUMMARY)
+    assert other.checksum_cost_rub is None
+
+
+def test_sales_non_empty_mass_fine_cell_is_rejected() -> None:
+    """Wire-None (вариант (а) 01.12): НЕ-пустая `mass_fine_g` у sales — бито у источника
+    (§6.2 ТЗ), ровно как у balances."""
+    rows = make_rows(2, GRAIN_SALES)
+    rows[1]["mass_fine_g"] = "1.500"
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.row == 2
+    assert exc.value.column == "mass_fine_g"
+
+
+@pytest.mark.parametrize("column", ["channel", "dept_group"])
+def test_sales_nullable_text_empty_cell_is_null(column: str) -> None:
+    """NULL-политика веток 2–4: пустые `channel`/`dept_group` — NULL (K3–K5), не `''`."""
+    rows = make_rows(3, GRAIN_SALES)  # row_no % 3 == 0 → ветка 2–4
+    rows[0][column] = ""
+    _, parsed = _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    assert parsed[0][column] is None
+    filled = [row for row in parsed if row[column] is not None]
+    assert filled, "фикстура обязана давать и заполненные значения"
+
+
+def test_sales_channel_is_still_required_for_other_grains() -> None:
+    """REQ-1 (регресс): обязательность `channel` снята ТОЛЬКО у sales — у summary пустой
+    канал по-прежнему отказ."""
+    rows = make_rows(2, GRAIN_SUMMARY)
+    rows[0]["channel"] = ""
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_SUMMARY), GRAIN_SUMMARY)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.column == "channel"
+
+
+def test_sales_dept_group_over_limit_is_rejected() -> None:
+    """Непустое `dept_group` — не длиннее 30 (TEXT_LIMITS), как прочие тексты."""
+    rows = make_rows(1, GRAIN_SALES)
+    rows[0]["dept_group"] = "С" * 31
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.column == "dept_group"
+
+
+def test_sales_contractor_ref_is_32_hex_sentinel_or_value() -> None:
+    """Сентинел 32 нуля — законный пустой контрагент (K5); мусор — отказ."""
+    rows = make_rows(2, GRAIN_SALES)
+    rows[0]["contractor_ref"] = "0" * 32
+    _, parsed = _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    assert parsed[0]["contractor_ref"] == bytes(16)
+
+    rows[0]["contractor_ref"] = "zz"
+    with pytest.raises(CaptureRejectedError) as exc:
+        _read(_csv(rows, GRAIN_SALES), GRAIN_SALES)
+    assert exc.value.code == "row_invalid"
+    assert exc.value.column == "contractor_ref"
+
+
+def test_sales_rows_carry_absent_fields_as_explicit_none() -> None:
+    """Ровная раскладка (REQ-1): absent-поля прочих зерн — явные NULL-ключи, включая
+    `cost_rub` у НЕ-sales."""
+    _, parsed = _read(_csv(make_rows(2, GRAIN_SALES), GRAIN_SALES), GRAIN_SALES)
+    for row in parsed:
+        assert row["request_ref"] is None
+        assert row["plan_type_name"] is None
+        assert row["warehouse_ref"] is None
+        assert row["wh_type"] is None
+        assert row["wh_type_rest"] is None

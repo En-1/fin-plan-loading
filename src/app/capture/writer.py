@@ -78,6 +78,7 @@ def build_batch_values(
         "checksum_qty_pcs": meta.checksum_qty_pcs,
         "checksum_mass_g": meta.checksum_mass_g,
         "checksum_mass_fine_g": meta.checksum_mass_fine_g,
+        "checksum_cost_rub": meta.checksum_cost_rub,
         "status": STATUS_ACCEPTED,
         # Обрезаем, а не роняем загрузку: длинный адрес — не повод потерять аудит.
         "loaded_by": loaded_by[:LOADED_BY_MAX],
@@ -263,6 +264,7 @@ async def publish_capture(
         checksum_qty_pcs=meta.checksum_qty_pcs,
         checksum_mass_g=meta.checksum_mass_g,
         checksum_mass_fine_g=meta.checksum_mass_fine_g,
+        checksum_cost_rub=meta.checksum_cost_rub,
         status=STATUS_ACCEPTED,
         loaded_at=loaded_at,
         loaded_by=loaded_by[:LOADED_BY_MAX],
@@ -292,6 +294,10 @@ def _verify_structure(meta: CaptureMeta, reader: CaptureRowReader) -> None:
         # ловит и обычное расхождение суммы, и рассинхрон «заголовок расширенный, а
         # meta.checksums.mass_fine_g не заявлен» (и наоборот) — research.md §4.
         ("mass_fine_g", meta.checksum_mass_fine_g, reader.checksum_mass_fine_g),
+        # F20: та же механика для Σcost_rub — у `sales` заявленная сумма обязательна
+        # (отсутствие ключа = заявлено None ≠ фактический ноль → checksum_mismatch),
+        # NULL-строки в сумму не входят; у прочих зерн обе стороны None.
+        ("cost_rub", meta.checksum_cost_rub, reader.checksum_cost_rub),
     ):
         if declared != actual:
             raise CaptureRejectedError(
@@ -327,6 +333,7 @@ def _resolve_existing(existing: CaptureBatch, meta: CaptureMeta) -> CaptureAccep
             ("qty_pcs", existing.checksum_qty_pcs, meta.checksum_qty_pcs),
             ("mass_g", existing.checksum_mass_g, meta.checksum_mass_g),
             ("mass_fine_g", existing.checksum_mass_fine_g, meta.checksum_mass_fine_g),
+            ("cost_rub", existing.checksum_cost_rub, meta.checksum_cost_rub),
         )
         if stored != declared
     }
@@ -349,6 +356,7 @@ def _resolve_existing(existing: CaptureBatch, meta: CaptureMeta) -> CaptureAccep
         checksum_qty_pcs=existing.checksum_qty_pcs,
         checksum_mass_g=existing.checksum_mass_g,
         checksum_mass_fine_g=existing.checksum_mass_fine_g,
+        checksum_cost_rub=existing.checksum_cost_rub,
         status=existing.status,
         loaded_at=existing.loaded_at,
         loaded_by=existing.loaded_by,

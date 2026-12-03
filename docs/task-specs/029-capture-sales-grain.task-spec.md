@@ -70,10 +70,10 @@
 ## Откуда читать
 
 - **Строка роадмапа:** `docs/roadmap.md` — раздел «F20 — зерно sales в захвате».
-- **ТЗ соседей + наш ответ:** `docs/task-specs/sales-capture-spec.md` — «Что просим», «Особенности
+- **ТЗ соседей + наш ответ:** `docs/integration/sales-capture-spec.md` — «Что просим», «Особенности
   семантики», наш ответ: «Полный список правил приёма строки sales» (таблица на 14 колонок —
   ДОПОЛНЯЕТСЯ 15-й `mass_fine_g` wire-None по варианту (а)) и «Вопросы».
-- **Кейс-файл + наш ответ:** `docs/task-specs/sales-capture-edge-cases.md` — вопрос 15/14 и ответ
+- **Кейс-файл + наш ответ:** `docs/integration/sales-capture-edge-cases.md` — вопрос 15/14 и ответ
   (вариант (а)), K1–K6 с raw-строками, калибровка живого прогона (87 614 строк), порядок
   тест-публикации.
 - **Контракт:** `specs/008-registr-zahvata-vyborki/contracts/capture-csv-format.md` — §3.3

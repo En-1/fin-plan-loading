@@ -20,7 +20,7 @@ UI, что-либо в `src/app/` — не входит.
 
 ## Откуда читать
 
-- **ТЗ соседей (главный вход):** `docs/task-specs/zayafakt-capture-spec.md` — копия их
+- **ТЗ соседей (главный вход):** `docs/integration/zayafakt-capture-spec.md` — копия их
   `docs/issues/zayafakt-capture-spec-for-finplan.md` (19.11) **с нашим ответом** (§ «Ответ
   fin-plan»: detail — summary-only; код менять не нужно).
 - **Строка роадмапа:** `docs/roadmap.md`, раздел F19.

@@ -10,8 +10,8 @@
 
 **Источник требований**: [`docs/task-specs/015-f8-3-capture-hygiene.task-spec.md`](../../docs/task-specs/015-f8-3-capture-hygiene.task-spec.md)
 (мандат окна — состав пачки, границы, требования и трассировка) и постановка заказчика (проект ФинПлан),
-редакция 4 от 2026-08-25: [`f8-3-capture-nullability.md`](../../docs/task-specs/f8-3-capture-nullability.md),
-с ответом на наше заключение [`f8-3-capture-nullability.review.md`](../../docs/task-specs/f8-3-capture-nullability.review.md)
+редакция 4 от 2026-08-25: [`f8-3-capture-nullability.md`](../../docs/integration/f8-3-capture-nullability.md),
+с ответом на наше заключение [`f8-3-capture-nullability.review.md`](../../docs/integration/f8-3-capture-nullability.review.md)
 (там разобраны три конструкции инварианта и обоснован выбор варианта A — денормализация).
 
 **Опирается на**: F8.1 ([`specs/008-registr-zahvata-vyborki`](../008-registr-zahvata-vyborki/spec.md),

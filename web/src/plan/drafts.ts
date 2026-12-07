@@ -107,6 +107,43 @@ export function putCorrectionDraft(
   };
 }
 
+/** Пара черновиков перезаказа (030/П.3): ЕщеЗаяв(X) < 0 — выровнять дефицит.
+ *  X получает +|Ez| (обнуляет ЕщеЗаяв), X+1 — −|Ez| (уменьшает ЕщеЗаяв на N);
+ *  это ОБЫЧНЫЕ черновики корректировок П.2 (минус допустим), не новый тип входа.
+ *  Значения складываются с ДЕЙСТВУЮЩИМИ корректировками (сохранённая + черновики
+ *  того же ключа): черновик ключа замещает прежнюю — как ручной ввод, старая
+ *  правка не теряется. Доступность X+1 (в окне и открыт) проверяет вызывающий
+ *  (nextMonthInWindow, months.ts) — стор только кладёт пару. */
+export function putReorderPair(
+  drafts: Drafts,
+  p: {
+    direction: string;
+    group: string;
+    monthX: string;
+    monthX1: string;
+    /** Дефицит N = |ЕщеЗаяв(X)| > 0. */
+    deficit: number;
+    /** Действующая корректировка X (снимок + черновики, из витрины). */
+    kmX: number | null;
+    /** Действующая корректировка X+1 (null — нет; витрина X+1 вне окна). */
+    kmX1: number | null;
+  },
+): Drafts {
+  let d = putCorrectionDraft(drafts, {
+    direction: p.direction,
+    group: p.group,
+    month: p.monthX,
+    value: r2((p.kmX ?? 0) + p.deficit),
+  });
+  d = putCorrectionDraft(d, {
+    direction: p.direction,
+    group: p.group,
+    month: p.monthX1,
+    value: r2((p.kmX1 ?? 0) - p.deficit),
+  });
+  return d;
+}
+
 /** Откат черновика корректировки — удаление: клетка возвращается к базису. */
 export function removeCorrectionDraft(
   drafts: Drafts,

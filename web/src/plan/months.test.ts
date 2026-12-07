@@ -12,6 +12,7 @@ import {
   defaultLocks,
   defaultVisibleMonths,
   defaultWindowStart,
+  nextMonthInWindow,
 } from "./months.ts";
 
 /** 26.11.2026 — день живой приёмки владельца (окно окт–янв: показ ноя–дек–янв). */
@@ -63,4 +64,20 @@ test("addMonths через границу года и внутри", () => {
   assert.equal(addMonths("2026-12-01", 1), "2027-01-01");
   assert.equal(addMonths("2027-01-01", -1), "2026-12-01");
   assert.equal(addMonths("2026-11-01", -1), "2026-10-01");
+});
+
+test("П.3 (030): nextMonthInWindow — X+1 в окне и открыт; вне окна или закрыт — пара недоступна", () => {
+  const months = ["2026-10-01", "2026-11-01", "2026-12-01", "2027-01-01"];
+  const locks = [false, false, true, true]; // окт/ноя закрыты, дек/янв открыты
+  // X=ноя → X+1=дек: в окне и открыт — кнопка ⟲ доступна
+  assert.deepEqual(nextMonthInWindow(months, locks, 1), { key: "2026-12-01", open: true });
+  // X=дек → X+1=янв: открыт
+  assert.deepEqual(nextMonthInWindow(months, locks, 2), { key: "2027-01-01", open: true });
+  // X=янв (последний месяц окна) → фев вне окна: кнопка скрыта, маркер-подсказка
+  assert.deepEqual(nextMonthInWindow(months, locks, 3), { key: null, open: false });
+  // X+1 в окне, но закрыт замком (дек закрыт) — пара недоступна
+  assert.deepEqual(nextMonthInWindow(months, [false, false, false, true], 1), {
+    key: "2026-12-01",
+    open: false,
+  });
 });

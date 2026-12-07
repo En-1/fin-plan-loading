@@ -79,6 +79,22 @@ export function compareMonths(a: MonthKey, b: MonthKey): number {
 }
 
 /**
+ * Перезаказ (030/П.3): месяц X+1 для пары черновиков — обязан быть в окне и
+ * ОТКРЫТ (замок). key = null — X+1 вне окна (последний месяц или разрыв);
+ * open = false — в окне, но закрыт. Кнопка ⟲ показывается только при
+ * key != null && open (иначе маркер-подсказка, таблица заказов).
+ */
+export function nextMonthInWindow(
+  months: MonthKey[],
+  locks: boolean[],
+  mi: number,
+): { key: MonthKey | null; open: boolean } {
+  const next = addMonths(months[mi], 1);
+  const idx = months.indexOf(next);
+  return { key: idx >= 0 ? next : null, open: idx >= 0 && locks[idx] };
+}
+
+/**
  * Замки по умолчанию: месяц сегодня и раньше — закрыт, будущие — открыты
  * (прототип 023: окт/ноя закрыты при «сегодня» 19.11 — месяц материализуется
  * к середине). Замок ручной: это лишь стартовое состояние (ФД §6).

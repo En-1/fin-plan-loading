@@ -6,7 +6,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ManualInputs } from "./formulas.ts";
+import {
+  computeAll,
+  type ManualInputs,
+  type OrdersRowInput,
+  type ScreenInput,
+} from "./formulas.ts";
 import {
   attachAuditBasis,
   cancelSavedTransfer,
@@ -17,6 +22,7 @@ import {
   numToInput,
   parseNum,
   putCorrectionDraft,
+  putReorderPair,
   putTransferDraft,
   removeCancelDraft,
   removeCorrectionDraft,
@@ -181,5 +187,92 @@ test("attachAuditBasis: основание действующей строки �
 test("ключи стора стабильны (corrKey/trfKey)", () => {
   assert.equal(corrKey("a", "b", "c"), "a|b|c");
   assert.equal(trfKey("g", "f", "t"), "g|f|t");
+});
+
+test("030/П.3: putReorderPair — пара X: +|Ez| / X+1: −|Ez| поверх действующих (замещение)", () => {
+  // Действующие корректировки строки: сохранённая X(дек) = 100, черновик X+1(янв) = 50.
+  // Пара с дефицитом 200: X = 100 + 200 = 300 (замещает сохранённую), X+1 = 50 − 200 = −150
+  // (замещает черновик). Оба — ОБЫЧНЫЕ черновики корректировок, минус допустим (П.2).
+  let d = putCorrectionDraft(EMPTY_DRAFTS, {
+    direction: "Розница",
+    group: "00001",
+    month: M[2],
+    value: 50,
+  });
+  d = putReorderPair(d, {
+    direction: "Розница",
+    group: "00001",
+    monthX: M[1],
+    monthX1: M[2],
+    deficit: 200,
+    kmX: 100,
+    kmX1: 50,
+  });
+  assert.equal(d.corrections.length, 2);
+  assert.equal(d.corrections.find((c) => c.month === M[1])?.value, 300);
+  assert.equal(d.corrections.find((c) => c.month === M[2])?.value, -150);
+  // повторная пара на том же дефиците — идемпотентна по значениям (замещение ключей)
+  d = putReorderPair(d, {
+    direction: "Розница",
+    group: "00001",
+    monthX: M[1],
+    monthX1: M[2],
+    deficit: 200,
+    kmX: 300,
+    kmX1: -150,
+  });
+  assert.equal(d.corrections.length, 2);
+  assert.equal(d.corrections.find((c) => c.month === M[1])?.value, 500);
+  assert.equal(d.corrections.find((c) => c.month === M[2])?.value, -350);
+});
+
+test("030/П.3: после пары ЕщеЗаяв(X) = 0, ЕщеЗаяв(X+1) уменьшен на N (computeAll)", () => {
+  // Строка: ПП = 1000, ЗУ = 1300 → ЕщеЗаяв = −300 + км (перезаказ). Действующие:
+  // сохранённая корректировка X(дек) = 100 → Ez(X) = −200; черновик X+1(янв) = 50 →
+  // Ez(X+1) = −250. Пара (+200 / −200): Ez(X) = 0, Ez(X+1) = −450 (−250 − 200).
+  const months = [...M];
+  const rows: OrdersRowInput[] = [
+    {
+      direction: "Розница",
+      group: "00001",
+      nesogl: null,
+      months: Object.fromEntries(
+        months.map((m) => [m, { planPrev: 1000, zayaUtv: 1300, zayaUtvD: null, ost: null }]),
+      ),
+    },
+  ];
+  const screen: ScreenInput = { months, rows, groups: [] };
+  const saved: ManualInputs = {
+    corrections: [{ direction: "Розница", group: "00001", month: M[1], value: 100 }],
+    transfers: [],
+  };
+  const locks = [true, true, true]; // все открыты — X+1 (янв) доступен
+  const withDraft = putCorrectionDraft(EMPTY_DRAFTS, {
+    direction: "Розница",
+    group: "00001",
+    month: M[2],
+    value: 50,
+  });
+  const before = computeAll(screen, effectiveManual(saved, withDraft), locks);
+  const rcBefore = before.rowCalc.get("Розница|00001")!;
+  assert.ok(Math.abs(rcBefore[1].ez - -200) < 0.01);
+  assert.ok(Math.abs(rcBefore[2].ez - -250) < 0.01);
+
+  const d = putReorderPair(withDraft, {
+    direction: "Розница",
+    group: "00001",
+    monthX: M[1],
+    monthX1: M[2],
+    deficit: Math.abs(rcBefore[1].ez),
+    kmX: 100,
+    kmX1: 50,
+  });
+  const after = computeAll(screen, effectiveManual(saved, d), locks);
+  const rcAfter = after.rowCalc.get("Розница|00001")!;
+  assert.ok(Math.abs(rcAfter[1].ez - 0) < 0.01, `Ez(X): ${rcAfter[1].ez}`);
+  assert.ok(Math.abs(rcAfter[2].ez - -450) < 0.01, `Ez(X+1): ${rcAfter[2].ez}`);
+  // ПланНовый = ЗУ + ЕщеЗаяв следует за ЕщеЗаяв
+  assert.ok(Math.abs(rcAfter[1].pn - 1300) < 0.01);
+  assert.ok(Math.abs(rcAfter[2].pn - 850) < 0.01);
 });
 

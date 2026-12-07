@@ -676,6 +676,30 @@
 .fp-dmk:hover {
   outline: 2px solid #e4c588;
 }
+/* 030/П.3: кнопка ⟲ «выровнять перезаказ» на клетке ЕщеЗаяв с минусом —
+   цвет перезаказа (--fp-warn, контраст 5:1); off — маркер-подсказка (недоступно). */
+.fp-rez {
+  border: none;
+  background: none;
+  color: var(--fp-warn);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 3px;
+  flex: none;
+}
+.fp-rez:hover {
+  background: #fdeee6;
+  border-radius: 4px;
+}
+.fp-rez.off {
+  color: var(--fp-null);
+  cursor: default;
+}
+.fp-cellwrap .fp-ezv {
+  flex: 1;
+  min-width: 0;
+}
 .fp-inpcell {
   position: relative;
   display: flex;

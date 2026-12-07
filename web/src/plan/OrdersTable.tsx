@@ -7,7 +7,7 @@
 import { type ReactNode } from "react";
 
 import { fmt, fmtC } from "./formulas";
-import { monthMeta } from "./months";
+import { addMonths, monthMeta, nextMonthInWindow } from "./months";
 import type { ScreenModel } from "./model";
 import type { OrdersRowInput, Vitrine } from "./formulas";
 import { CellNum, CellText, cellCls } from "./Cells";
@@ -43,6 +43,8 @@ export interface OrdersInputProps {
   onInlineCancel: () => void;
   onCorrForm: (key: { direction: string; group: string; mi: number }) => void;
   onCorrRevert: (key: { direction: string; group: string; mi: number }) => void;
+  /** 030/П.3: кнопка ⟲ «выровнять перезаказ» на ЕщеЗаяв < 0 — пара черновиков. */
+  onReorder: (key: { direction: string; group: string; mi: number }) => void;
 }
 
 interface OrdersTableProps {
@@ -403,16 +405,62 @@ export function OrdersTable({
             );
           }
         } else if (f === "ez") {
-          cells.push(
-            <CellNum
-              key={`ez-${mi}`}
-              v={c.ez}
-              calc
-              neg={c.ez < 0}
-              sep={first}
-              tip={ezFormulaTip(row, mi, months, locks, vitrine.fo, c.km)}
-            />,
-          );
+          const ezTip = ezFormulaTip(row, mi, months, locks, vitrine.fo, c.km);
+          if (c.ez >= 0) {
+            cells.push(
+              <CellNum key={`ez-${mi}`} v={c.ez} calc sep={first} tip={ezTip} />,
+            );
+          } else {
+            // 030/П.3: перезаказ (ЕщеЗаяв < 0 — заявок больше плана) — кнопка ⟲
+            // «выровнять»: пара черновиков X: +|Ez| / X+1: −|Ez| (обычные
+            // корректировки П.2). X+1 обязан быть в окне и ОТКРЫТ — иначе
+            // кнопка скрыта, остаётся маркер-подсказка с причиной.
+            const monthX = months[mi];
+            const nextKey = addMonths(monthX, 1);
+            const next = nextMonthInWindow(months, locks, mi);
+            const n = Math.abs(c.ez);
+            const groupName = model.groupName.get(row.group) ?? row.group;
+            const pairTip =
+              `Выровнять перезаказ ⟲: пара черновиков корректировок` +
+              ` +${fmt(n)} ${monthShort(monthX)} / −${fmt(n)} ${monthShort(nextKey)}` +
+              ` — ЕщеЗаяв(${monthShort(monthX)}) = 0, ЕщеЗаяв(${monthShort(nextKey)}) − ${fmt(n)}` +
+              ` (основание не требуется)`;
+            cells.push(
+              <div
+                key={`ez-${mi}`}
+                className={cellCls("fp-td", "num", "c-calc", "neg", first && "gsep")}
+                data-tip={ezTip}
+              >
+                <div className="fp-cellwrap">
+                  <span className="fp-ezv">{fmt(c.ez)}</span>
+                  {next.key != null && next.open ? (
+                    <button
+                      type="button"
+                      className="fp-rez"
+                      aria-label={`Выровнять перезаказ: ${row.direction} × ${groupName}, ${monthShort(monthX)}`}
+                      data-tip={pairTip}
+                      onClick={() =>
+                        input.onReorder({ direction: row.direction, group: row.group, mi })
+                      }
+                    >
+                      ⟲
+                    </button>
+                  ) : (
+                    <span
+                      className="fp-rez off"
+                      data-tip={
+                        next.key == null
+                          ? `Перезаказ недоступен: ${monthShort(nextKey)} вне окна — пара черновиков не создаётся`
+                          : `Перезаказ недоступен: ${monthShort(nextKey)} закрыт (замок) — пара черновиков не создаётся`
+                      }
+                    >
+                      ⟲
+                    </span>
+                  )}
+                </div>
+              </div>,
+            );
+          }
         } else {
           cells.push(
             <CellNum

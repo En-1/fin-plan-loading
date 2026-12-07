@@ -46,6 +46,7 @@ import {
   effectiveManual,
   EMPTY_DRAFTS,
   putCorrectionDraft,
+  putReorderPair,
   putTransferDraft,
   removeCancelDraft,
   removeCorrectionDraft,
@@ -391,6 +392,38 @@ export default function PlanOutputPage() {
   const revertCorr = (key: CorrKey) => {
     setDrafts((d) => removeCorrectionDraft(d, key.direction, key.group, months[key.mi]));
     toast("Черновик откачен к прежнему значению");
+  };
+
+  /** 030/П.3: кнопка ⟲ «выровнять перезаказ» на ЕщеЗаяв < 0 — пара черновиков
+   *  X: +|Ez| (обнуляет дефицит) / X+1: −|Ez|. Значения — поверх ДЕЙСТВУЮЩИХ
+   *  корректировок строки (замещение, как ручной ввод); основание не требуется
+   *  (П.4). Доступность X+1 (в окне и открыт) гарантирует кнопка в таблице. */
+  const commitReorder = (key: CorrKey) => {
+    if (!vitrine) return;
+    const per = vitrine.rowCalc.get(`${key.direction}|${key.group}`);
+    if (!per) return;
+    const ezX = per[key.mi]?.ez ?? 0;
+    const n = Math.abs(ezX);
+    if (n <= 0) return;
+    const monthX = months[key.mi];
+    const monthX1 = addMonths(monthX, 1);
+    const miX1 = months.indexOf(monthX1);
+    setDrafts((d) =>
+      putReorderPair(d, {
+        direction: key.direction,
+        group: key.group,
+        monthX,
+        monthX1,
+        deficit: n,
+        kmX: per[key.mi]?.km ?? null,
+        kmX1: miX1 >= 0 ? (per[miX1]?.km ?? null) : null,
+      }),
+    );
+    toast(
+      `Перезаказ выровнен: пара черновиков +${fmt(n)} ${monthMeta(monthX).short} /` +
+        ` −${fmt(n)} ${monthMeta(monthX1).short} (${key.direction} ×` +
+        ` ${model?.groupName.get(key.group) ?? key.group}) · ЕщеЗаяв = 0`,
+    );
   };
 
   const revertTrf = (key: TrfKey) => {
@@ -886,6 +919,7 @@ export default function PlanOutputPage() {
                   onInlineCancel: () => setEditing(null),
                   onCorrForm: openCorrForm,
                   onCorrRevert: revertCorr,
+                  onReorder: commitReorder,
                 }}
               />
               <OutputTable

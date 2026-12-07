@@ -475,6 +475,54 @@ async def test_fresher_capture_of_other_grain_is_not_stale(
     assert response.status_code == 200, response.text
 
 
+async def test_only_batch_in_axis_writes_without_stale_self(
+    planning_client, auth_headers, seeded
+) -> None:
+    """П.1 (030): ось с единственным succeeded-батчем — запись входов этим батчем
+    не блокируется самим собой. Живой кейс приёмки 027: батч 19, POST получал
+    «базис 19 устарел: есть свежая версия 19» — «Сохранить» закрыто навсегда."""
+    response = await planning_client.post(
+        LOAD_URL, headers=auth_headers, json=_body("qs-p1a", [_row()])
+    )
+    assert response.status_code == 200, response.text
+
+
+async def test_freshness_query_excludes_basis_itself(seeded) -> None:
+    """П.1 (030), корень живого кейса: хранимый loaded_at из-за округления точности
+    СУБД (datetime MS SQL — шаг 3,33 мс) может быть строго больше связываемого
+    параметра. Без `id != basis.id` запрос свежести возвращал САМ базис → вечный 409
+    (батч 19 оси 2027/Оперативный, as_of 2027-12-01)."""
+    from app.declared_inputs.writer import check_fresh_load_batch
+
+    stored = datetime(2026, 12, 7, 12, 0, 0, 333333)  # как легла строка в СУБД
+    async with seeded() as session:
+        session.add(
+            LoadBatch(
+                id=19,
+                loaded_at=stored,
+                loaded_by="op@karatov.co",
+                source_file="plan-19.xlsx",
+                param_year=2027,
+                param_plan_kind="Оперативный",
+                as_of=stored.date(),
+                row_count=10,
+                status="succeeded",
+            )
+        )
+        await session.commit()
+
+        # Базис в памяти: параметр связывания меньше хранимого значения той же строки —
+        # ровно расклад живого контура. Сам базис не «свежее сам себя»: не поднимает stale.
+        basis = LoadBatch(
+            id=19,
+            param_year=2027,
+            param_plan_kind="Оперативный",
+            loaded_at=datetime(2026, 12, 7, 12, 0, 0),
+            status="succeeded",
+        )
+        await check_fresh_load_batch(session, basis)
+
+
 async def test_two_operators_same_key_both_live(
     planning_client, auth_headers, seeded
 ) -> None:

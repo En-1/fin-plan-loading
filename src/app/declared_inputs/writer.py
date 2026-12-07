@@ -204,12 +204,17 @@ async def check_fresh_capture(session: AsyncSession, capture: CaptureBatch) -> N
 
 async def check_fresh_load_batch(session: AsyncSession, basis: LoadBatch) -> None:
     """Свежая успешная версия той же оси планирования → stale; планы другой оси
-    (годовой против оперативного) свежесть не меняют."""
+    (годовой против оперативного) свежесть не меняют. Сам базис исключён из запроса
+    (id != basis.id): «свежая версия» — по определению ДРУГОЙ батч; на живом контуре
+    (приёмка 027, ось 2027/Оперативный, батч 19) хранимый loaded_at из-за округления
+    точности СУБД оказывался больше связываемого параметра, и базис конкурировал сам
+    с собой, навсегда блокируя запись («базис 19 устарел: свежая версия 19»)."""
     fresher = await session.execute(
         select(LoadBatch)
         .where(
             LoadBatch.param_year == basis.param_year,
             LoadBatch.param_plan_kind == basis.param_plan_kind,
+            LoadBatch.id != basis.id,
             LoadBatch.loaded_at > basis.loaded_at,
             LoadBatch.status == PLAN_STATUS_SUCCEEDED,
         )

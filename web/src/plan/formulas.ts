@@ -92,7 +92,7 @@ export interface ManualCorrection {
   month: MonthKey;
   /** АБСОЛЮТ согласованного, граммы (может быть отрицательным — честно). */
   value: number;
-  /** Основание (external_ref, Р-7) — обязательно до «Сохранить». */
+  /** Основание (external_ref, Р-7) — опционально (030/П.4). */
   basis?: string;
   isDraft?: boolean;
 }

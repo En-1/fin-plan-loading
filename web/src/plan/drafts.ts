@@ -38,7 +38,7 @@ export interface DraftCorrection {
   group: string;
   month: string;
   value: number;
-  /** Основание (Р-7) — обязательно до «Сохранить» (шаг 2, П.4). */
+  /** Основание (Р-7) — опционально (030/П.4), external_ref может быть пустым. */
   basis?: string;
 }
 
@@ -227,19 +227,6 @@ export function removeCancelDraft(
 /** Число черновиков (кнопка «Сохранить (N)», N = правки + откат-записи). */
 export function draftCount(drafts: Drafts): number {
   return drafts.corrections.length + drafts.transfers.length + drafts.cancels.length;
-}
-
-const hasBasis = (b?: string): boolean => b != null && b.trim().length >= 3;
-
-/** Черновики без основания (мин. 3 символа) — заполняются на шаге 2 (П.4). */
-export function unnamedDrafts(
-  drafts: Drafts,
-): (DraftCorrection | DraftTransfer | DraftCancel)[] {
-  return [
-    ...drafts.corrections.filter((d) => !hasBasis(d.basis)),
-    ...drafts.transfers.filter((d) => !hasBasis(d.basis)),
-    ...drafts.cancels.filter((d) => !hasBasis(d.basis)),
-  ];
 }
 
 // ─── Эффективные declared-входы: снимок + черновики поверх ──────────────────

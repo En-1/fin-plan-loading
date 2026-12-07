@@ -30,7 +30,6 @@ import {
   removeTransferDraft,
   transferIsCancelled,
   trfKey,
-  unnamedDrafts,
 } from "./drafts.ts";
 
 const M = ["2026-11-01", "2026-12-01", "2027-01-01"] as const;
@@ -152,15 +151,14 @@ test("effectiveManual: черновик перекрывает сохранён�
   assert.equal(eff0.corrections.length, 1);
 });
 
-test("unnamedDrafts: основание — минимум 3 символа; draftCount считает и откат-записи", () => {
+test("draftCount: считает и откат-записи; основание черновика опционально (030/П.4)", () => {
   let d = EMPTY_DRAFTS;
   d = putCorrectionDraft(d, { direction: "Розница", group: "00005", month: M[1], value: 8500, basis: "  ок (Ткачук)  " });
   d = putTransferDraft(d, { group: "00005", from: M[0], to: M[1], mass: 5000, basis: "12" });
   d = cancelSavedTransfer(d, "00002", M[0], M[1]);
   assert.equal(draftCount(d), 3);
-  const unnamed = unnamedDrafts(d);
-  assert.equal(unnamed.length, 2); // перенос «12» и откат без основания
-  assert.ok(unnamed.some((u) => "mass" in u && u.mass === 5000));
+  // основание может быть пустым/коротким — блок unnamed снят (REQ-4)
+  assert.equal(d.transfers[0].basis, "12");
 });
 
 test("attachAuditBasis: основание действующей строки — первая (свежая) запись ключа", () => {

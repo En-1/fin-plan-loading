@@ -1,10 +1,10 @@
 // Диалоги записи входов (П.4, REQ-5): SaveModal — шаг 1 предпросмотр (правки
 // старое→новое, основания, итоги до/после, сверка балансов) → шаг 2 подтверждение
-// (поля оснований у безымянных, кнопка заблокирована до заполнения) → POST
-// /declared-inputs/load. StaleDialog / ConflictDialog — 409 ветки (I.13):
-// «Обновить и переподтвердить» (черновики живы, повторный шаг 2) и «Начать новую
-// пачку» (новый client_ref, шаг 1 заново). Mantine Modal: фокус-ловушка, Esc,
-// возврат фокуса (чек-лист I.15).
+// (поля оснований у безымянных — по желанию, 030/П.4; кнопка не блокируется
+// пустым основанием) → POST /declared-inputs/load. StaleDialog / ConflictDialog —
+// 409 ветки (I.13): «Обновить и переподтвердить» (черновики живы, повторный шаг 2)
+// и «Начать новую пачку» (новый client_ref, шаг 1 заново). Mantine Modal:
+// фокус-ловушка, Esc, возврат фокуса (чек-лист I.15).
 
 import {
   Alert,
@@ -77,9 +77,9 @@ export interface SaveModalProps {
 }
 
 export function SaveModal(props: SaveModalProps) {
-  const unnamed = props.rows.filter((r) => r.unnamed);
-  const allBasesFilled = unnamed.every((r) => (props.basisById[r.draftId] ?? "").trim().length >= 3);
-  const canSubmit = unnamed.length === 0 || allBasesFilled;
+  // 030/П.4: основание опционально — кнопка «Записать входы» не блокируется
+  // пустыми основаниями (поля шага 2 остались, заполняются по желанию).
+  const unnamed = props.rows.filter((r) => !r.basis.trim());
 
   return (
     <Modal
@@ -103,8 +103,8 @@ export function SaveModal(props: SaveModalProps) {
             <>
               <Stack gap="xs">
                 {unnamed.length > 0 ? (
-                  <Text size="sm" fw={600} style={{ color: "var(--fp-warn)" }}>
-                    Основания обязательны ({unnamed.length})
+                  <Text size="sm" fw={600}>
+                    Основания ({unnamed.length}) — по желанию (030/П.4)
                   </Text>
                 ) : (
                   <Text size="sm">
@@ -114,8 +114,8 @@ export function SaveModal(props: SaveModalProps) {
                 {unnamed.map((u, i) => (
                   <Textarea
                     key={u.draftId}
-                    label={`${basisFieldLabel(u, props.groupNameOf)} *`}
-                    description="согласование с менеджером — попадёт в аудит (Р-7)"
+                    label={basisFieldLabel(u, props.groupNameOf)}
+                    description="согласование с менеджером — попадёт в аудит (Р-7); заполни по желанию"
                     placeholder="С кем и когда согласовано, что именно"
                     value={props.basisById[u.draftId] ?? ""}
                     onChange={(e) => props.onBasisChange(u.draftId, e.target.value)}
@@ -152,7 +152,7 @@ export function SaveModal(props: SaveModalProps) {
                 </Button>
               ) : (
                 <Button
-                  disabled={!canSubmit || props.blockReason != null}
+                  disabled={props.blockReason != null}
                   loading={props.saving}
                   onClick={props.onSubmit}
                 >
@@ -209,13 +209,7 @@ function SavePreviewBody(props: SaveModalProps) {
                   )}{" "}
                   → <b>{r.kind === "corr" ? fmtC(r.newMass) : fmt(r.newMass)}</b>
                 </td>
-                <td>
-                  {r.unnamed ? (
-                    <span className="fp-tag miss">основание не задано</span>
-                  ) : (
-                    r.basis
-                  )}
-                </td>
+                <td>{r.basis.trim() || "—"}</td>
               </tr>
             ))}
           </tbody>
@@ -291,21 +285,8 @@ function SavePreviewBody(props: SaveModalProps) {
           блокировки записи нет (Q3).
         </Text>
       </div>
-      {unnamedHint(props.rows) && (
-        <Text size="xs" style={{ color: "var(--fp-warn)" }}>
-          {unnamedHint(props.rows)}
-        </Text>
-      )}
     </>
   );
-}
-
-function unnamedHint(rows: SaveRowInfo[]): string | null {
-  const n = rows.filter((r) => r.unnamed).length;
-  if (n === 0) return null;
-  return `Основание обязательно: у ${n} ${
-    n === 1 ? "черновика" : "черновиков"
-  } его нет — шаг подтверждения потребует заполнить.`;
 }
 
 // ─── 409 stale_basis: свежие операнды, черновики живы, повторный шаг 2 ───────

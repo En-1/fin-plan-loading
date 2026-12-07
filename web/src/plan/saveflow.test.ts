@@ -125,7 +125,6 @@ test("корректировка = строка с РАВНЫМИ периода
   // предпросмотр: «было→станет»
   assert.equal(r.rows[0].oldMass, null);
   assert.equal(r.rows[0].newMass, 8500);
-  assert.equal(r.rows[0].unnamed, false);
 });
 
 test("перенос = пара периодов Р-8 (request_period=X, period=X+1), масса итог-абсолют, состав в комментарии", () => {
@@ -292,23 +291,27 @@ test("дубли ключей отсутствуют и на смеси: кор�
   assert.equal(new Set(keys).size, keys.length);
 });
 
-// ─── Основания шага 2 и блокировки ──────────────────────────────────────────
+// ─── Основания шага 2 (030/П.4: опционально) ─────────────────────────────────
 
-test("безымянные черновики: основание из шага 2 (basisById), draft.basis сильнее", () => {
+test("основание опционально (REQ-4): черновик без основания — пачка собирается, external_ref «»", () => {
+  let d = draftCorr(EMPTY_DRAFTS, "Розница", "00005", M[2], 100); // без основания
+  d = draftTrf(d, "00002", M[1], M[2], 40000); // без основания
+  const r = build(d);
+  assert.ok(r.ok); // блок unnamed снят — «Сохранить» проходит
+  if (r.ok) {
+    for (const row of r.payload.rows) assert.equal(row.external_ref, "");
+    assert.equal(r.rows.every((x) => !x.basis), true);
+  }
+});
+
+test("основание из шага 2 (basisById) попадает в пачку, draft.basis сильнее", () => {
   let d = draftCorr(EMPTY_DRAFTS, "Розница", "00005", M[2], 100); // без основания
   d = draftTrf(d, "00002", M[1], M[2], 40000, "в форме");
   const idCorr = d.corrections[0].id;
-  const unnamedBefore = build(d);
-  assert.ok(unnamedBefore.ok);
-  if (unnamedBefore.ok) {
-    assert.equal(unnamedBefore.rows.find((x) => x.draftId === idCorr)?.unnamed, true);
-    assert.equal(unnamedBefore.rows.find((x) => x.kind === "trf")?.unnamed, false);
-  }
   const filled = build(d, { basisById: { [idCorr]: "  коротко " } });
   assert.ok(filled.ok);
   if (filled.ok) {
     const corr = filled.rows.find((x) => x.draftId === idCorr);
-    assert.equal(corr?.unnamed, false);
     assert.equal(corr?.basis, "коротко"); // trim
     assert.equal(filled.payload.rows.find((x) => x.analytic_group_code === "00005")?.external_ref, "коротко");
   }

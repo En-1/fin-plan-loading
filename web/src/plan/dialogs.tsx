@@ -1,6 +1,6 @@
 // Диалоги ввода (спека §7): EditForm — корректировка объёма заказов (значение +
-// основание required Р-7 + live «ЕщеЗаяв/План новый» + история из аудита),
-// TransferEditor — «База ⟲ ± Плановый запуск = итог» (живой итог, Enter —
+// основание опционально Р-7 (030/П.4) + live «ЕщеЗаяв/План новый» + история из
+// аудита), TransferEditor — «База ⟲ ± Плановый запуск = итог» (живой итог, Enter —
 // черновик, состав — в комментарий), TransferForm — список пар и откаты
 // (FR-031, основание НЕобязательно при вводе, предупреждение «X+1 вне окна»).
 // Диалоги — Mantine Modal: фокус-ловушка, Esc, возврат фокуса (чек-лист I.15).
@@ -31,7 +31,6 @@ const MODAL_A11Y = {
 } as const;
 
 const ERR_NUM = "Введите число (например −12000,5 или 0)";
-const ERR_BASIS = "Основание обязательно (мин. 3 символа)";
 
 // ─── История правок ключа (GET /declared-inputs/audit — дровер формы) ────────
 
@@ -148,7 +147,6 @@ export function CorrectionFormModal({
   const [raw, setRaw] = useState(current.value == null ? "" : numToInput(current.value));
   const [basis, setBasis] = useState(current.basis);
   const [errV, setErrV] = useState<string | null>(null);
-  const [errB, setErrB] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [version, setVersion] = useState(0);
 
@@ -158,7 +156,6 @@ export function CorrectionFormModal({
       setRaw(current.value == null ? "" : numToInput(current.value));
       setBasis(current.basis);
       setErrV(null);
-      setErrB(null);
       setVersion((v) => v + 1);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -172,8 +169,9 @@ export function CorrectionFormModal({
   const submit = () => {
     const pv = parseNum(raw.trim());
     setErrV(pv == null ? ERR_NUM : null);
-    setErrB(basis.trim().length < 3 ? ERR_BASIS : null);
-    if (pv != null && basis.trim().length >= 3) onSubmit(pv, basis.trim());
+    // 030/П.4: основание опционально — пустое контрактно валидно (external_ref ""
+    // без минимума), блок «Сохранить» снят; поле осталось (по желанию).
+    if (pv != null) onSubmit(pv, basis.trim());
   };
 
   return (
@@ -237,18 +235,12 @@ export function CorrectionFormModal({
           data-autofocus
         />
         <Textarea
-          label={
-            <span>
-              Основание <span style={{ color: "var(--fp-danger)" }}>*</span>
-            </span>
-          }
-          description="согласование с менеджером — попадёт в аудит (Р-7)"
+          label="Основание"
+          description="опционально (030/П.4): согласование с менеджером — попадёт в аудит (Р-7)"
           placeholder="С кем и когда согласовано, что именно"
           value={basis}
-          error={errB}
           onChange={(e) => {
             setBasis(e.target.value);
-            if (errB) setErrB(null);
           }}
         />
         <div className="fp-corr-prev">
@@ -608,7 +600,7 @@ export function TransferListModal({
             <span>
               Основание{" "}
               <Text size="xs" c="dimmed" span inherit style={{ fontWeight: 400 }}>
-                (необязательно при вводе — понадобится до «Сохранить», как у корректировок)
+                (необязательно, 030/П.4 — поле по желанию, как у корректировок)
               </Text>
             </span>
           }

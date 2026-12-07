@@ -47,9 +47,6 @@ export interface FreshOperands {
 /** Код направления для групповой правки-переноса (сентинел словаря, миграция 0003). */
 export const TRANSFER_DIRECTION_CODE = "Итого";
 
-/** Минимум основания (Р-7): как у unnamedDrafts стора (3 символа). */
-const BASIS_MIN = 3;
-
 /** Масса пачки: строкой с 3 знаками — масштаб часть контракта мер (NUMERIC(18,3)). */
 export function fmtMassG(v: number): string {
   return v.toFixed(3);
@@ -82,8 +79,6 @@ export interface SaveRowInfo {
   kind: "corr" | "trf" | "cancel";
   /** id черновика-источника — ключ полей оснований шага 2. */
   draftId: string;
-  /** Черновик без основания (мин. 3 символа) — поле шага 2 обязательно. */
-  unnamed: boolean;
   /** Направление (имя витрины) — только у корректировки. */
   direction?: string;
   group: string;
@@ -193,7 +188,6 @@ export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
       {
         kind: "corr",
         draftId: d.id,
-        unnamed: basis.trim().length < BASIS_MIN,
         direction: d.direction,
         group: d.group,
         month: d.month,
@@ -232,7 +226,6 @@ export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
       {
         kind: "cancel",
         draftId: c.id,
-        unnamed: basis.trim().length < BASIS_MIN,
         group: c.group,
         from: c.from,
         to: c.to,
@@ -273,7 +266,6 @@ export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
       {
         kind: "trf",
         draftId: t.id,
-        unnamed: basis.trim().length < BASIS_MIN,
         group: t.group,
         from: t.from,
         to: t.to,

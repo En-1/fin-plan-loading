@@ -495,8 +495,7 @@ export default function PlanOutputPage() {
     );
     setTrfForm(null);
     toast(
-      `Черновик переноса: ${from.slice(2)} → ${to.slice(2)} (−${fmt(mass)} / +${fmt(mass)})` +
-        (basis ? "" : " · основание понадобится при «Сохранить»"),
+      `Черновик переноса: ${from.slice(2)} → ${to.slice(2)} (−${fmt(mass)} / +${fmt(mass)})`,
     );
   };
 
@@ -518,10 +517,8 @@ export default function PlanOutputPage() {
    *  версию заново), успех — погашение + снимок. */
   const submitSave = async () => {
     if (!built || !built.ok || !snapshot) return;
-    if (built.rows.some((r) => r.unnamed)) {
-      setSaveError("Основание обязательно у всех правок (мин. 3 символа)");
-      return;
-    }
+    // 030/П.4: основание опционально — безымянных черновиков не блокируем
+    // (external_ref "" контрактно валидна, серверного минимума нет).
     setSaveError(null);
     setSaveFlow("saving");
     let outcome: SaveOutcome;

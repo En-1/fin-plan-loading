@@ -209,6 +209,39 @@ setTimeout(() => {
     fire({ 'data-act': 'trf-form', 'data-g': 'Цепи', 'data-m': '2' });
     fire({ 'data-act': 'trf-revert', 'data-id': 't1' });
   });
+  /* 030/П.6: клик ⋯ открывает ТОЛЬКО редактор/форму — поповер jtip не показывается/не висит */
+  step('030/П.6: клик ⋯ скрывает поповер jtip — открывается только форма корректировки', () => {
+    fire({ 'data-act': 'msel', 'data-m': '2' });            /* показать дек: клетка ввода видна */
+    fire({ 'data-act': 'corr', 'data-d': 'Клиенты Сетевики', 'data-g': 'Массовка', 'data-m': '2' });
+    els['#inline-inp'] = Object.assign(fakeEl('input'), { id: 'inline-inp', value: '15000' });
+    fireKeyEl(els['#inline-inp'], 'Enter');                 /* черновик 15 000 → маркер ● */
+    if (pageHtml().indexOf('data-jtip="corr" data-d="Клиенты Сетевики" data-g="Массовка" data-m="2"') < 0)
+      throw new Error('нет маркера черновика корректировки для наведения');
+    els['#jtip'] = Object.assign(fakeEl('div'), { id: 'jtip' });
+    fire({ 'data-jtip': 'corr', 'data-d': 'Клиенты Сетевики', 'data-g': 'Массовка', 'data-m': '2' }, 'mouseover');
+    if (els['#jtip'].style.display !== 'block') throw new Error('jtip не открылся по mouseover маркера');
+    fire({ 'data-act': 'corr-form', 'data-d': 'Клиенты Сетевики', 'data-g': 'Массовка', 'data-m': '2' });
+    if (els['#jtip'].style.display !== 'none') throw new Error('поповер jtip остался висеть при открытии формы ⋯');
+    const ov = els['#overlays'].innerHTML;
+    if (ov.indexOf('id="corr-v"') < 0) throw new Error('⋯ не открыл форму корректировки');
+    fire({ 'data-act': 'oclose' });
+    fire({ 'data-act': 'jt-revert', 'data-k': 'corr', 'data-d': 'Клиенты Сетевики', 'data-g': 'Массовка', 'data-m': '2' }); /* убрать черновик шага */
+    fire({ 'data-act': 'msel', 'data-m': '2' });            /* вернуть выбор месяцев как было */
+  });
+  step('030/П.6: клик ⋯ скрывает поповер jtip — открывается только редактор переноса', () => {
+    fire({ 'data-act': 'msel', 'data-m': '2' });            /* показать дек: маркер черновика виден */
+    els['#jtip'] = Object.assign(fakeEl('div'), { id: 'jtip' });
+    if (pageHtml().indexOf('data-jtip="trf" data-g="Цепи" data-m="2"') < 0)
+      throw new Error('нет маркера черновика переноса для наведения');
+    fire({ 'data-jtip': 'trf', 'data-g': 'Цепи', 'data-m': '2' }, 'mouseover');
+    if (els['#jtip'].style.display !== 'block') throw new Error('jtip переноса не открылся по mouseover маркера');
+    fire({ 'data-act': 'trf-ed', 'data-g': 'Цепи', 'data-m': '2' });
+    if (els['#jtip'].style.display !== 'none') throw new Error('поповер jtip остался висеть при открытии редактора ⋯');
+    const ov = els['#overlays'].innerHTML;
+    if (ov.indexOf('id="trf-base"') < 0) throw new Error('⋯ не открыл редактор переноса');
+    fire({ 'data-act': 'oclose' });
+    fire({ 'data-act': 'msel', 'data-m': '2' });            /* вернуть выбор месяцев как было */
+  });
   /* --- итерация 5: экспорт, редактор переноса, необязательное основание --- */
   const NF = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const fmtN = v => NF.format(v);

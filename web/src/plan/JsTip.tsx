@@ -85,19 +85,24 @@ export function useJsTip(render: () => ReactNode): {
     };
   }, [open]);
 
-  // позиция над якорем (fixed), обновление на scroll/resize
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  // позиция над якорем (fixed), обновление на scroll/resize; 030/П.6 —
+  // не влезает над якорем (верх у среза вьюпорта) → перенос ПОД якорь:
+  // обрезанный сверху поповер («видна только нижняя часть») не показывается
+  const [pos, setPos] = useState<{ top: number; left: number; below: boolean } | null>(null);
+  const place = useCallback(() => {
+    const el = anchorRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const h = tipRef.current?.offsetHeight ?? 0; // 0 — тултип ещё не отрисован
+    const below = h > 0 && r.top - 10 - h < 8;
+    setPos({
+      top: below ? r.bottom + 10 : Math.max(r.top - 10, 56),
+      left: Math.max(12, Math.min(r.left + r.width / 2, window.innerWidth - 12)),
+      below,
+    });
+  }, []);
   useEffect(() => {
     if (!open) return;
-    const place = () => {
-      const el = anchorRef.current;
-      if (!el) return;
-      const r = el.getBoundingClientRect();
-      setPos({
-        top: Math.max(r.top - 10, 56),
-        left: Math.max(12, Math.min(r.left + r.width / 2, window.innerWidth - 12)),
-      });
-    };
     place();
     window.addEventListener("scroll", place, true);
     window.addEventListener("resize", place);
@@ -105,7 +110,15 @@ export function useJsTip(render: () => ReactNode): {
       window.removeEventListener("scroll", place, true);
       window.removeEventListener("resize", place);
     };
-  }, [open]);
+  }, [open, place]);
+  // 030/П.6: первый place() не знает высоту тултипа — после монтирования
+  // переприкинуть укладку, если над якорем не влезает
+  useEffect(() => {
+    if (!open || pos == null || pos.below) return;
+    const t = tipRef.current;
+    const el = anchorRef.current;
+    if (t && el && t.offsetHeight > el.getBoundingClientRect().top - 18) place();
+  }, [open, pos, place]);
 
   const setAnchor = useCallback((el: HTMLElement | null) => {
     anchorRef.current = el;
@@ -149,7 +162,7 @@ export function useJsTip(render: () => ReactNode): {
     open && pos != null
       ? createPortal(
           <div
-            className="fp-jtip"
+            className={pos.below ? "fp-jtip below" : "fp-jtip"}
             role="tooltip"
             ref={tipRef}
             style={{ top: pos.top, left: pos.left }}

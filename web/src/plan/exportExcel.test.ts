@@ -7,8 +7,10 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-import type { FactItem, ReleasePlanSnapshot } from "../api.ts";
+import type { FactItem, PlanRowItem, ReleasePlanSnapshot } from "../api.ts";
 import { buildScreenModel, computeVitrine } from "./model.ts";
 import {
   cancelSavedTransfer,
@@ -24,6 +26,9 @@ import type { Worksheet } from "exceljs";
 
 const MONTHS = ["2026-10-01", "2026-11-01", "2026-12-01", "2027-01-01"];
 const LOCKS = [false, false, true, true];
+
+// 030/П.8: общий сценарий ГФП-фолбэка с сервером — pytest читает тот же файл.
+const GFP_SCENARIO_URL = new URL("../../../tests/golden/gfp_fallback_scenario.json", import.meta.url);
 
 function snapshotFixture(): ReleasePlanSnapshot {
   const f = (
@@ -398,6 +403,34 @@ test("П.5/В6: ГФП-фолбэк «План прошлый» — нет ба�
   assert.equal(cmp.getCell(rItNoBasis, 9).value, null, "ИТОГО Изм от без базиса — пусто");
 });
 
+
+// 030/П.8 (backlog 239, REQ-8): базис выбран, но пуст в окне → «План прошлый» =
+// годовой ФП — фронт ПОВТОРЯЕТ СЕРВЕР (screen_version.load_operands: базис без
+// строк реальных направлений в окне → молча годовой; записанная версия =
+// предпросмотр). Общая фикстура с pytest (tests/golden/gfp_fallback_scenario.json):
+// базис 2027-осей вне окна; сентинел «Итого» в окне — не операнд плана заказов.
+test("П.8/030: ГФП-фолбэк — базис пуст в окне → годовой, паритет с сервером", () => {
+  const scenario = JSON.parse(readFileSync(fileURLToPath(GFP_SCENARIO_URL), "utf-8")) as {
+    window: string[];
+    basis_rows: PlanRowItem[];
+    annual_rows: PlanRowItem[];
+    expected_plan_prev: Array<{ period: string; mass_g: string }>;
+  };
+  const snap = snapshotFixture();
+  snap.window = scenario.window;
+  // Снимок несёт только строки в окне (серверное _plan_sums: period.in(window)) —
+  // 2027-оси базиса в него не попадают; остаётся сентинел «Итого» — базис «пуст».
+  snap.basis_plan = scenario.basis_rows.filter((r) => scenario.window.includes(r.period));
+  snap.annual_plan = scenario.annual_rows;
+  assert.notEqual(snap.basis.selected, null, "базис выбран — фолбэк именно по пустоте в окне");
+  const model = buildScreenModel(snap);
+  assert.equal(model.ppFromAnnual, true, "базис выбран, но пуст в окне → ГФП (повтор сервера)");
+  const row = model.input.rows.find((x) => x.direction === "Клиенты ВЭД" && x.group === "00001")!;
+  assert.ok(row, "строка Клиенты ВЭД × Бриллианты");
+  for (const e of scenario.expected_plan_prev) {
+    assert.equal(row.months[e.period]?.planPrev, Number(e.mass_g), `planPrev ${e.period}`);
+  }
+});
 test("Правки: черновики — строка, месяц, старое → новое, основание", async () => {
   const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Правки")!;
   assert.deepEqual(

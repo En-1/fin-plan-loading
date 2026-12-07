@@ -31,6 +31,10 @@ import { effectiveManual, type Drafts } from "./drafts.ts";
  *  00000, «_Комплектующие» (00008), «Услуги» (00009). */
 const HIDDEN_GROUPS = new Set(["00000", "00008", "00009"]);
 
+/** Сентинел «Итого» планов (OUTPUT_SENTINEL сервера, `screen_version.py`):
+ *  агрегат, не строка плана заказов — в критерии «базис пуст в окне» не считается. */
+const PP_SENTINEL = "Итого";
+
 /** Витрина (имя PQ) → код dict_plan_direction — для записи входов (Р-8). */
 const VITRINE_TO_CODE: Record<string, string> = {
   "Клиенты ВЭД": "ВЭД",
@@ -101,9 +105,14 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
   const annual = planIndex(snapshot.annual_plan);
   // В6/П.5: нет базисной версии → «План прошлый» = годовой ФП (annual_plan
   // снимка) с подсветкой происхождения; месяцы без ГФП — NULL («—», пометка).
-  // Базис есть (пусть и вычищенный — сервер отдаёт пустой basis_plan) — как
-  // раньше, без пометки: фолбэк только по basis.selected = null.
-  const ppFromAnnual = snapshot.basis.selected == null;
+  // 030/П.8 (backlog 239, REQ-8): фронт ПОВТОРЯЕТ СЕРВЕР (эталон): базис выбран,
+  // но в окне пуст → тоже годовой — `screen_version.load_operands` молча берёт
+  // годовой, фронт до этого показывал пусто (записанная версия ≠ предпросмотр).
+  // Пустота — серверное правило `_plan_prev_totals`: сентинел «Итого» — не
+  // операнд плана заказов (basis_plan снимка его НЕ исключает).
+  const ppFromAnnual =
+    snapshot.basis.selected == null ||
+    snapshot.basis_plan.every((r) => r.direction_code === PP_SENTINEL);
   const ppPlan = ppFromAnnual ? annual : basis;
 
   const groupName = new Map(snapshot.groups.map((g) => [g.code, g.name]));

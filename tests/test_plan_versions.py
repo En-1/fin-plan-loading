@@ -14,9 +14,11 @@ POST /planning/versions: свёртка сервером от операндов
 """
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select
@@ -626,6 +628,27 @@ async def test_rejects_unknown_group(
     assert "группы не найдены" in response.json()["detail"]
 
 
+async def _version_rows(
+    sessionmaker: async_sessionmaker, load_batch_id: int
+) -> tuple[tuple[str, str, str, str], ...]:
+    """Строки записанной версии (план заказов + выпуск) — сортированный кортеж."""
+    async with sessionmaker() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(PlanOutputFact).where(PlanOutputFact.load_batch_id == load_batch_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return tuple(
+        (row.direction_code, row.analytic_group_code, row.period.isoformat(), str(row.mass_g))
+        for row in sorted(
+            rows, key=lambda r: (r.direction_code, r.analytic_group_code, r.period)
+        )
+    )
+
 async def test_no_basis_uses_annual_fallback(
     world, planning_client, auth_headers, planning_sessionmaker
 ) -> None:
@@ -678,6 +701,97 @@ async def test_no_basis_uses_annual_fallback(
         # входит, но закрытый месяц материализован — ЗУ решает).
         assert str(mass) == "100.00"
 
+
+
+
+async def test_empty_basis_in_window_uses_annual_fallback(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """030/П.8 (REQ-8, backlog 239): базис выбран, но строк в окне нет (живая
+    приёмка 07.12: базис 2027-осей, окно 2026) → «План прошлый» из годового ФП —
+    СЕРВЕР-эталон, фронт повторяет. Сценарий общий с фронтом
+    (tests/golden/gfp_fallback_scenario.json; фронт-тест —
+    web/src/plan/exportExcel.test.ts): базис 210 несёт 2027-03/04 (вне окна) и
+    сентинел «Итого» в окне — сентинел не строка плана заказов, базис «пуст»."""
+    scenario = json.loads(
+        (Path(__file__).parent / "golden" / "gfp_fallback_scenario.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    async with planning_sessionmaker() as session:
+        session.add_all(
+            [
+                LoadBatch(
+                    id=210,
+                    loaded_at=datetime(2026, 11, 1, 8, 0),
+                    loaded_by="op@karatov.co",
+                    source_file="basis-2027.xlsx",
+                    param_year=2027,
+                    param_plan_kind="Оперативный",
+                    as_of=date(2026, 11, 1),
+                    row_count=len(scenario["basis_rows"]),
+                    status="succeeded",
+                    capture_id=world["capture_id"],
+                ),
+                LoadBatch(
+                    id=211,
+                    loaded_at=datetime(2026, 11, 15, 8, 0),
+                    loaded_by="op@karatov.co",
+                    source_file="annual-2027.xlsx",
+                    param_year=2027,
+                    param_plan_kind="Годовой",
+                    as_of=date(2026, 11, 15),
+                    row_count=len(scenario["annual_rows"]),
+                    status="succeeded",
+                    capture_id=world["capture_id"],
+                ),
+            ]
+        )
+        for batch_id, rows, kind in (
+            (210, scenario["basis_rows"], "Оперативный"),
+            (211, scenario["annual_rows"], "Годовой"),
+        ):
+            session.add_all(
+                PlanOutputFact(
+                    load_batch_id=batch_id,
+                    period=date.fromisoformat(row["period"]),
+                    indicator_code="План выпуска",
+                    plan_kind_code=kind,
+                    direction_code=row["direction_code"],
+                    analytic_group_code=row["analytic_group_code"],
+                    contract_type_code="С покупателем",
+                    mass_g=Decimal(row["mass_g"]),
+                )
+                for row in rows
+            )
+        await session.commit()
+
+    async def _rows_of(document: dict) -> tuple:
+        response = await planning_client.post(
+            VERSIONS_URL, headers=auth_headers, json=document
+        )
+        assert response.status_code == 200, response.text
+        return await _version_rows(
+            planning_sessionmaker, response.json()["load_batch_id"]
+        )
+
+    # A: базис 210 выбран, строки вне окна (2027-оси), сентинел в окне.
+    # B: базиса нет вовсе. Свёртки обязаны совпасть — «План прошлый» в обоих
+    # годовой (211), иначе базис-вне-окня менял бы итог (записанная ≠ предпросмотр).
+    rows_empty = await _rows_of(
+        _body(world, client_ref="pv-pp8-empty", basis_batch_id=210, months=scenario["window"])
+    )
+    rows_no_basis = await _rows_of(
+        _body(world, client_ref="pv-pp8-none", basis_batch_id=None, months=scenario["window"])
+    )
+    assert rows_empty == rows_no_basis, "базис вне окна = отсутствие базиса (ГФП-фолбэк)"
+
+    # Фикс числа (руками): февраль (ВЭД, 00001) — ПП годовой 999, а не базисные
+    # 2027-оси: ПланНовый = 999 − ЗУ(0) + КМ(0) = 999; выпуск = 999 + 25 (перенос).
+    orders = {(d, g, p): m for d, g, p, m in rows_empty if d != "Итого"}
+    output = {(g, p): m for d, g, p, m in rows_empty if d == "Итого"}
+    assert orders[("ВЭД", "00001", "2027-02-01")] == "999.00"
+    assert output[("00001", "2027-02-01")] == "1024.00"
 
 # --- П.2: согласование ------------------------------------------------------------
 

@@ -1,0 +1,19 @@
+{
+  "comment": "Живой сценарий ГФП-фолбэка (030/П.8, REQ-8, backlog 239; приёмка 027 07.12: базис 2027-осей выбран, окно 2026 — сервер молча брал годовой, фронт показывал пусто; записанная версия ≠ предпросмотр). Эталон — СЕРВЕР: screen_version.load_operands — базис без строк реальных направлений в окне → «План прошлый» из годового. Сентинел «Итого» в окне базиса — агрегат, не операнд плана заказов (OUTPUT_SENTINEL, screen_version.py; basis_plan снимка его НЕ исключает — обе стороны обязаны не считать его строкой базиса). Читают ОБЕ стороны: tests/test_plan_versions.py (pytest — вставка строк в БД, запись версии) и web/src/plan/exportExcel.test.ts (node --test — buildScreenModel по снимку).",
+  "window": ["2026-12-01", "2027-01-01", "2027-02-01"],
+  "basis_rows": [
+    { "direction_code": "ВЭД", "analytic_group_code": "00001", "period": "2027-03-01", "mass_g": "4000.00" },
+    { "direction_code": "ВЭД", "analytic_group_code": "00001", "period": "2027-04-01", "mass_g": "5000.00" },
+    { "direction_code": "Итого", "analytic_group_code": "00001", "period": "2026-12-01", "mass_g": "1000.00" }
+  ],
+  "annual_rows": [
+    { "direction_code": "ВЭД", "analytic_group_code": "00001", "period": "2026-12-01", "mass_g": "1200.50" },
+    { "direction_code": "ВЭД", "analytic_group_code": "00001", "period": "2027-01-01", "mass_g": "1400.25" },
+    { "direction_code": "ВЭД", "analytic_group_code": "00001", "period": "2027-02-01", "mass_g": "999.00" }
+  ],
+  "expected_plan_prev": [
+    { "direction_code": "ВЭД", "analytic_group_code": "00001", "period": "2026-12-01", "mass_g": "1200.50" },
+    { "direction_code": "ВЭД", "analytic_group_code": "00001", "period": "2027-01-01", "mass_g": "1400.25" },
+    { "direction_code": "ВЭД", "analytic_group_code": "00001", "period": "2027-02-01", "mass_g": "999.00" }
+  ]
+}

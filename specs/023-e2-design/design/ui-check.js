@@ -144,6 +144,24 @@ setTimeout(() => {
   step('замок: закрыть и открыть декабрь', () => { fire({ 'data-act': 'mlock', 'data-m': '2' }); fire({ 'data-act': 'mlock', 'data-m': '2' }); });
   step('замок: открыть ноябрь (M1 переезжает)', () => fire({ 'data-act': 'mlock', 'data-m': '1' }));
   step('фильтры строк: Подряд / Серебро', () => { fire({ 'data-act': 'fpod' }); fire({ 'data-act': 'fsilver' }); fire({ 'data-act': 'fpod' }); fire({ 'data-act': 'fsilver' }); });
+  /* 030/П.5: Q4 закрыта решением «разрешить» — серебро-ввод доступен */
+  step('030/П.5: серебро-строки заказов — корректировка вводима (нет locked, нет тултипа Q4)', () => {
+    fire({ 'data-act': 'fsilver' });
+    const h = pageHtml();
+    if (/вопрос Q4/.test(h)) throw new Error('тултип «вопрос Q4 спеки» остался');
+    if (/<td class="locked[^"]*"[^>]*>—<\/td>/.test(h)) throw new Error('locked-клетка «—» серебро-корректировки осталась');
+    const svcRows = (h.match(/<tr class="svc">[\s\S]*?<\/tr>/g) || []);
+    const withCorr = svcRows.filter(r => /data-act="corr"/.test(r));
+    if (!withCorr.length) throw new Error('серебро-строка заказов без вводимой клетки «Коррект ручная»');
+    if (!/не входит в ИТОГО/.test(h)) throw new Error('нет нейтральной пометки «не входит в ИТОГО»');
+    fire({ 'data-act': 'fsilver' });
+  });
+  step('030/П.5: серебро-группы выпуска — перенос вводим (кнопка trf)', () => {
+    const h = pageHtml();
+    const svcRows = (h.match(/<tr class="svc">[\s\S]*?<\/tr>/g) || []);
+    const withTrf = svcRows.filter(r => /data-act="trf"/.test(r));
+    if (!withTrf.length) throw new Error('серебро-строка блока «Выпуск» без вводимой клетки «Перенос»');
+  });
   step('«?» блока (поповер происхождения)', () => { fire({ 'data-act': 'q', 'data-q': 'a' }); fire({ 'data-act': 'qclose' }); fire({ 'data-act': 'q', 'data-q': 'b' }); fire({ 'data-act': 'qclose' }); });
   step('срез: старт/горизонт/базис/остатки', () => { els['select'] = Object.assign(fakeEl('select'), {}); });
   step('инлайн-ввод корректировки: открыть, Esc, открыть, Enter', () => {
@@ -265,7 +283,7 @@ setTimeout(() => {
     if (pageHtml().indexOf('id="inline-inp"') >= 0) throw new Error('инлайн-инпут не закрылся при открытии редактора');
     fire({ 'data-act': 'oclose' });
   });
-  step('форма переноса: основание НЕобязательно при вводе (глобальное правило — до «Сохранить»)', () => {
+  step('форма переноса: основание НЕобязательно при вводе (030/П.4 — опционально и при «Сохранить»)', () => {
     fire({ 'data-act': 'trf-form', 'data-g': 'Массовка', 'data-m': '2' });
     els['#trf-from'] = Object.assign(fakeEl('select'), { value: '2026-12' });
     els['#trf-m'] = Object.assign(fakeEl('input'), { value: '30000' });

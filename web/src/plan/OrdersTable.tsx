@@ -332,7 +332,7 @@ export function OrdersTable({
       <CellText key="g" variant="l2">
         {model.groupName.get(row.group) ?? row.group}
         {isSilver && (
-          <span className="fp-ag" data-tip="Серебро-группа: металл — производный группы (PQ)">
+          <span className="fp-ag" data-tip="Серебро-группа: металл — производный группы (PQ); не входит в ИТОГО и балансы (В4)">
             Ag
           </span>
         )}
@@ -362,17 +362,9 @@ export function OrdersTable({
         } else if (f === "zu") {
           cells.push(<CellNum key={`zu-${mi}`} v={c.zu} sep={first} tip={`Факт утверждённых заказов, слепок #${snapshotId}`} />);
         } else if (f === "km") {
-          if (isSilver) {
-            cells.push(
-              <div
-                key={`km-${mi}`}
-                className={cellCls("fp-td", "locked", first && "gsep")}
-                data-tip="Серебро-строка: ввод корректировки заблокирован (вопрос Q4 спеки)"
-              >
-                —
-              </div>,
-            );
-          } else {
+          // 030/П.5 (Q4 закрыта решением «разрешить»): серебро-строки вводимы
+          // как обычные; правило «серебро не входит в ИТОГО/балансы» не менялось.
+          {
             const key = { direction: row.direction, group: row.group, mi };
             const month = months[mi];
             const isEditing =
@@ -507,7 +499,7 @@ export function OrdersTable({
           className="fp-fchip"
           aria-pressed={filters.silver}
           onClick={() => onFiltersChange({ ...filters, silver: !filters.silver })}
-          data-tip="Показать серебро-группы направления (металл — производный от группы; входит в итог направления)"
+          data-tip="Показать серебро-группы направления (металл — производный от группы; не входит в ИТОГО и балансы, В4)"
         >
           Серебро
         </button>

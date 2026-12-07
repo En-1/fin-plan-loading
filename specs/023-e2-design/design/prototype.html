@@ -961,7 +961,7 @@ function ordersBlockHtml(){
   var h = '<section class="blk"><div class="blk-h"><h2>Заказы по направлениям</h2>' +
     '<span class="sub">граммы, 2 знака</span><span class="grow"></span>' +
     '<button class="fchip" data-act="fpod" aria-pressed="' + state.fPod + '" data-tip="Показать строки «В тч подряд» — ЗаяУтвД: утверждённые заказы с видом договора «Д» (давальческое)">Подряд</button>' +
-    '<button class="fchip" data-act="fsilver" aria-pressed="' + state.fSilver + '" data-tip="Показать серебро-группы направления (металл — производный от группы; входит в итог направления)">Серебро</button>' +
+    '<button class="fchip" data-act="fsilver" aria-pressed="' + state.fSilver + '" data-tip="Показать серебро-группы направления (металл — производный от группы; не входит в ИТОГО и балансы, В4)">Серебро</button>' +
     '<button class="qbtn" data-act="q" data-q="a" aria-label="Происхождение величин и формулы блока">?</button></div>';
   /* шапка (итерация 4): верх — блоки 1 уровня, низ — месяцы; верхний ряд строго по фактическим
      колонкам — тело идёт полями в том же порядке. Одномоментные ЗаяНеСогл и Остатки —
@@ -1051,7 +1051,7 @@ function ezTip(d, mi){
 }
 function orderRowHtml(d, r, months, isSilver){
   var openSel = months.filter(function(mi){ return state.locks[mi]; });
-  var h = '<tr' + (isSilver ? ' class="svc"' : '') + '><td class="l">' + (isSilver ? '' : esc(d.name)) + '</td><td class="l l2">' + esc(r.group) + (isSilver ? ' <span class="ag">Ag</span>' : '') + '</td>';
+  var h = '<tr' + (isSilver ? ' class="svc"' : '') + '><td class="l">' + (isSilver ? '' : esc(d.name)) + '</td><td class="l l2">' + esc(r.group) + (isSilver ? ' <span class="ag" data-tip="Серебро-группа: не входит в ИТОГО и балансы (В4)">Ag</span>' : '') + '</td>';
   h += '<td class="num' + (r.nesogl == null ? ' nullv' : '') + '" data-tip="' + (r.nesogl == null ? 'Несогласованных заказов в срезе нет (—)' : 'Справочно: прогноз закрытия несогласованных, срез на ' + state.today) + '">' + fmt(r.nesogl) + '</td>';
   var ostV = r.ost[state.ostCut];
   h += '<td class="num gsep' + (ostV == null ? ' nullv' : '') + '" data-tip="' + (ostV == null ? 'Остатков к запуску в срезе ' + D.MONTHS[state.ostCut].short + ' нет (—)' : 'Остатки к запуску, срез ' + D.MONTHS[state.ostCut].short) + '">' + fmt(ostV) + '</td>';
@@ -1064,7 +1064,7 @@ function orderRowHtml(d, r, months, isSilver){
     h += '<td class="num' + (j === 0 ? ' gsep' : '') + '" data-tip="Факт утверждённых заказов, слепок #' + state.snapshot.id + '">' + fmt(r.zayaUtv[mi]) + '</td>';
   });
   /* коррект ручная — только открытые месяцы (колонок закрытых месяцев нет); инлайн-ввод (клик), форма — ⋯/двойной клик */
-  openSel.forEach(function(mi, j){ h += kmCell(d, r, mi, isSilver, j === 0); });
+  openSel.forEach(function(mi, j){ h += kmCell(d, r, mi, j === 0); });
   months.forEach(function(mi, j){
     var rc = state.V.rowCalc[d.name + '|' + r.group][mi];
     h += tdCalc(rc.ez, ezTip(d, mi), rc.ez < 0, j === 0);
@@ -1075,12 +1075,11 @@ function orderRowHtml(d, r, months, isSilver){
   });
   return h + '</tr>';
 }
-function kmCell(d, r, mi, isSilver, sep){
+function kmCell(d, r, mi, sep){
   var mo = D.MONTHS[mi];
   var h = '';
-  if (isSilver){
-    h += '<td class="locked' + (sep ? ' gsep' : '') + '" data-tip="Серебро-строка: ввод корректировки заблокирован (вопрос Q4 спеки)">—</td>';
-  } else {
+  /* 030/П.5 (Q4 закрыта решением «разрешить»): серебро-строки вводимы как обычные */
+  {
     var cv = corrValue(d.name, r.group, mo.key);
     if (state.inline && state.inline.kind === 'corr' && state.inline.dir === d.name && state.inline.group === r.group && state.inline.mi === mi){
       h += '<td class="editing' + (sep ? ' gsep' : '') + '"><input class="cellinp" id="inline-inp" inputmode="decimal" aria-label="Корректировка, ' + esc(d.name) + ' × ' + esc(r.group) + ', ' + mo.label + '" placeholder="−12 000,00" value="' + (cv.value != null ? String(cv.value).replace('.', ',') : '') + '" data-tip="Enter — записать черновик · Esc — отмена"></td>';
@@ -1145,7 +1144,7 @@ function outputBlockHtml(){
 function outputRowHtml(gn, months){
   var g = state.V.groups[gn];
   var isSvc = gn.indexOf('Серебро') === 0;
-  var h = '<tr' + (isSvc ? ' class="svc"' : '') + '><td class="l rsep">' + esc(gn) + (isSvc ? ' <span class="ag">Ag</span>' : '') + (gn === '375 проба' ? ' <span class="ag">375</span>' : '') + '</td>';
+  var h = '<tr' + (isSvc ? ' class="svc"' : '') + '><td class="l rsep">' + esc(gn) + (isSvc ? ' <span class="ag" data-tip="Серебро-группа: не входит в ИТОГО и балансы (В4)">Ag</span>' : '') + (gn === '375 проба' ? ' <span class="ag">375</span>' : '') + '</td>';
   var ov = g.ost[state.ostCut];
   h += '<td class="num' + (ov == null ? ' nullv' : '') + '" data-tip="' + (ov == null ? 'Остатков нет (—); в формуле учтено как 0' : 'Остатки к запуску, срез ' + D.MONTHS[state.ostCut].short + ' — в формуле месяца участвует только «своим» месяцом') + '">' + fmt(ov) + '</td>';
   /* поля × месяцы — строго в порядке блоков шапки (итерация 4) */
@@ -1166,9 +1165,8 @@ function outputRowHtml(gn, months){
   months.forEach(function(mi, j){
     var mo = D.MONTHS[mi];
     var sep = j === 0 ? ' gsep' : '';
-    if (isSvc){
-      h += '<td class="locked num' + sep + '" data-tip="Серебро-группа: перенос заблокирован (вопрос Q4 спеки)">' + fmt(g.tr[mi]) + '</td>';
-    } else if (state.inline && state.inline.kind === 'trf' && state.inline.group === gn && state.inline.mi === mi){
+    /* 030/П.5 (Q4 закрыта): перенос по серебро-группам разрешён (isSvc-блок снят) */
+    if (state.inline && state.inline.kind === 'trf' && state.inline.group === gn && state.inline.mi === mi){
       var curOut = null;
       state.drafts.transfers.forEach(function(t){ if (t.group === gn && t.from === mo.key && t.kind === 'add') curOut = t; });
       h += '<td class="editing' + sep + '"><input class="cellinp" id="inline-inp" inputmode="decimal" aria-label="Перенос из ' + mo.label + ' в ' + D.MONTHS[Math.min(mi + 1, 4)].label + ', итог" placeholder="85 000" value="' + (curOut && curOut.mass != null ? String(curOut.mass).replace('.', ',') : '') + '" data-tip="Итог переноса из ' + mo.short + ' в ' + D.MONTHS[Math.min(mi + 1, 4)].short + ': в ' + mo.short + ' минус, в следующем плюс · Enter — черновик · Esc — отмена · двойной клик — редактор «База ± Плановый запуск»"></td>';

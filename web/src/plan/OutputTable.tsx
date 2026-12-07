@@ -206,7 +206,7 @@ export function OutputTable({
       <div key="g" className="fp-td l rsep">
         {name}
         {isSilver && (
-          <span className="fp-ag" data-tip="Серебро-группа (металл — производный имени, PQ)">
+          <span className="fp-ag" data-tip="Серебро-группа (металл — производный имени, PQ); не входит в ИТОГО и балансы (В4)">
             Ag
           </span>
         )}
@@ -237,19 +237,11 @@ export function OutputTable({
             />,
           );
         } else if (f === "tr") {
-          const month = months[mi];
-          const key = { group, mi };
-          if (isSilver) {
-            cells.push(
-              <div
-                key={`tr-${mi}`}
-                className={cellCls("fp-td", "locked", first && "gsep")}
-                data-tip="Серебро-группа: перенос заблокирован (вопрос Q4 спеки)"
-              >
-                {fmt(c.tr)}
-              </div>,
-            );
-          } else {
+          // 030/П.5 (Q4 закрыта решением «разрешить»): перенос по серебро-группам
+          // разрешён (как в живой форме); итоги/балансы — по-прежнему золото.
+          {
+            const month = months[mi];
+            const key = { group, mi };
             const isEditing =
               input.editing?.kind === "trf" && input.editing.group === group && input.editing.mi === mi;
             const outDraft =

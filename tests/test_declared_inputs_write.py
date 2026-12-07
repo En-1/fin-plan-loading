@@ -318,10 +318,59 @@ async def test_hidden_capture_rejected(planning_client, auth_headers, seeded) ->
     )
 
 
-async def test_negative_mass_rejected(planning_client, auth_headers, seeded) -> None:
+async def test_negative_transfer_rejected(planning_client, auth_headers, seeded) -> None:
+    """030/П.2: минус у ПЕРЕНОСА (оси различны) — итог-абсолют, строго положителен."""
     await _assert_rejected(
-        planning_client, auth_headers, seeded, _body("qs-x", [_row(mass_g="-0.001")]), fragment="неотрицательна"
+        planning_client,
+        auth_headers,
+        seeded,
+        _body(
+            "qs-x",
+            [_row(request_period="2026-11-01", mass_g="-0.001")],
+        ),
+        fragment="строго положительна",
     )
+
+
+async def test_zero_transfer_rejected(planning_client, auth_headers, seeded) -> None:
+    """030/П.2: нулевой перенос — не отмена (отмена живёт у корректировки), а пустой
+    итог-абсолют: 422, как у минуса."""
+    await _assert_rejected(
+        planning_client,
+        auth_headers,
+        seeded,
+        _body(
+            "qs-x",
+            [_row(request_period="2026-11-01", mass_g="0.000")],
+        ),
+        fragment="строго положительна",
+    )
+
+
+async def test_negative_correction_accepted(
+    planning_client, auth_headers, seeded
+) -> None:
+    """030/П.2: минус у КОРРЕКТИРОВКИ (оси равны) — аддитивная дельта ЕщеЗаяв,
+    принимается («клиент заказал меньше», живая приёмка 07.12)."""
+    response = await planning_client.post(
+        LOAD_URL, headers=auth_headers, json=_body("qs-neg1", [_row(mass_g="-500.000")])
+    )
+    assert response.status_code == 200, response.text
+
+    current = await planning_client.get(
+        "/api/v1/fin-plan/declared-inputs/current", headers=auth_headers
+    )
+    items = current.json()["items"]
+    assert len(items) == 1
+    assert items[0]["mass_g"] == "-500.000"
+
+    audit = await planning_client.get(
+        "/api/v1/fin-plan/declared-inputs/audit", headers=auth_headers
+    )
+    entries = audit.json()["items"]
+    assert len(entries) == 1
+    assert entries[0]["old_mass_g"] is None
+    assert entries[0]["new_mass_g"] == "-500.000"
 
 
 async def test_overprecise_mass_rejected(planning_client, auth_headers, seeded) -> None:

@@ -36,7 +36,7 @@ sqlite), `_loaded_at_type()` (DATETIME2 / DATETIME).
 | `request_period` | `Date` | нет | вторая ось Р-8: период ПОЛУЧЕНИЯ заявки; = `period` у корректировки, ≠ у переноса |
 | `direction_code` | `Unicode(50)`, FK → `dict_plan_direction.code` | нет | тот же справочник, что у плана |
 | `analytic_group_code` | `Unicode(5)`, FK → `dict_analytic_group.code` | нет | тот же справочник |
-| `mass_g` | `Numeric(18,3)`, `CHECK mass_g >= 0` | нет | АБСОЛЮТ согласованного; 0 = «пустой остаток» легален |
+| `mass_g` | `Numeric(18,3)`, `CHECK (period = request_period) OR (mass_g > 0)` (миграция 0018) | нет | корректировка — аддитивная ДЕЛЬТА (знак допустим, 0 = отмена); перенос — итог-абсолют, строго > 0 |
 | `origin` | `Unicode(10)`, `CHECK origin IN ('manual','calculated')` | нет | Р-1; Ш6.1 пишет `manual` |
 | `capture_id` | `_bigint_identity()`, FK → `capture_batch.capture_id` | нет | Р-3 (1/2): слепок витрины факта заявок целиком |
 | `load_batch_id` | `_bigint_identity()`, FK → `load_batch.id` | нет | Р-3 (2/2): версия плана-базиса; ЕДИНСТВЕННОЕ место базиса |
@@ -75,8 +75,10 @@ analytic_group_code, batch_id)`, `ix_declared_input_audit_batch (batch_id)`.
 - `ORIGIN_MANUAL = 'manual'`, `ORIGIN_CALCULATED = 'calculated'`, `ORIGINS`;
 - `STATUS_ACCEPTED = 'accepted'`; `LOADED_BY_MAX = 255`; `CLIENT_REF_MAX = 64`,
   `EXTERNAL_REF_MAX = 400`;
-- парсеры тела (Pydantic в роутере — форма; домен — содержимое): масса (3 знака,
-  неотрицательная), периоды (первый день месяца), `origin`, `reverts_batch_id ≥ 1`;
+- парсеры тела (Pydantic в роутере — форма; домен — содержимое): масса (3 знака; знак —
+  правило строки 030/П.2: корректировка `period == request_period` — любой знак
+  (аддитивная дельта), перенос — строго `> 0` (итог-абсолют), 0 — отмена), периоды
+  (первый день месяца), `origin`, `reverts_batch_id ≥ 1`;
 - доменные ошибки: `DeclaredRejectedError` (→422), `DeclaredStaleBasisError` (→409,
   несёт свежие операнды), `DeclaredClientRefConflictError` (→409), `DeclaredNotFoundError`
   (→404).
@@ -92,8 +94,9 @@ analytic_group_code, batch_id)`, `ix_declared_input_audit_batch (batch_id)`.
 6. Операнды: `capture_id`/`load_batch_id` не существуют или слепок скрыт → 422.
 7. Stale: свежее зерно слепка / свежее версия оси базиса → 409 `stale_basis` + тело
    со свежими операндами.
-8. `mass_g < 0`, точность > 3 знаков, период не первым днём месяца, `origin` вне
-   множества → 422.
+8. Точность > 3 знаков, целых разрядов > 15, период не первым днём месяца, `origin` вне
+   множества, минус или ноль у ПЕРЕНОСА (оси различны — итог-абсолют) → 422. Минус у
+   корректировки (оси равны) валиден (030/П.2).
 9. `reverts_batch_id` не существует → 422.
 
 Отказ на любом шаге — БД-транзакция не начиналась либо откат: регистр нетронут

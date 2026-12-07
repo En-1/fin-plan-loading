@@ -336,15 +336,13 @@ def test_model_literals_match_migration() -> None:
     расходило бы тестовую и боевую БД (грабля F8.3). Сверка по ИМЕНАМ констрейнтов и
     СОСТАВАМ колонок.
     """
-    # CHECK-литералы — дословно.
+    # CHECK-литералы — дословно. Владелец инварианта массы — ГОЛОВНАЯ ревизия
+    # (0018 заменила CHECK знака; канон 0017: пиннинг моделей на исторической
+    # ревизии краснел бы от каждой следующей замены) — сведение в тесте 0018.
     row_args = DeclaredInputRow.__table__
     checks = {
         c.name: sqlalchemy_expr_to_str(c.sqltext) for c in row_args.constraints if isinstance(c, sa.CheckConstraint)
     }
-    assert (
-        checks.get("ck_declared_input_row_mass_non_negative")
-        == MIGRATION_0013.CHECK_MASS_NON_NEGATIVE
-    )
     assert checks.get("ck_declared_input_row_origin") == MIGRATION_0013.CHECK_ORIGIN
 
     # UNIQUE полного ключа строки — тот же состав колонок.

@@ -63,7 +63,14 @@ class DeclaredRowPayload(BaseModel):
     )
     direction_code: str = Field(..., max_length=50)
     analytic_group_code: str = Field(..., max_length=5)
-    mass_g: str = Field(..., description="АБСОЛЮТ согласованного, граммы, 3 знака")
+    mass_g: str = Field(
+        ...,
+        description=(
+            "Масса, граммы, 3 знака. Корректировка (period == request_period) —"
+            " аддитивная дельта, знак допустим; перенос — итог-абсолют, строго > 0;"
+            " 0 — отмена"
+        ),
+    )
     origin: str = Field(..., max_length=10, description="manual | calculated")
     capture_id: int = Field(..., ge=1, description="Слепок витрины факта заявок (целиком)")
     load_batch_id: int = Field(..., ge=1, description="Версия плана-базиса")

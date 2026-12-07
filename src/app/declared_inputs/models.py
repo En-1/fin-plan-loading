@@ -150,7 +150,12 @@ def _parse_month(value: Any, field_name: str) -> date:
 
 
 def _parse_mass(value: Any) -> Decimal:
-    """Масса: неотрицательная, не точнее 3 знаков (контракт мер NUMERIC(18,3))."""
+    """Масса: не точнее 3 знаков, целых разрядов — по модулю (контракт мер NUMERIC(18,3)).
+
+    Знак НЕ проверяется здесь: правило знака — на уровне строки (030/П.2): минус —
+    только у корректировки (`period == request_period`, аддитивная дельта ЕщеЗаяв);
+    перенос — итог-абсолют и строго положителен; 0 — отмена, валиден всегда.
+    """
     if isinstance(value, bool) or not isinstance(value, str | int | float | Decimal):
         raise _reject(f"mass_g: ожидается число-строкой с 3 знаками, получено {shortened(str(value))!r}")
     try:
@@ -164,8 +169,6 @@ def _parse_mass(value: Any) -> Decimal:
         raise _reject(
             f"mass_g: ожидается конечное число, получено {shortened(str(value))!r}"
         )
-    if mass < 0:
-        raise _reject(f"mass_g: масса неотрицательна, получено {mass}")
     exponent = mass.as_tuple().exponent
     if isinstance(exponent, int) and -exponent > MASS_SCALE:
         raise _reject(f"mass_g: точность не выше {MASS_SCALE} знаков, получено {mass}")
@@ -247,6 +250,13 @@ def parse_declared_body(document: Any) -> DeclaredBody:
         if row.origin not in ORIGINS:
             raise _reject(
                 f"rows[{index}].origin: допустимы {', '.join(ORIGINS)}, получено {row.origin!r}"
+            )
+        # Знак (030/П.2): минус — только у корректировки (оси равны, аддитивная дельта
+        # ЕщеЗаяв = ПП − ЗУ + КМ); перенос — итог-абсолют, строго положителен; 0 — отмена.
+        if row.period != row.request_period and row.mass_g <= 0:
+            raise _reject(
+                f"rows[{index}].mass_g: перенос (period != request_period) — итог-абсолют,"
+                f" масса строго положительна, получено {row.mass_g}"
             )
         if row.full_key in seen_keys:
             first = seen_keys[row.full_key]

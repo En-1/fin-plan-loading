@@ -1060,7 +1060,13 @@ class DeclaredInputRow(Base):
         # Access-path пиннинга ретенции (F8.2): скан `WHERE capture_id IN (…)` по
         # append-only регистру — индекс миграцией 0015 (бэклог 021).
         Index("ix_declared_input_row_capture", "capture_id"),
-        CheckConstraint("mass_g >= 0", name="ck_declared_input_row_mass_non_negative"),
+        # Знак — только у корректировок (030/П.2): дельта period==request_period
+        # аддитивна в ЕщеЗаяв = ПП − ЗУ + КМ; перенос (иная вторая ось) — итог-абсолют
+        # и строго положителен; 0 (отмена) валиден всегда. Миграция 0018.
+        CheckConstraint(
+            "(period = request_period) OR (mass_g > 0)",
+            name="ck_declared_input_row_mass_sign_rule",
+        ),
         CheckConstraint(
             "origin IN ('manual', 'calculated')", name="ck_declared_input_row_origin"
         ),

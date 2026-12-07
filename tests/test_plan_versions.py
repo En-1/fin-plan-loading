@@ -232,6 +232,71 @@ async def _counts(sessionmaker: async_sessionmaker) -> dict[str, int]:
 # --- happy path: две части, операнды, снимок сверки, статус «черновик» -------------
 
 
+async def test_negative_correction_gives_minus_in_rollup(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """030/П.2: минус-корректировка (period == request_period) принимается и даёт
+    минус в свёртке: ЕщеЗаяв(02) = ПП − ЗУ + КМ = 40 − 0 − 15 = 25; ПланНовый = 25;
+    ПлановыйВыпуск(00001, 02) = ЕщеЗаяв + С(перенос) = 25 + 25 = 50 («клиент заказал
+    меньше», живая приёмка 07.12)."""
+    neg_batch = await _declare(
+        planning_client,
+        auth_headers,
+        "pv-neg",
+        [
+            _declared_row(
+                world["capture_id"],
+                period="2027-02-01",
+                request_period="2027-02-01",
+                mass_g="-15.000",
+                external_ref="тест 030: минус-корректировка",
+            )
+        ],
+    )
+    response = await planning_client.post(
+        VERSIONS_URL,
+        headers=auth_headers,
+        json=_body(
+            world,
+            client_ref="pv-neg-v",
+            declared_batch_ids=[world["corr_batch"], world["trf_batch"], neg_batch],
+        ),
+    )
+    assert response.status_code == 200, response.text
+    load_batch_id = response.json()["load_batch_id"]
+
+    async with planning_sessionmaker() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(PlanOutputFact).where(PlanOutputFact.load_batch_id == load_batch_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    orders = {
+        (row.direction_code, row.analytic_group_code, row.period.isoformat()): str(row.mass_g)
+        for row in rows
+        if row.direction_code != "Итого"
+    }
+    output = {
+        (row.analytic_group_code, row.period.isoformat()): str(row.mass_g)
+        for row in rows
+        if row.direction_code == "Итого"
+    }
+    # Отличие от EXPECTED_ORDERS/EXPECTED_OUTPUT — ТОЛЬКО февраль (ВЭД,00001):
+    # 40 − 15 = 25 (заказы) и 65 − 15 = 50 (выпуск). Прочие числа — как в мире.
+    assert orders == {
+        **EXPECTED_ORDERS,
+        ("ВЭД", "00001", "2027-02-01"): "25.00",
+    }
+    assert output == {
+        **EXPECTED_OUTPUT,
+        ("00001", "2027-02-01"): "50.00",
+    }
+
+
 async def test_requires_authorization(planning_client, world) -> None:
     response = await planning_client.post(
         VERSIONS_URL, json=_body(world, client_ref="pv-auth")

@@ -65,6 +65,26 @@ TRANSFER_BODY = {
 }
 
 
+# 030/П.2: минус-корректировка (оси равны) — аддитивная дельта; дубли полного ключа
+# с базовой пачкой нет, old = NULL (первая правка этого ключа в пачке).
+NEGATIVE_CORRECTION_BODY = {
+    "client_ref": "golden-negative-correction",
+    "rows": [
+        {
+            "period": "2026-12-01",
+            "request_period": "2026-12-01",
+            "direction_code": "Розница",
+            "analytic_group_code": "00001",
+            "mass_g": "-500.000",
+            "origin": "manual",
+            "capture_id": 43,
+            "load_batch_id": 12,
+            "external_ref": "звонок: клиент заказал меньше",
+        }
+    ],
+}
+
+
 def _payload_jsonable(document: dict, current_values: dict) -> dict:
     body = parse_declared_body(document)
     from decimal import Decimal
@@ -82,6 +102,14 @@ def _payload_jsonable(document: dict, current_values: dict) -> dict:
 def test_correction_payload_matches_golden() -> None:
     golden = GOLDEN_DIR / "declared_inputs_write_payload_correction.json"
     actual = _payload_jsonable(CORRECTION_BODY, current_values={})
+    assert actual == json.loads(golden.read_text(encoding="utf-8"))
+
+
+def test_negative_correction_payload_matches_golden() -> None:
+    """030/П.2: минус-корректировка проходит сборку нагрузки записи без изменений
+    формы — знак живёт только в значении (и в правиле строки, не в payload)."""
+    golden = GOLDEN_DIR / "declared_inputs_write_payload_negative_correction.json"
+    actual = _payload_jsonable(NEGATIVE_CORRECTION_BODY, current_values={})
     assert actual == json.loads(golden.read_text(encoding="utf-8"))
 
 

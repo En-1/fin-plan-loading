@@ -25,9 +25,11 @@ from app.planning.formulas import (
     OrdersRowOperands,
     ScreenOperands,
     compute_rollup,
+    r2,
 )
 
 FIXTURE = Path(__file__).parent / "golden" / "screen_rollup_fixture.json"
+R2_PROBES = Path(__file__).parent / "golden" / "r2_half_probes.json"
 
 
 def _decimal(value: str) -> Decimal:
@@ -126,3 +128,16 @@ def test_server_rollup_matches_shared_fixture() -> None:
             assert calc.d1 == _decimal(expected["d1"])
             assert calc.d2 == _decimal(expected["d2"])
             assert calc.div == _decimal(expected["div"])
+
+
+def test_r2_half_probes_parity() -> None:
+    """030/П.7 (backlog 230): пробы половинок x.xx5 — сервер-эталон на общей фикстуре.
+
+    Общий файл с фронтовым тестом (`web/src/plan/rollupParity.test.ts`): все 10
+    проб обязаны совпадать сервер/фронт — половинки округляются half-up (exact),
+    без float-шума (записанная версия = предпросмотр, REQ-8).
+    """
+    probes = json.loads(R2_PROBES.read_text(encoding="utf-8"))["probes"]
+    assert len(probes) == 10, "в фикстуре обязано быть 10 проб"
+    for probe in probes:
+        assert r2(_decimal(probe["mass"])) == _decimal(probe["expected"]), probe["mass"]

@@ -1,0 +1,15 @@
+{
+  "comment": "Пробы половинок r2 (backlog 230, REQ-8 / 030 П.7): массы вида x.xx5 — штатный Numeric(18,3). Эталон — СЕРВЕР (exact-Decimal half-up floor(x*100+0.5), src/app/planning/formulas.py); фронт обязан повторять (web/src/plan/formulas.ts). Десятое имя записи (0.015) — сестра пробы 1.015 (float64-представление ниже половины); девять остальных перечислены в backlog 230. Читают ОБЕ стороны: tests/test_planning_formulas_golden.py (pytest) и web/src/plan/rollupParity.test.ts (node --test).",
+  "probes": [
+    { "mass": "0.005", "expected": "0.01" },
+    { "mass": "1.005", "expected": "1.01" },
+    { "mass": "2.005", "expected": "2.01" },
+    { "mass": "3.005", "expected": "3.01" },
+    { "mass": "5.005", "expected": "5.01" },
+    { "mass": "7.005", "expected": "7.01" },
+    { "mass": "1.015", "expected": "1.02" },
+    { "mass": "10.005", "expected": "10.01" },
+    { "mass": "2.675", "expected": "2.68" },
+    { "mass": "0.015", "expected": "0.02" }
+  ]
+}

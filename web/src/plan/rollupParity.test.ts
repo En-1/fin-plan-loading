@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { computeAll, r2, type ManualInputs, type ScreenInput } from "./formulas.ts";
 
+const R2_PROBES_URL = new URL("../../../tests/golden/r2_half_probes.json", import.meta.url);
 const FIXTURE_URL = new URL("../../../tests/golden/screen_rollup_fixture.json", import.meta.url);
 const fixture = JSON.parse(readFileSync(fileURLToPath(FIXTURE_URL), "utf-8")) as {
   months: string[];
@@ -148,4 +149,17 @@ test("computeAll совпадает с общей фикстурой парит�
       assert.equal(r2(calc.div ?? NaN), Number(exp.div), `div ${exp.month}`);
     }
   });
+});
+
+// 030/П.7 (backlog 230): пробы половинок x.xx5 — все 10 обязаны совпадать с
+// сервером (exact-Decimal half-up); фронт повторяет математику без float-шума.
+test("r2: 10 проб половинок (backlog 230) — half-up как сервер", () => {
+  const probes = JSON.parse(readFileSync(fileURLToPath(R2_PROBES_URL), "utf-8")).probes as Array<{
+    mass: string;
+    expected: string;
+  }>;
+  assert.equal(probes.length, 10, "в фикстуре обязано быть 10 проб");
+  for (const p of probes) {
+    assert.equal(r2(Number(p.mass)), Number(p.expected), `r2(${p.mass})`);
+  }
 });

@@ -218,7 +218,15 @@ export function CmpTable({ model, vitrine, selected, manual, basisAsOfShort }: C
         <span className="sub">аналитические группы · месяцы × поля · граммы, 2 знака</span>
         <span className="grow" />
       </div>
-      <GridTable cols={cols} col1W={GROUP_W_WIDE} header={header} rowCount={rowCount} renderRow={renderRow} />
+      <GridTable
+        cols={cols}
+        col1W={GROUP_W_WIDE}
+        header={header}
+        rowCount={rowCount}
+        renderRow={renderRow}
+        /* 031/П.7: ИТОГО (строка null между золотом и серебром) — выделение. */
+        rowClassName={(i) => (i === model.goldGroups.length ? "sumrow" : undefined)}
+      />
       <div className="fp-reserved">⌛ Расчёт плановых остатков — зарезервировано ФД §7 (не входит в этап)</div>
     </section>
   );

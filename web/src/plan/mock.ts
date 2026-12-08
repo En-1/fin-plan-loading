@@ -157,28 +157,7 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
     }
   }
 
-  // Групповые факты: запущено/брак (агрегат по направлениям).
   const allGroups = [...GOLD, ...SILVER];
-  const zap: Record<string, number[]> = {};
-  const brak: Record<string, number[]> = {};
-  for (const [gcode] of allGroups) {
-    zap[gcode] = [];
-    brak[gcode] = [];
-    for (let m = 0; m < 4; m++) {
-      let sumZu = 0;
-      let sumPp = 0;
-      for (const r of rows.filter((x) => x.group === gcode)) {
-        sumZu += r.zayaUtv[m];
-        sumPp += r.planPrev[m];
-      }
-      const share = m <= 1 ? 0.86 + rnd() * 0.12 : m === 2 ? 0.8 + rnd() * 0.15 : 0.6 + rnd() * 0.2;
-      const z = r2((m <= 1 ? sumZu : sumPp) * share);
-      zap[gcode].push(z);
-      brak[gcode].push(m === 3 ? 0 : r2(z * (0.005 + rnd() * 0.015)));
-    }
-  }
-  zap["00375"] = zap["00375"].map(() => r2(15000 + rnd() * 70000));
-  brak["00375"] = zap["00375"].map((z) => r2(z * 0.008));
 
   // Пример владельца: остаток заявки Бриллиантов за дек = 46 681,06 (⟲ редактора).
   const brill = rows.find((r) => r.group === "00001")!;
@@ -190,19 +169,27 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
       facts.push({ direction, analytic_group_code: group, period, source_code, mass_g: mass.toFixed(3) });
     }
   };
+  // 031/П.1: факты запуска/брака — ПО НАПРАВЛЕНИЯМ, как в реальном слепке PQ
+  // (строка ФактПлан/ФактБрак несёт канал): входят в «Запущено/Брак» групп
+  // (блок Б — суммы по направлениям) и у «Остатков…» — в столбец ЗяУтв
+  // (= запуск − брак, PQ А3). Заявки «ЗаяУтв»/«ЗаяУтвД» этих направлений не
+  // читаются — не пушатся вовсе (прежде шли агрегатом «—», который группы
+  // не читали: dirOrder без «—», zap/brak блока Б в демо были пусты).
+  const OST_DEMO = new Set(["Остатки Выст", "Остатки ОСП"]);
   for (const r of rows) {
+    const ostDir = OST_DEMO.has(r.dir);
     for (let m = 0; m < 4; m++) {
-      push(r.dir, r.group, months[m], "ЗаяУтв", r.zayaUtv[m]);
-      push(r.dir, r.group, months[m], "ЗаяУтвД", r.zayaUtvD[m]);
+      if (!ostDir) {
+        push(r.dir, r.group, months[m], "ЗаяУтв", r.zayaUtv[m]);
+        push(r.dir, r.group, months[m], "ЗаяУтвД", r.zayaUtvD[m]);
+      }
+      const share = m <= 1 ? 0.86 + rnd() * 0.12 : m === 2 ? 0.8 + rnd() * 0.15 : 0.6 + rnd() * 0.2;
+      const z = r2(r.zayaUtv[m] * share);
+      push(r.dir, r.group, months[m], "ФактПлан", z);
+      push(r.dir, r.group, months[m], "ФактБрак", m === 3 ? 0 : r2(z * (0.005 + rnd() * 0.015)));
       if (r.ost[m] != null) push(r.dir, r.group, months[m], "Остатки", r.ost[m]!);
     }
     if (r.nesogl != null) push(r.dir, r.group, cur, "ЗаяНеСогл", r.nesogl);
-  }
-  for (const [gcode] of allGroups) {
-    for (let m = 0; m < 4; m++) {
-      push("—", gcode, months[m], "ФактПлан", zap[gcode][m]);
-      push("—", gcode, months[m], "ФактБрак", brak[gcode][m]);
-    }
   }
   facts.sort((a, b) =>
     [a.direction, a.analytic_group_code, a.period, a.source_code].join("|").localeCompare(
@@ -232,12 +219,18 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
   // ГФП (annual_plan) — как в бою (слепок живого контура): разрез направление ×
   // группа (коды справочника, как у базиса), направления без «Остатки Выст»
   // (живой ГФП-2026 канал «Выст» не несёт), только золото-группы, месяцы 0..2 —
-  // января 2027 в ГФП-26 нет (В6: пусто с пометкой).
+  // последнего месяца окна в ГФП нет (В6: пусто с пометкой).
+  // 031/П.2: годовые ПО ГОДАМ окна — переходящее окно (ноя.26…фев.27) несёт
+  // годовой-2026 для 2026-месяцев и годовой-2027 для 2027-месяцев; снимок
+  // отдаёт annual_batches списком по годам и единый annual_plan (строки обоих
+  // годов; окно режет их по месяцам — _plan_sums сервера).
   const annualDirs = new Set(DIR_META.filter((d) => d.code !== "ОСП").map((d) => d.code));
   const annualPlan: PlanRowItem[] = [];
+  const annualYears = new Set<string>();
   for (const r of rows) {
     if (!annualDirs.has(r.code) || r.isSilver) continue;
     for (let m = 0; m < 3; m++) {
+      annualYears.add(months[m].slice(0, 4));
       annualPlan.push({
         direction_code: r.code,
         analytic_group_code: r.group,
@@ -347,15 +340,17 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
         },
       ],
     },
-    annual_batch: {
-      load_batch_id: 203,
-      loaded_at: "2026-05-01T08:00:00",
-      param_year: 2027,
+    // 031/П.2: годовые ПО ГОДАМ окна — список по годам строк ГФП
+    // (переходящее окно: оба года; годы — производные окна, не литералы).
+    annual_batches: [...annualYears].sort().map((year) => ({
+      load_batch_id: year === months[0].slice(0, 4) ? 201 : 203,
+      loaded_at: `${year === months[0].slice(0, 4) ? "2026-01-15" : "2026-05-01"}T08:00:00`,
+      param_year: Number(year),
       param_plan_kind: "Годовой",
       as_of: null,
-      source_file: "annual-203.xlsx",
+      source_file: `annual-${year === months[0].slice(0, 4) ? "201" : "203"}.xlsx`,
       capture_id: null,
-    },
+    })),
     directions: DIR_META.map((d) => ({ channel: d.code, name: d.name })),
     groups,
     facts,

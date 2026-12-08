@@ -242,6 +242,43 @@ setTimeout(() => {
     fire({ 'data-act': 'oclose' });
     fire({ 'data-act': 'msel', 'data-m': '2' });            /* вернуть выбор месяцев как было */
   });
+  /* 031/П.5: явные проверки ПОКАЗА тултипов (±/⋯/коррективка): не только флаг
+     display, но и КОНТЕНТ поповера — класс «z-index/флип/клиппинг» гейты
+     проглядели, живая приёмка 08.12 ловила «поповер не показывается».
+     (Кнопка ± «выровнять перезаказ» — только в web-приложении; её якорь и
+     подсказка — контрактным тестом web/src/plan/tooltip.test.ts.) */
+  step('031/П.5: поповер jtip показывает КОНТЕНТ черновика корректировки (заголовок, значение, [Откатить])', () => {
+    fire({ 'data-act': 'msel', 'data-m': '2' });            /* показать дек: клетка ввода видна */
+    fire({ 'data-act': 'corr', 'data-d': 'Клиенты Сетевики', 'data-g': 'Массовка', 'data-m': '2' });
+    els['#inline-inp'] = Object.assign(fakeEl('input'), { id: 'inline-inp', value: '15000' });
+    fireKeyEl(els['#inline-inp'], 'Enter');                 /* черновик 15 000 → маркер ● */
+    els['#jtip'] = Object.assign(fakeEl('div'), { id: 'jtip' });
+    fire({ 'data-jtip': 'corr', 'data-d': 'Клиенты Сетевики', 'data-g': 'Массовка', 'data-m': '2' }, 'mouseover');
+    if (els['#jtip'].style.display !== 'block') throw new Error('jtip не открылся по mouseover маркера');
+    const html = els['#jtip'].innerHTML || '';
+    if (html.indexOf('Черновик · не сохранён') < 0) throw new Error('в поповере нет заголовка черновика');
+    if (html.indexOf('15\u00A0000,00') < 0) throw new Error('в поповере нет значения черновика (NBSP-группировка)');
+    if (html.indexOf('Откатить') < 0) throw new Error('в поповере нет кнопки [Откатить]');
+    fire({ 'data-act': 'jt-revert', 'data-k': 'corr', 'data-d': 'Клиенты Сетевики', 'data-g': 'Массовка', 'data-m': '2' }); /* убрать черновик шага */
+    fire({ 'data-act': 'msel', 'data-m': '2' });            /* вернуть выбор месяцев как было */
+  });
+  step('031/П.5: поповер jtip показывает КОНТЕНТ черновика переноса (пара X → X+1, итог)', () => {
+    fire({ 'data-act': 'msel', 'data-m': '2' });
+    els['#jtip'] = Object.assign(fakeEl('div'), { id: 'jtip' });
+    fire({ 'data-jtip': 'trf', 'data-g': 'Цепи', 'data-m': '2' }, 'mouseover');
+    if (els['#jtip'].style.display !== 'block') throw new Error('jtip переноса не открылся по mouseover маркера');
+    const html = els['#jtip'].innerHTML || '';
+    if (html.indexOf('Черновик переноса') < 0) throw new Error('в поповере нет заголовка черновика переноса');
+    if (html.indexOf('→') < 0 || html.indexOf('−') < 0) throw new Error('в поповере нет пары месяцев с итогом ±');
+    fire({ 'data-act': 'msel', 'data-m': '2' });            /* вернуть выбор месяцев как было */
+  });
+  step('031/П.5: ⋯ клеток ввода несёт подсказку (data-tip формы/редактора)', () => {
+    const h = pageHtml();
+    if (h.indexOf('data-tip="Форма: значение, основание, история"') < 0)
+      throw new Error('⋯ корректировки не несёт подсказку формы');
+    if (h.indexOf('data-tip="Редактор «База ⟲ ± Плановый запуск = итог»') < 0)
+      throw new Error('⋯ переноса не несёт подсказку редактора');
+  });
   /* --- итерация 5: экспорт, редактор переноса, необязательное основание --- */
   const NF = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const fmtN = v => NF.format(v);

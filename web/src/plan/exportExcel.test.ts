@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import type { FactItem, PlanRowItem, ReleasePlanSnapshot } from "../api.ts";
 import { buildScreenModel, computeVitrine } from "./model.ts";
+import { fmt } from "./formulas.ts";
 import {
   cancelSavedTransfer,
   putCorrectionDraft,
@@ -59,7 +60,7 @@ function snapshotFixture(): ReleasePlanSnapshot {
       },
       versions: [],
     },
-    annual_batch: null,
+    annual_batches: [],
     directions: [
       { channel: "ВЭД", name: "Клиенты ВЭД" },
       { channel: "Розница", name: "Розница" },
@@ -224,7 +225,7 @@ test("подпись среза в шапке каждого листа: сле�
   }
 });
 
-test("Заказы: массы — числа с форматом «граммы, 2 знака» (не текст); NULL — «—»", async () => {
+test("Заказы: массы — числа с форматом «граммы, 2 знака» (не текст); NULL — 0", async () => {
   const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Заказы")!;
   const r = findRow2(ws, "Клиенты ВЭД", "Бриллианты");
   assert.ok(r > 0, "строка группы ВЭД × Бриллианты");
@@ -237,10 +238,13 @@ test("Заказы: массы — числа с форматом «граммы
   assert.equal(ws.getCell(r, 12).value, 5000);
   assert.equal(ws.getCell(r, 11).value, 1000);
   assert.equal(ws.getCell(r, 12).numFmt, "#,##0"); // В5/П.9: корректировка — вывод 0 знаков
-  // NULL ≠ 0 — «—» (как на экране): План прошлый янв Розницы
+  // 031/П.8: NULL в файле — ЧИСЛО 0 (колонки суммируются); на экране «—» —
+  // путь экрана fmt формул (правило NULL ≠ 0 экрана не меняется).
   const rr = findRow2(ws, "Розница", "Бриллианты");
   assert.ok(rr > 0);
-  assert.equal(ws.getCell(rr, 7).value, "—");
+  assert.equal(ws.getCell(rr, 7).value, 0);
+  assert.equal(fmt(null), "—", "экран: NULL остаётся «—»");
+  assert.equal(ws.getCell(rr, 7).numFmt, "#,##0.00", "NULL-ячейка — числовой формат");
 });
 
 test("Заказы: колонки «Коррект ручная» — только открытые ПОКАЗАННЫЕ месяцы", async () => {
@@ -301,7 +305,7 @@ test("П.2/В2: экспорт — остатки одной суммой и м�
   assert.equal(on.getCell(rBr, 4).value, 500);
   const rRr = findRow2(on, "Розница", "Бриллианты");
   assert.ok(rRr > 0);
-  assert.equal(on.getCell(rRr, 4).value, "—"); // остатков нет ни в одном месяце
+  assert.equal(on.getCell(rRr, 4).value, 0); // остатков нет ни в одном месяце (031/П.8: 0)
   const head = findRow(on, "Клиенты ВЭД", 1);
   assert.ok(head > 0);
   assert.equal(on.getCell(head, 4).value, 800); // Σ направления: 500 + 300
@@ -388,7 +392,7 @@ test("П.5/В6: ГФП-фолбэк «План прошлый» — нет ба�
   );
   const rr = findRow2(ws, "Розница", "Бриллианты");
   assert.ok(rr > 0);
-  assert.equal(ws.getCell(rr, 5).value, "—"); // ПП ноя: нет ГФП
+  assert.equal(ws.getCell(rr, 5).value, 0); // ПП ноя: нет ГФП (031/П.8: 0 в файле)
   assert.equal(ws.getCell(rr, 6).value, 50000); // ПП дек: из ГФП
   assert.equal(ws.getCell(rr, 7).value, 45000); // ПП янв: из ГФП
   // В8/П.7: базиса нет — «Изм от …» без даты
@@ -441,7 +445,7 @@ test("Правки: черновики — строка, месяц, старо�
   assert.equal(ws.getCell(3, 1).value, "Корректировка");
   assert.equal(ws.getCell(3, 2).value, "Клиенты ВЭД × Бриллианты");
   assert.equal(ws.getCell(3, 3).value, "янв.27");
-  assert.equal(ws.getCell(3, 4).value, "—");
+  assert.equal(ws.getCell(3, 4).value, 0); // 031/П.8: «старое» без сохранённого — 0
   assert.equal(ws.getCell(3, 5).value, 5000);
   assert.equal(ws.getCell(3, 5).numFmt, "#,##0"); // В5/П.9: корректировка — вывод 0 знаков
   assert.equal(ws.getCell(3, 6).value, "факт заявок январь");

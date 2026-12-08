@@ -462,7 +462,7 @@ export async function downloadPlanTemplate(
 
 // ─── План выпуска: экран «Планирование» (Э2-1, окно 024) ─────────────────────────
 
-/** Метаданные версии плана (агрегирующий GET отдаёт их в basis.versions/annual_batch). */
+/** Метаданные версии плана (агрегирующий GET отдаёт их в basis.versions/annual_batches). */
 export interface PlanBatchInfo {
   load_batch_id: number;
   loaded_at: string;
@@ -555,7 +555,9 @@ export interface ReleasePlanSnapshot {
   captures: CaptureListItem[];
   window: string[];
   basis: { selected: PlanBatchInfo | null; versions: BasisVersionItem[] };
-  annual_batch: PlanBatchInfo | null;
+  /** 031/П.2: годовые ПО ГОДАМ окна (переходящее окно несёт оба своих года);
+   *  список по году, каждый — последняя версия года с «План выпуска». */
+  annual_batches: PlanBatchInfo[];
   directions: DirectionRef[];
   groups: GroupRef[];
   facts: FactItem[];

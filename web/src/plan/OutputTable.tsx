@@ -308,6 +308,8 @@ export function OutputTable({
         header={header}
         rowCount={allGroups.length + 1}
         renderRow={renderRow}
+        /* 031/П.7: Итого (последняя строка) — выделение (жирный + заливка). */
+        rowClassName={(i) => (i === allGroups.length ? "sumrow" : undefined)}
       />
     </section>
   );

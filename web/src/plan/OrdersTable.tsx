@@ -43,7 +43,8 @@ export interface OrdersInputProps {
   onInlineCancel: () => void;
   onCorrForm: (key: { direction: string; group: string; mi: number }) => void;
   onCorrRevert: (key: { direction: string; group: string; mi: number }) => void;
-  /** 030/П.3: кнопка ⟲ «выровнять перезаказ» на ЕщеЗаяв < 0 — пара черновиков. */
+  /** 030/П.3: кнопка «выровнять перезаказ» на ЕщеЗаяв < 0 — пара черновиков;
+ *  031/П.6: глиф ± (прежде ⟲ — решение владельца 08.12: понятность без обучения). */
   onReorder: (key: { direction: string; group: string; mi: number }) => void;
 }
 
@@ -406,7 +407,8 @@ export function OrdersTable({
               <CellNum key={`ez-${mi}`} v={c.ez} calc sep={first} tip={ezTip} />,
             );
           } else {
-            // 030/П.3: перезаказ (ЕщеЗаяв < 0 — заявок больше плана) — кнопка ⟲
+            // 030/П.3: перезаказ (ЕщеЗаяв < 0 — заявок больше плана) — кнопка ±
+            // (031/П.6: ⟲ заменён на ± — пара черновиков +N/−N читается в глифе).
             // «выровнять»: пара черновиков X: +|Ez| / X+1: −|Ez| (обычные
             // корректировки П.2). X+1 обязан быть в окне и ОТКРЫТ — иначе
             // кнопка скрыта, остаётся маркер-подсказка с причиной.
@@ -416,7 +418,7 @@ export function OrdersTable({
             const n = Math.abs(c.ez);
             const groupName = model.groupName.get(row.group) ?? row.group;
             const pairTip =
-              `Выровнять перезаказ ⟲: пара черновиков корректировок` +
+              `Выровнять перезаказ ±: пара черновиков корректировок` +
               ` +${fmt(n)} ${monthShort(monthX)} / −${fmt(n)} ${monthShort(nextKey)}` +
               ` — ЕщеЗаяв(${monthShort(monthX)}) = 0, ЕщеЗаяв(${monthShort(nextKey)}) − ${fmt(n)}` +
               ` (основание не требуется)`;
@@ -438,7 +440,7 @@ export function OrdersTable({
                         input.onReorder({ direction: row.direction, group: row.group, mi })
                       }
                     >
-                      ⟲
+                      ±
                     </button>
                   ) : (
                     <span
@@ -449,7 +451,7 @@ export function OrdersTable({
                           : `Перезаказ недоступен: ${monthShort(nextKey)} закрыт (замок) — пара черновиков не создаётся`
                       }
                     >
-                      ⟲
+                      ±
                     </span>
                   )}
                 </div>
@@ -507,7 +509,15 @@ export function OrdersTable({
           Серебро
         </button>
       </div>
-      <GridTable cols={cols} col1W={DIR_W} header={header} rowCount={rows.length} renderRow={renderRow} />
+      <GridTable
+        cols={cols}
+        col1W={DIR_W}
+        header={header}
+        rowCount={rows.length}
+        renderRow={renderRow}
+        /* 031/П.7: итоговая строка направления — выделение (жирный + заливка). */
+        rowClassName={(i) => (rows[i].kind === "dirhead" ? "dirhead" : undefined)}
+      />
     </section>
   );
 }

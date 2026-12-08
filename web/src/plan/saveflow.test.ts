@@ -48,7 +48,7 @@ function snap(overrides?: Partial<ReleasePlanSnapshot>): ReleasePlanSnapshot {
       versions: [],
     },
     captures: [],
-    annual_batch: null,
+    annual_batches: [],
     directions: [],
     groups: [],
     facts: [],

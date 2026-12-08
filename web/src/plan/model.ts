@@ -28,8 +28,17 @@ import { compareMonths } from "./months.ts";
 import { effectiveManual, type Drafts } from "./drafts.ts";
 
 /** Группы, скрытые из всех таблиц, экспорта, ИТОГО и балансов (В4, ФД §7):
- *  00000, «_Комплектующие» (00008), «Услуги» (00009). */
-const HIDDEN_GROUPS = new Set(["00000", "00008", "00009"]);
+ *  00000, «_Комплектующие» (00008), «Услуги» (00009). Экспорт — тест литералов
+ *  паритета с серверной константой (vitrine.py HIDDEN_GROUPS). */
+export const HIDDEN_GROUPS = new Set(["00000", "00008", "00009"]);
+
+/** Направления «Остатки…» (031/П.1): столбец «ЗяУтв» таблицы заказов = ΣФактПлан −
+ *  ΣФактБрак той же клетки — «точно как в запросе» (PQ А3, PowerQuery.txt:21-27;
+ *  метка столбца — из брифа, сам PQ пишет вид «ЗаяУтв»). Строки заявок вида
+ *  «ЗаяУтв»/«ЗаяУтвД» этих направлений НЕ читаются (PQ А1 их исключает).
+ *  Значение — дубликат серверной константы OST_DIRECTION_NAMES (vitrine.py):
+ *  паритет держит тест литералов. */
+export const OST_DIRECTIONS = new Set(["Остатки Выст", "Остатки ОСП"]);
 
 /** Сентинел «Итого» планов (OUTPUT_SENTINEL сервера, `screen_version.py`):
  *  агрегат, не строка плана заказов — в критерии «базис пуст в окне» не считается. */
@@ -152,8 +161,10 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
 
   // Строки заказов: пары (направление × группа) из фактов ∪ плана «План прошлый»
   // (базис, при его отсутствии — годовой, В6/П.5) ∪ входов (вход на строке без
-  // фактов — строка остаётся видимой). Групповые виды
-  // (ФактПлан/ФактБрак) строк не порождают: заказы читают ЗаяУтв/ЗаяНеСогл/Остатки.
+  // фактов — строка остаётся видимой). Групповые виды (ФактПлан/ФактБрак) строк
+  // не порождают — КРОМЕ «Остатков…» (031/П.1): запуск/брак этих направлений —
+  // строчные виды, пары создают именно они. Фронт повторяет сервер
+  // (screen_version.load_operands: заявка «ЗяУтв» «Остатков» — skip целиком).
   const pairs = new Map<string, { direction: string; group: string }>();
   const addPair = (direction: string, group: string) => {
     if (HIDDEN_GROUPS.has(group)) return; // скрытые группы строк не порождают (В4)
@@ -161,9 +172,14 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
     if (!pairs.has(key)) pairs.set(key, { direction, group });
   };
   for (const f of snapshot.facts) {
-    if (f.source_code !== "ФактПлан" && f.source_code !== "ФактБрак") {
-      addPair(f.direction, f.analytic_group_code);
-    }
+    // 031/П.1: заявка «ЗаяУтв» «Остатков…» — НЕ строка и НЕ столбец (PQ А1:18
+    // исключает Выст/ОСП из заявок; PQ А3:27 их «ЗаяУтв» — производная запуска
+    // минус брака). Вид регистра — «ЗаяУтв» (в PQ «ЗяУтв» нет вовсе — метка
+    // столбца из брифа): сервер пропускает её целиком, фронт — тем же правилом.
+    if (OST_DIRECTIONS.has(f.direction) && f.source_code === "ЗаяУтв") continue;
+    const groupKind = f.source_code === "ФактПлан" || f.source_code === "ФактБрак";
+    if (groupKind && !OST_DIRECTIONS.has(f.direction)) continue;
+    addPair(f.direction, f.analytic_group_code);
   }
   for (const [key] of ppPlan) {
     const [code, group] = key.split("|");
@@ -192,12 +208,26 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
       }
       const monthsData: Partial<Record<string, OrdersMonthInput>> = {};
       for (const m of months) {
-        const zu = facts.get(`${direction}|${p.group}|${m}|ЗаяУтв`) ?? null;
+        // 031/П.1: «ЗяУтв» «Остатков…» = ΣФактПлан − ΣФактБрак клетки (PQ А3) —
+        // фронт ПОВТОРЯЕТ СЕРВЕР (load_operands): заявки «ЗаяУтв»/«ЗаяУтвД»
+        // этих направлений не читаются (в столбец не входят); нет ни запуска,
+        // ни брака — NULL («—»).
+        let zu: number | null;
+        let zud: number | null;
+        if (OST_DIRECTIONS.has(direction)) {
+          const zap = facts.get(`${direction}|${p.group}|${m}|ФактПлан`);
+          const brak = facts.get(`${direction}|${p.group}|${m}|ФактБрак`);
+          zu = zap == null && brak == null ? null : (zap ?? 0) - (brak ?? 0);
+          zud = null;
+        } else {
+          zu = facts.get(`${direction}|${p.group}|${m}|ЗаяУтв`) ?? null;
+          zud = facts.get(`${direction}|${p.group}|${m}|ЗаяУтвД`) ?? null;
+        }
         const code = VITRINE_TO_CODE[direction] ?? direction;
         monthsData[m] = {
           planPrev: ppPlan.get(`${code}|${p.group}|${m}`) ?? null,
           zayaUtv: zu,
-          zayaUtvD: facts.get(`${direction}|${p.group}|${m}|ЗаяУтвД`) ?? null,
+          zayaUtvD: zud,
           ost: facts.get(`${direction}|${p.group}|${m}|Остатки`) ?? null,
         };
       }

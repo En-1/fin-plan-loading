@@ -36,12 +36,23 @@ interface GridTableProps {
   /** Число строк тела (виртуализуются). */
   rowCount: number;
   renderRow: (index: number) => ReactNode;
+  /** Класс строки тела (031/П.7: итоговые строки — dirhead/sumrow: жирный
+   *  шрифт и заливка; правила в screen.css, проводит вызывающий по индексу). */
+  rowClassName?: (index: number) => string | undefined;
   /** Максимальная высота контейнера; по умолчанию 64vh (прототип). */
   maxHeight?: string;
 }
 
 /** Контейнер с собственной прокруткой: шапка sticky (top), левая колонка sticky (left). */
-export function GridTable({ cols, col1W, header, rowCount, renderRow, maxHeight }: GridTableProps) {
+export function GridTable({
+  cols,
+  col1W,
+  header,
+  rowCount,
+  renderRow,
+  rowClassName,
+  maxHeight,
+}: GridTableProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
     count: rowCount,
@@ -70,7 +81,7 @@ export function GridTable({ cols, col1W, header, rowCount, renderRow, maxHeight 
           {rows.map((vr) => (
             <div
               key={vr.key}
-              className="fp-tr"
+              className={["fp-tr", rowClassName?.(vr.index)].filter(Boolean).join(" ")}
               style={{ top: vr.start, gridTemplateColumns: template }}
             >
               {renderRow(vr.index)}

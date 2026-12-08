@@ -61,7 +61,13 @@ def _operands(body) -> ScreenOperands:
     ПП 80/60/40, ЗУ 100/50, остатки 30 (дек), запуск 200 − брак 20 (янв);
     (Розница, 00002) — ЗУ 10 (дек, без ПП — влитие недобора в M1);
     корректировка +10 (янв), перенос 25 (янв → фев).
-    """
+
+    031/П.4: `gold` задаёт СЕРВЕР (`load_operands` по `metal_of` имени
+    справочника) — операнды повторяют его: 00001 «Бриллианты» и 00002
+    «Массовка» — золото; добавленная серебро-группа 00006 «Серебро»
+    (запуск 50, брак 5 — только в январе) в gold НЕ входит: в плане выпуска
+    записывается, в balances сверки — нет (прежде gold был пуст → fallback
+    «все группы» писал бы и серебро)."""
     return ScreenOperands(
         months=body.months,
         rows=(
@@ -96,6 +102,14 @@ def _operands(body) -> ScreenOperands:
                 },
             ),
             GroupOperands(group="00002", months={}),
+            GroupOperands(
+                group="00006",
+                months={
+                    date(2027, 1, 1): GroupMonthOperands(
+                        Decimal("50.000"), Decimal("5.000")
+                    )
+                },
+            ),
         ),
         corrections=(
             ManualCorrection("ВЭД", "00001", date(2027, 1, 1), Decimal("10.000")),
@@ -105,6 +119,7 @@ def _operands(body) -> ScreenOperands:
         ),
         locks=body.locks,
         ost_assign=body.ost_assign,
+        gold=frozenset({"00001", "00002"}),
     )
 
 
@@ -155,10 +170,12 @@ def test_golden_payload_carries_hand_computed_screen() -> None:
         for row in actual["facts"]
         if row["direction_code"] == "Итого"
     }
+    # Серебро 00006 — в плане выпуска (запуск − брак = 45), в balances — НЕТ.
     assert output == {
         ("00001", "2027-01-01"): "185.00",
         ("00001", "2027-02-01"): "65.00",
         ("00002", "2027-01-01"): "-10.00",
+        ("00006", "2027-01-01"): "45.00",
     }
     balances = {
         (row["period"], row["analytic_group_code"]): (
@@ -168,6 +185,7 @@ def test_golden_payload_carries_hand_computed_screen() -> None:
         )
         for row in actual["balances"]
     }
+    # Балансы — только золото-группы (031/П.4): серебро 00006 не входит.
     assert balances == {
         ("2027-01-01", "00001"): ("-50.00", "185.00", "-235.00"),
         ("2027-02-01", "00001"): ("-10.00", "-120.00", "110.00"),

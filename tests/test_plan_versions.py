@@ -628,6 +628,148 @@ async def test_rejects_unknown_group(
     assert "группы не найдены" in response.json()["detail"]
 
 
+async def test_ost_zaya_utv_is_launch_minus_brak(
+    planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """031/П.1 (REQ-1): столбец «ЗяУтв» направлений «Остатки…» = ΣФактПлан −
+    ΣФактБрак той же клетки — «точно как в запросе» (PQ А3,
+    specs/023-e2-design/sources/PowerQuery.txt:21-27). Строки заявок «ЗяУтв»
+    этих направлений НЕ читаются — ни в столбец, ни строками; прочие
+    направления — Σ заявок как раньше."""
+    capture_id = await _publish(
+        planning_client,
+        auth_headers,
+        [
+            # Заявки «ЗяУтв» направлений «Остатки…» не читаются: 99/55 — нигде.
+            _row(period="2026-12-01", channel="Выст", group="00001", name="Бриллианты", source="ЗяУтв", mass="99.000"),
+            _row(period="2026-12-01", channel="ОСП", group="00005", name="Цепи", source="ЗяУтв", mass="55.000"),
+            # «Остатки Выст» (код ОСП): ЗяУтв = запуск − брак = 40 − 10.
+            _row(period="2026-12-01", channel="Выст", group="00001", name="Бриллианты", source="ФактПлан", mass="40.000"),
+            _row(period="2026-12-01", channel="Выст", group="00001", name="Бриллианты", source="ФактБрак", mass="10.000"),
+            # «Остатки ОСП» (код «ОПТ остатки»): ЗяУтв = 25 − 0; пара строки
+            # создаётся одним запуском — заявки у направления нет вовсе.
+            _row(period="2026-12-01", channel="ОСП", group="00005", name="Цепи", source="ФактПлан", mass="25.000"),
+            # Прочее направление — без изменений: ЗяУтв = Σ заявок = 100.
+            _row(period="2026-12-01", channel="ВЭД", group="00001", name="Бриллианты", source="ЗаяУтв", mass="100.000"),
+        ],
+    )
+    response = await planning_client.post(
+        VERSIONS_URL,
+        headers=auth_headers,
+        json={
+            "client_ref": "pv-ost-1",
+            "capture_id": capture_id,
+            "basis_batch_id": None,
+            "declared_batch_ids": [],
+            "months": ["2026-12-01", "2027-01-01"],
+            "locks": [False, True],
+            "ost_assign": "2027-01-01",
+            "comment": "031/П.1: ЗяУтв Остатков = запуск − брак",
+        },
+    )
+    assert response.status_code == 200, response.text
+    rows = await _version_rows(planning_sessionmaker, response.json()["load_batch_id"])
+    orders = {(d, g, p): m for d, g, p, m in rows if d != "Итого"}
+    output = {(g, p): m for d, g, p, m in rows if d == "Итого"}
+    # Декабрь закрыт: ПланНовый = ЗяУтв + ЕщеЗаяв(0). Январь (M1) без своих
+    #    операндов несёт влитие недобора −ЗУ(12) — формулы стр. 1 работают от
+    #    НОВОГО значения столбца (ЗяУтв Остатков): −30/−25/−100.
+    assert orders == {
+        ("ОСП", "00001", "2026-12-01"): "30.00",
+        ("ОСП", "00001", "2027-01-01"): "-30.00",
+        ("ОПТ остатки", "00005", "2026-12-01"): "25.00",
+        ("ОПТ остатки", "00005", "2027-01-01"): "-25.00",
+        ("ВЭД", "00001", "2026-12-01"): "100.00",
+        ("ВЭД", "00001", "2027-01-01"): "-100.00",
+    }
+    # План выпуска: запуск − брак по группам + ЕщеЗаяв (влитие января).
+    assert output == {
+        ("00001", "2026-12-01"): "30.00",
+        ("00001", "2027-01-01"): "-130.00",
+        ("00005", "2026-12-01"): "25.00",
+        ("00005", "2027-01-01"): "-25.00",
+    }
+    # Заявки «ЗяУтв» направлений «Остатки…» не читаются: их массы — нигде.
+    assert "99.00" not in orders.values() and "99.00" not in output.values()
+    assert "55.00" not in orders.values() and "55.00" not in output.values()
+
+
+async def test_hidden_groups_pass_and_silver_not_in_balances(
+    planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """031/П.4 (REQ-4, перенос П.1 брифа 028; живой кейс 54): скрытые группы
+    00000/00008/00009 — не операнды записи: слепок с сентинел-строками (кейс 54:
+    6 строк 00000) записывается БЕЗ 422 «группы не найдены» (блокер «Сохранить»),
+    строки не попадают в итоги и снимок. Золото-группы задаёт сервер по metal_of
+    имени справочника: серебро (00007 «Серебро цепи») в план выпуска
+    записывается, в balances снимка сверки НЕ входит; золото (00001) — входит."""
+    rows: list[dict[str, str]] = [
+        # Живой кейс 54: 6 сентинел-строк группы 00000 — фильтр ДО reject-проверки.
+        *(
+            _row(period="2026-12-01", channel="ВЭД", group="00000", name="Итого", source="ЗаяУтв", mass="1.000")
+            for _ in range(6)
+        ),
+        _row(period="2026-12-01", channel="ВЭД", group="00008", name="_Комплектующие", source="ЗаяУтв", mass="7.000"),
+        _row(period="2026-12-01", channel="ВЭД", group="00009", name="Услуги", source="ЗаяУтв", mass="8.000"),
+        # Золото 00001 «Бриллианты»: ЗУ(12) + zap/brak(01); серебро 00007: zap(01).
+        _row(period="2026-12-01", channel="ВЭД", group="00001", name="Бриллианты", source="ЗаяУтв", mass="50.000"),
+        _row(period="2027-01-01", channel="ВЭД", group="00001", name="Бриллианты", source="ФактПлан", mass="200.000"),
+        _row(period="2027-01-01", channel="ВЭД", group="00001", name="Бриллианты", source="ФактБрак", mass="20.000"),
+        _row(period="2027-01-01", channel="ВЭД", group="00007", name="Серебро цепи", source="ФактПлан", mass="30.000"),
+    ]
+    capture_id = await _publish(planning_client, auth_headers, rows)
+    response = await planning_client.post(
+        VERSIONS_URL,
+        headers=auth_headers,
+        json={
+            "client_ref": "pv-hidden-1",
+            "capture_id": capture_id,
+            "basis_batch_id": None,
+            "declared_batch_ids": [],
+            "months": ["2026-12-01", "2027-01-01"],
+            "locks": [False, True],
+            "ost_assign": "2027-01-01",
+            "comment": "031/П.4: скрытые группы и золото-правило",
+        },
+    )
+    assert response.status_code == 200, response.text
+    version_id = response.json()["version_id"]
+
+    facts = await _version_rows(planning_sessionmaker, response.json()["load_batch_id"])
+    orders = {(d, g, p): m for d, g, p, m in facts if d != "Итого"}
+    output = {(g, p): m for d, g, p, m in facts if d == "Итого"}
+    # Скрытые группы не операнды: в заказах/выпуске только 00001 и 00007.
+    #    Январь (M1): влитие −ЗУ(12)=−50 в заказах; выпуск 180−50=130.
+    assert orders == {
+        ("ВЭД", "00001", "2026-12-01"): "50.00",
+        ("ВЭД", "00001", "2027-01-01"): "-50.00",
+    }
+    assert output == {
+        ("00001", "2027-01-01"): "130.00",  # 200 − 20 − 50 (запуск−брак+ЕщеЗаяв)
+        ("00007", "2027-01-01"): "30.00",  # серебро — в плане выпуска есть
+    }
+
+    # Снимок сверки: ТОЛЬКО золото-группы — серебро/скрытые в balances не входят.
+    async with planning_sessionmaker() as session:
+        balances = (
+            (
+                await session.execute(
+                    select(PlanBalanceSnapshot).where(
+                        PlanBalanceSnapshot.version_id == version_id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert {
+        (snap.period.isoformat(), snap.analytic_group_code): (
+            str(snap.delta_orders), str(snap.delta_output), str(snap.divergence)
+        )
+        for snap in balances
+    } == {("2027-01-01", "00001"): ("-100.00", "130.00", "-230.00")}
+
+
 async def _version_rows(
     sessionmaker: async_sessionmaker, load_batch_id: int
 ) -> tuple[tuple[str, str, str, str], ...]:

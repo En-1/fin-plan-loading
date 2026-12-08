@@ -6,7 +6,7 @@
     "param_plan_kind": "Оперативный",
     "as_of": "2026-12-01",
     "capture_id": 77,
-    "row_count": 8,
+    "row_count": 9,
     "status": "succeeded"
   },
   "facts": [
@@ -81,6 +81,15 @@
       "analytic_group_code": "00002",
       "contract_type_code": "С покупателем",
       "mass_g": "-10.00"
+    },
+    {
+      "period": "2027-01-01",
+      "indicator_code": "План выпуска",
+      "plan_kind_code": "Оперативный",
+      "direction_code": "Итого",
+      "analytic_group_code": "00006",
+      "contract_type_code": "С покупателем",
+      "mass_g": "45.00"
     }
   ],
   "version": {

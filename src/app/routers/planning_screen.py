@@ -41,8 +41,9 @@ request_period`) и переносы (оси различны). Каждая с�
 заполнен, F18): последний по умолчанию, явный `basis_batch_id` — выбор версии из списка.
 Список версий — для селекта экрана: 5 последних (окно 027, П.2), записи несут поля
 экранной записи (`plan_status`/`plan_identity`/`plan_comment`, NULL у файловых). **Годовой** — последний план «Годовой» (стр. 2
-«Сравнение итогов»); годовой файл несёт несколько показателей — берётся последняя версия,
-у которой строки «План выпуска» есть. Оба — строки `plan_output_fact` показателя
+«Сравнение итогов»); 031/П.2 — по ГОДУ МЕСЯЦА окна (`annual_batches`, не один latest:
+переходящее окно читает годовые обоих своих годов); годовой файл несёт несколько
+показателей — берётся последняя версия, у которой строки «План выпуска» есть. Оба — строки `plan_output_fact` показателя
 «План выпуска», мера `mass_g` (план пишет 2 знака, захват/входы — 3; витрина приводится
 клиентом). Вычищенные версии (`rows_purged_at`) не отдают строки и не попадают в список
 базиса (канон planning.queries: версия НЕПОЛНА — не отдавать).
@@ -594,10 +595,28 @@ async def release_plan(
     if selected is not None and selected.rows_purged_at is None:
         basis_plan = await _plan_sums(session, selected.id, window)
 
-    annual_batch = await latest_annual_batch(session)
+    # 031/П.2: годовой — ПО ГОДУ МЕСЯЦА окна (не «один latest на всё окно»):
+    # переходящее окно ноя-26…фев-27 читает годовой-2026 для 2026-месяцев и
+    # годовой-2027 для 2027-месяцев. Ответ — список батчей по годам окна и
+    # единый annual_plan (строки обоих годов, окно уже режет их по месяцам);
+    # прежнее поле annual_batch (один батч) снято СОЗНАННО: единственный батч
+    # не выражает двухгодовой подбор — совместимость не держим (потребитель один —
+    # экран Э2, фронт обновлён тем же окном).
+    annual_batches: list[LoadBatch] = []
     annual_plan: list[dict[str, Any]] = []
-    if annual_batch is not None:
-        annual_plan = await _plan_sums(session, annual_batch.id, window)
+    for year in sorted({month.year for month in window}):
+        annual = await latest_annual_batch(session, year=year)
+        if annual is None:
+            continue
+        annual_batches.append(annual)
+        annual_plan.extend(await _plan_sums(session, annual.id, window))
+    annual_plan.sort(
+        key=lambda item: (
+            item["direction_code"],
+            item["analytic_group_code"],
+            item["period"],
+        )
+    )
 
     groups = await _group_reference(
         session,
@@ -627,9 +646,9 @@ async def release_plan(
             "selected": None if selected is None else _batch_to_jsonable(selected),
             "versions": [_version_to_jsonable(batch, version) for batch, version in versions],
         },
-        "annual_batch": (
-            None if annual_batch is None else _batch_to_jsonable(annual_batch)
-        ),
+        "annual_batches": [
+            _batch_to_jsonable(batch) for batch in annual_batches
+        ],
         "directions": DIRECTION_REFERENCE,
         "groups": groups,
         "facts": facts,

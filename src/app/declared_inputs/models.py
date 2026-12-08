@@ -103,6 +103,8 @@ class DeclaredRowIn:
     origin: str
     capture_id: int
     load_batch_id: int
+    #: Р-7: ссылка на ВНЕШНЕЕ согласование; 031/П.3 — опционально: пустая строка
+    #: валидна (хранение — пустой строкой: колонка NOT NULL, NULL-семантики нет).
     external_ref: str
 
     @property
@@ -192,11 +194,16 @@ def _parse_id(value: Any, field_name: str) -> int:
     return value
 
 
-def _parse_text(value: Any, field_name: str, limit: int) -> str:
+def _parse_text(value: Any, field_name: str, limit: int, *, allow_empty: bool = False) -> str:
     if not isinstance(value, str):
         raise _reject(f"{field_name}: ожидается строка, получено {shortened(str(value))!r}")
     stripped = value.strip()
     if not stripped:
+        # 031/П.3: external_ref опционален — пустая строка (после trim) ВАЛИДНА
+        # (фронт с 030 шлёт "" при незаданном основании); остальные текстовые поля
+        # непусты по контракту. Отсутствие поля (None) — отказ как раньше.
+        if allow_empty:
+            return ""
         raise _reject(f"{field_name}: пусто")
     if len(stripped) > limit:
         raise _reject(f"{field_name}: длиннее {limit} символов ({len(stripped)})")
@@ -244,7 +251,8 @@ def parse_declared_body(document: Any) -> DeclaredBody:
             capture_id=_parse_id(raw.get("capture_id"), f"rows[{index}].capture_id"),
             load_batch_id=_parse_id(raw.get("load_batch_id"), f"rows[{index}].load_batch_id"),
             external_ref=_parse_text(
-                raw.get("external_ref"), f"rows[{index}].external_ref", EXTERNAL_REF_MAX
+                raw.get("external_ref"), f"rows[{index}].external_ref", EXTERNAL_REF_MAX,
+                allow_empty=True,
             ),
         )
         if row.origin not in ORIGINS:

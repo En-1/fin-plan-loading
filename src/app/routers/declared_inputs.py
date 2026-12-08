@@ -75,7 +75,12 @@ class DeclaredRowPayload(BaseModel):
     capture_id: int = Field(..., ge=1, description="Слепок витрины факта заявок (целиком)")
     load_batch_id: int = Field(..., ge=1, description="Версия плана-базиса")
     external_ref: str = Field(
-        ..., max_length=400, description="Ссылка на внешнее согласование (Р-7)"
+        ...,
+        max_length=400,
+        description=(
+            "Ссылка на внешнее согласование (Р-7). Опционально: пустая строка"
+            " допустима (031/П.3) — основание не задано"
+        ),
     )
 
 

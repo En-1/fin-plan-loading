@@ -435,6 +435,37 @@ async def test_zero_mass_is_legal(planning_client, auth_headers, seeded) -> None
     assert response.status_code == 200, response.text
 
 
+async def test_empty_external_ref_is_legal(planning_client, auth_headers, seeded) -> None:
+    """031/П.3 (REQ-3): `external_ref` опционален — пустая строка (после trim)
+    ВАЛИДНА: фронт с 030 шлёт "" при незаданном основании, сервер отвечал 422
+    «пусто». Длинная строка (400) — как раньше; 401-я — отказ."""
+    response = await planning_client.post(
+        LOAD_URL, headers=auth_headers, json=_body("qs-er1", [_row(external_ref="")])
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["row_count"] == 1
+
+    async with seeded() as session:
+        audit = (await session.execute(select(DeclaredInputAudit))).scalar_one()
+        # Хранение — пустой строкой: колонка NOT NULL, NULL-семантики нет.
+        assert audit.external_ref == ""
+
+    at_limit = await planning_client.post(
+        LOAD_URL,
+        headers=auth_headers,
+        json=_body("qs-er2", [_row(external_ref="Р" * 400)]),
+    )
+    assert at_limit.status_code == 200, at_limit.text
+    over_limit = await planning_client.post(
+        LOAD_URL,
+        headers=auth_headers,
+        json=_body("qs-er3", [_row(external_ref="Р" * 401)]),
+    )
+    assert over_limit.status_code == 422
+    # Отказ длины — на СЛОЕ ФОРМЫ (pydantic max_length): структура FastAPI
+    # detail: [...], не доменное сообщение (контракт-дока §1).
+
+
 # --- US2: перенос (вторая ось) ---------------------------------------------------------------
 
 

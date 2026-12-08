@@ -67,12 +67,16 @@ from app.planning.formulas import (
 from app.planning.vitrine import (
     CHANNEL_TO_DIRECTION,
     FACT_SOURCE_CODES,
+    GOLD,
     GRAMS_2,
     GRAMS_3,
+    HIDDEN_GROUPS,
     INDICATOR,
+    OST_DIRECTION_CODES,
     PLAN_KIND_OPERATIONAL,
     VITRINE_NAME_TO_CODE,
     latest_annual_batch,
+    metal_of,
 )
 from db.models import (
     AnalyticGroup,
@@ -536,21 +540,38 @@ async def load_operands(
 
     # «План прошлый»: строки базиса с реальными направлениями; пусто или базиса нет —
     # годовой фолбэк (В6/ФД §2: «оперативного плана заказов нет — ГФП-фолбэк»).
+    # 031/П.2: годовой подбирается ПО ГОДУ МЕСЯЦА окна, не «один latest на всё
+    # окно»: переходящее окно ноя-26…фев-27 берёт годовой-2026 для 2026-месяцев
+    # и годовой-2027 для 2027-месяцев (инверсия latest-подбора, дефект 08.12).
     plan_prev: dict[tuple[str, str, date], Decimal] = {}
     if basis is not None:
         plan_prev = await _plan_prev_totals(session, basis.id, body.months)
     if not plan_prev:
-        annual = await latest_annual_batch(session)
-        if annual is not None:
-            plan_prev = await _plan_prev_totals(session, annual.id, body.months)
+        for year in sorted({month.year for month in body.months}):
+            annual = await latest_annual_batch(session, year=year)
+            if annual is None:
+                continue
+            for key, mass in (await _plan_prev_totals(session, annual.id, body.months)).items():
+                plan_prev[key] = plan_prev.get(key, Decimal(0)) + mass
+
+    # 031/П.4: скрытые группы (00000/00008/00009) — не операнды записи: фильтр
+    # ДО справочников и свёртки. Живой кейс: слепок 54 несёт строки с сентинел-
+    # группой 00000 → 422 «группы не найдены» блокировал «Сохранить»; теперь
+    # сентинел-строки не дают отказа и не попадают в итоги и снимок сверки.
+    facts = {key: mass for key, mass in facts.items() if key[1] not in HIDDEN_GROUPS}
+    plan_prev = {
+        key: mass for key, mass in plan_prev.items() if key[1] not in HIDDEN_GROUPS
+    }
 
     known_directions = frozenset(
         (await session.execute(select(PlanDirection.code))).scalars()
     )
-    known_groups = frozenset(
-        (await session.execute(select(AnalyticGroup.code))).scalars()
+    group_names: dict[str, str] = dict(
+        (await session.execute(select(AnalyticGroup.code, AnalyticGroup.name))).all()
     )
-    problem = _dimension_problems(facts, plan_prev, known_directions, known_groups)
+    problem = _dimension_problems(
+        facts, plan_prev, known_directions, frozenset(group_names)
+    )
     if problem is not None:
         raise _reject(f"{problem} (reject-don't-map)")
 
@@ -566,9 +587,22 @@ async def load_operands(
     # golden-эталон не зависят от порядка обхода словаря (хеш строк рандомизирован).
     pairs: dict[tuple[str, str], dict[date, OrdersMonthOperands]] = {}
     for (direction, group, period, source_code), mass in sorted(facts.items()):
+        if direction in OST_DIRECTION_CODES and source_code == "ЗаяУтв":
+            # 031/П.1 (PQ А1/А3): строки заявок «ЗяУтв» направлений «Остатки…»
+            # НЕ читаются — ни в столбец, ни строками: заявки этих каналов в
+            # таблице заказов — производная запуска минус брак (ФактПлан/ФактБрак).
+            continue
         per = pairs.setdefault((direction, group), {})
         cur = per.get(period) or OrdersMonthOperands(None, None, None)
-        if source_code == "ЗаяУтв":
+        if direction in OST_DIRECTION_CODES and source_code in ("ФактПлан", "ФактБрак"):
+            # 031/П.1: «ЗяУтв» «Остатков» = ΣФактПлан − ΣФактБрак той же клетки
+            # (PQ А3: Масс1 := ±Масса → группировка → Поле1 := «ЗяУтв»); строки
+            # создаются — витрина видит группу остатков с производным ЗяУтв.
+            delta = mass if source_code == "ФактПлан" else -mass
+            per[period] = OrdersMonthOperands(
+                cur.plan_prev, (cur.zaya_utv or Decimal(0)) + delta, cur.ost
+            )
+        elif source_code == "ЗаяУтв":
             per[period] = OrdersMonthOperands(cur.plan_prev, mass, cur.ost)
         elif source_code == "Остатки":
             per[period] = OrdersMonthOperands(cur.plan_prev, cur.zaya_utv, mass)
@@ -606,6 +640,16 @@ async def load_operands(
         for code, months_map in sorted(group_months.items())
     )
 
+    # 031/П.4 (перенос П.1 брифа 028): золото-группы задаёт сервер — по metal_of
+    # имени справочника, как фронт model.ts (строки группы по словарю, скрытые
+    # не входят). Пустое gold НЕ остаётся: fallback «все группы» в
+    # build_plan_version_payload писал бы серебро и скрытые в balances снимка.
+    gold = frozenset(
+        code
+        for code, name in group_names.items()
+        if code not in HIDDEN_GROUPS and metal_of(name) == GOLD
+    )
+
     return ScreenOperands(
         months=body.months,
         rows=rows,
@@ -614,6 +658,7 @@ async def load_operands(
         transfers=transfers,
         locks=body.locks,
         ost_assign=body.ost_assign,
+        gold=gold,
     )
 
 

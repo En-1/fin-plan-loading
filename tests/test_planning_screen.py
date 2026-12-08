@@ -118,13 +118,13 @@ def _plan_row(
     )
 
 
-def _batch(batch_id: int, *, kind: str, loaded_at: datetime, capture_id: int, purged: datetime | None = None) -> LoadBatch:
+def _batch(batch_id: int, *, kind: str, loaded_at: datetime, capture_id: int, purged: datetime | None = None, year: int = 2027) -> LoadBatch:
     return LoadBatch(
         id=batch_id,
         loaded_at=loaded_at,
         loaded_by="op@karatov.co",
         source_file=f"{kind.lower()}-{batch_id}.xlsx",
-        param_year=2027,
+        param_year=year,
         param_plan_kind=kind,
         as_of=loaded_at.date(),
         row_count=1,
@@ -321,7 +321,7 @@ async def test_empty_state_is_absence_not_zeros(planning_client, auth_headers) -
     assert body["basis_plan"] == []
     assert body["annual_plan"] == []
     assert body["basis"] == {"selected": None, "versions": []}
-    assert body["annual_batch"] is None
+    assert body["annual_batches"] == []
     assert body["window"] == ["2026-12-01", "2027-01-01", "2027-02-01"]
     # Справочники живут и без данных: группы — весь словарь, металл — от имени.
     assert len(body["groups"]) == 10
@@ -518,8 +518,41 @@ async def test_annual_batch_is_latest_with_indicator(screen, planning_client, au
     """Годовой — последняя версия, НЕСУЩАЯ «План выпуска»: 202 без строк показателя
     и 201 вычищенная пропускаются, хотя они свежее 203."""
     body = await _get(planning_client, auth_headers)
-    assert body["annual_batch"]["load_batch_id"] == 203
+    # 031/П.2: ответ — список батчей ПО ГОДАМ окна; окно дек-26…фев-27 несёт
+    # год 2027 (годовых года 2026 в фикстуре нет), годовой — 203.
+    assert [b["load_batch_id"] for b in body["annual_batches"]] == [203]
     assert _plan_index(body, "annual_plan") == {("ВЭД", "00001", "2026-12-01"): "700.00"}
+
+
+async def test_annual_batches_follow_year_of_each_month(
+    screen, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """031/П.2: годовой подбирается ПО ГОДУ МЕСЯЦА окна — не «один latest на всё
+    окно» (дефект 08.12: переходящее окно ноя-26…фев-27 получало годовой-2027
+    latest-подбором единым на окно, и 2026-месяцы годовой теряли).
+
+    Фикстура: все годовые — param_year=2027 (батч 203). Добавляем годовой-2026
+    (батч 210): окно дек-26…фев-27 обязано нести ОБА — 2026-месяцам годовой-2026,
+    2027-месяцам годовой-2027; год без своего годового не эмулируется чужим."""
+    async with planning_sessionmaker() as session:
+        session.add_all(
+            [
+                _batch(210, kind="Годовой", loaded_at=datetime(2026, 11, 1, 8, 0), capture_id=None, year=2026),
+                _plan_row(210, period="2026-12-01", direction="ВЭД", group="00002", mass="111.00"),
+            ]
+        )
+        await session.commit()
+
+    body = await _get(planning_client, auth_headers)
+    assert [b["load_batch_id"] for b in body["annual_batches"]] == [210, 203]
+    assert _plan_index(body, "annual_plan") == {
+        ("ВЭД", "00002", "2026-12-01"): "111.00",  # годовой-2026, месяц года 2026
+        ("ВЭД", "00001", "2026-12-01"): "700.00",  # годовой-2027 (янв/фев-27 в окне)
+    }
+
+    # Окно ЧИСТО 2026-месяцев: батч 203 (год 2027) из подбора исчезает.
+    only_2026 = await _get(planning_client, auth_headers, start="2026-11-01", horizon=2)
+    assert [b["load_batch_id"] for b in only_2026["annual_batches"]] == [210]
 
 
 # --- справочники, детерминизм, read-only -------------------------------------

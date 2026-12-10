@@ -33,8 +33,8 @@ from sqlalchemy import create_engine, inspect, text
 
 from tests.fixtures_planning import (
     DICT_CONTRACT_TYPES,
-    DICT_DIRECTIONS,
     DICT_DIRECTIONS_AFTER_0003,
+    DICT_DIRECTIONS_AFTER_0006,
     DICT_INDICATOR_MEASURES_AFTER_0006,
     DICT_INDICATORS,
     DICT_MEASURES_AFTER_0006,
@@ -469,7 +469,7 @@ def test_dictionaries_after_upgrade_have_the_expected_content(migrated_db) -> No
     )
     assert [tuple(row) for row in link] == sorted(DICT_INDICATOR_MEASURES_AFTER_0006)
     assert indicators == {code for code, _ in DICT_INDICATORS}
-    assert directions == {code for code, _ in DICT_DIRECTIONS}
+    assert directions == {code for code, _ in DICT_DIRECTIONS_AFTER_0006}
     assert len(directions) == 9
 
 
@@ -513,6 +513,7 @@ def test_seed_matches_test_canon() -> None:
     assert set(MIGRATION_0006.NEW_INDICATORS) | {"План выпуска"} == {
         code for code, _ in DICT_INDICATORS
     }
-    assert set(MIGRATION_0006.NEW_DIRECTIONS) == {code for code, _ in DICT_DIRECTIONS} - {
+    # 028/П.2: канон фикстур уехал на «после 0019» — сверка 0006 со СВОИМ этапом.
+    assert set(MIGRATION_0006.NEW_DIRECTIONS) == {code for code, _ in DICT_DIRECTIONS_AFTER_0006} - {
         code for code, _ in DICT_DIRECTIONS_AFTER_0003
     }

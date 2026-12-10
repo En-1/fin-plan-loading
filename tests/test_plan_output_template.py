@@ -5,9 +5,11 @@ round-trip через парсер — главная гарантия этап�
 """
 from __future__ import annotations
 
+from datetime import date
 from io import BytesIO
 
 from openpyxl import load_workbook
+from sqlalchemy import text
 
 from app.planning.parser import parse_plan_output
 from tests.fixtures_planning import DICT_ANALYTIC_GROUPS, DICT_DIRECTIONS
@@ -199,6 +201,67 @@ async def test_template_without_capture_id_has_no_label_row(planning_client, aut
     assert r.status_code == 200
     sheet = load_workbook(BytesIO(r.content)).active
     assert sheet["A1"].value == "Период"
+
+
+async def test_template_operational_with_capture_carries_as_of_row(
+    planning_client, planning_sessionmaker, auth_headers
+):
+    """028/П.9(б) (REQ-9): шаблон с базисом несёт строку даты версии «На ДД.ММ.ГГГГ»
+    от as_of слепка-основы (до 028 владелец вписывал её руками). Полный год — год
+    параметра загрузки не подменяет дату переходящего плана (инцидент 07.12, батч 19);
+    round-trip возвращает as_of слепка даже при year=2027 (год из строки приоритетнее)."""
+    async with planning_sessionmaker() as session:
+        await session.execute(
+            text(
+                "INSERT INTO capture_batch (capture_id, as_of, grain, fingerprint, row_count,"
+                " checksum_qty_pcs, checksum_mass_g, status, loaded_at, loaded_by) VALUES"
+                " (54, '2026-12-08 06:00:00.000000', 'summary', :fingerprint, 1, '1.000',"
+                " '2.000', 'accepted', '2026-12-08 06:00:01.000000', 'finplan-job@karatov.co')"
+            ),
+            {"fingerprint": "ab" * 32},
+        )
+        await session.commit()
+
+    r = await planning_client.get(
+        f"{TEMPLATE_URL}?plan_kind=Оперативный&year=2027&capture_id=54", headers=auth_headers
+    )
+    assert r.status_code == 200
+
+    workbook = load_workbook(BytesIO(r.content))
+    sheet = workbook.active
+    assert sheet["A1"].value == "Батч-основа: 54"
+    assert sheet["A2"].value == "На 08.12.2026"
+    assert sheet["A3"].value == "Период"
+
+    filled = 0
+    for row in sheet.iter_rows(min_row=4):
+        if row[0].value.month == 1:  # январь — одна строка на (направление, группу)
+            row[3].value = 5  # Масса (столбец D)
+            filled += 1
+    buffer = BytesIO()
+    workbook.save(buffer)
+    rows, meta = parse_plan_output(
+        buffer.getvalue(), plan_kind="Оперативный", year=2027, source_file="shablon-basis.xlsx"
+    )
+    assert len(rows) == filled
+    assert meta.capture_id == 54
+    # Год из строки (2026) приоритетнее year=2027 — инцидентная пара П.9.
+    assert meta.as_of == date(2026, 12, 8)
+
+
+async def test_template_operational_without_capture_record_has_no_as_of_row(
+    planning_client, auth_headers
+):
+    """028/П.9(б): слепок не найден — строки даты версии НЕТ (канон F18: шаблон
+    существование слепка не проверяет; NULL as_of — та же ветка), шапка сразу
+    за «Батч-основа»."""
+    r = await planning_client.get(
+        f"{TEMPLATE_URL}?plan_kind=Оперативный&year=2026&capture_id=42", headers=auth_headers
+    )
+    assert r.status_code == 200
+    sheet = load_workbook(BytesIO(r.content)).active
+    assert sheet["A1"].value == "Батч-основа: 42"
+    assert sheet["A2"].value == "Период"
 
 
 async def test_template_requires_auth(planning_client):

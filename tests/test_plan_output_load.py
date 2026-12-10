@@ -19,6 +19,7 @@ from sqlalchemy import func, select, update
 from app.capture.models import PIN_SOURCE_LOAD_BATCH, SKIP_REASON_PINNED, PinnedRef
 from app.capture.retention import load_version_snapshots, pinned_references, plan_for_grain
 from app.planning import writer
+from app.planning.layouts import format_as_of_label, parse_as_of_label
 from app.planning.models import BatchMeta, PlanOutputRow
 from app.planning.parser import parse_plan_output
 from app.planning.queries import current_plan_statement
@@ -284,6 +285,66 @@ async def test_as_of_parameter_overrides_file(
     async with planning_sessionmaker() as session:
         batch = (await session.execute(select(LoadBatch))).scalars().one()
     assert batch.as_of == date(2026, 7, 25)
+
+
+    async with planning_sessionmaker() as session:
+        batch = (await session.execute(select(LoadBatch))).scalars().one()
+    assert batch.as_of == date(2026, 7, 25)
+
+
+async def test_as_of_year_from_label_takes_precedence_over_year_param(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """028/П.9 (REQ-9): «На 01.12.2026» — ГОД ИЗ СТРОКИ приоритетнее параметра загрузки.
+
+    Инцидент 07.12 (батч 19): переходящий план окт-26…янв-27 с year=2027 и краткой
+    меткой «На 01.12» записал as_of=2027-12-01 — дата в будущем; краткая форма на
+    экране маскировала. Полный год в строке обязан закрывать эту дыру: файл несёт
+    собственную дату, параметр — только дефолт.
+    """
+    cells = operational_fixture_cells(year=2027)
+    cells["A1"] = "На 01.12.2026"
+    response = await planning_client.post(
+        URL,
+        files=_upload(cells, "ФинПланОпер_01.12.2026.xlsx"),
+        data={"year": "2027", "plan_kind": "Оперативный"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["as_of"] == "2026-12-01"
+
+    async with planning_sessionmaker() as session:
+        batch = (await session.execute(select(LoadBatch))).scalars().one()
+    assert batch.as_of == date(2026, 12, 1)
+
+
+async def test_as_of_without_year_still_uses_year_param(
+    planning_client, planning_sessionmaker, auth_headers
+) -> None:
+    """028/П.9: «На 21.07» без года — год из параметра загрузки, как до 028 (обратная
+    совместимость: краткая форма года НЕ несёт и подменять его не должна)."""
+    response = await planning_client.post(
+        URL,
+        files=_upload(operational_fixture_cells(year=2027), "ФинПланОпер_21.07.xlsx"),
+        data={"year": "2027", "plan_kind": "Оперативный"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["as_of"] == "2027-07-21"
+
+
+def test_parse_as_of_label_two_digit_year_is_not_a_year() -> None:
+    """028/П.9: «На 01.12.26» — НЕ «год из строки»: две цифры форму не образуют,
+    читается как «На 01.12» (год = параметру). Иначе любая «Дд.ММ.Чч» подменяла бы
+    дату плана случайной цифрой. Заодно — канон записи (028/П.9б): шаблон пишет
+    полный год, round-trip форма та же."""
+    assert parse_as_of_label("На 01.12.26") == (1, 12, None)
+    assert parse_as_of_label("На 01.12.2026") == (1, 12, 2026)
+    assert parse_as_of_label("На 01.12") == (1, 12, None)
+    assert parse_as_of_label("нет метки") is None
+    assert format_as_of_label(date(2026, 12, 1)) == "На 01.12.2026"
 
 
 async def test_load_requires_authentication(planning_client, planning_sessionmaker) -> None:

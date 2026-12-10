@@ -546,21 +546,23 @@ def _consume_leading_service_rows(
                 continue
         if allow_as_of:
             as_of_label = next_values.get(1)
-            parsed = parse_as_of_label(as_of_label, year) if isinstance(as_of_label, str) else None
+            parsed = parse_as_of_label(as_of_label) if isinstance(as_of_label, str) else None
             if parsed is not None:
                 if as_of is not None:
                     raise ParsingError(
-                        "Строка версии «На ДД.ММ» встречается в файле дважды",
+                        "Строка даты версии «На ДД.ММ[.ГГГГ]» встречается в файле дважды",
                         sheet=sheet_name,
                         row=next_row_idx,
                         column="A",
                     )
-                day, month = parsed
-                # Регулярка проверяет только форму «На ДД.ММ», но не календарь: «На 32.13»
+                day, month, label_year = parsed
+                # Регулярка проверяет только форму «На ДД.ММ[.ГГГГ]», но не календарь: «На 32.13»
                 # ей соответствует. Без обёртки date() бросил бы ValueError — необработанное
                 # исключение вместо детерминированного отказа (контракт PR-REJECT, принцип IV).
+                # 028/П.9: год из строки (при наличии) ПРИОРИТЕТНЕЕ параметра загрузки —
+                # краткая форма оставалась на параметре (обратная совместимость).
                 try:
-                    as_of = date(year, month, day)
+                    as_of = date(label_year if label_year is not None else year, month, day)
                 except ValueError as exc:
                     raise ParsingError(
                         f"Некорректная дата версии «{str(as_of_label).strip()}»",

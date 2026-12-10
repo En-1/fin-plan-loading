@@ -8,6 +8,7 @@ specs/011-raskladki-po-pokazatelyu) — здесь только словарь �
 from __future__ import annotations
 
 import re
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from numbers import Number
 
@@ -47,7 +48,13 @@ MASS_MAX = Decimal("9999999999999999.99")
 
 ANNUAL_AGGREGATE_DIRECTION = "ИТОГ"
 
-_AS_OF_PATTERN = re.compile(r"[Нн]а\s+(\d{1,2})\.(\d{1,2})")
+#: 028/П.9: «На ДД.ММ.ГГГГ» — полный год в строке версии (инцидент 07.12: краткая
+#: «На ДД.ММ» года не несёт — год = параметру загрузки, переходящий план окт-26…янв-27
+#: с year=2027 записал as_of=2027-12-01, дата в будущем). Год из строки — 4 цифры
+#: (обязательно полные: «На 01.12.26» году не соответствует — читается как «На 01.12»,
+#: год из параметра, как до П.9). Один источник формата для шаблона (пишет) и парсера
+#: (читает) — как `BASIS_LABEL_PREFIX` для «Батч-основа».
+_AS_OF_PATTERN = re.compile(r"[Нн]а\s+(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?")
 
 #: F18: служебная строка батча-основы над шапкой/блоком — «Батч-основа: <capture_id>».
 #: Один источник формата для шаблона (пишет) и парсера (читает) — как `_AS_OF_PATTERN`
@@ -97,10 +104,26 @@ def is_mass_representable(value: object) -> bool:
     return magnitude.is_finite() and magnitude <= MASS_MAX
 
 
-def parse_as_of_label(label: str, year: int) -> tuple[int, int] | None:
-    """Разобрать «На ДД.ММ» → (день, месяц); None, если метка не подходит под формат."""
+def format_as_of_label(as_of: date) -> str:
+    """Служебная строка даты версии для файла: «На ДД.ММ.ГГГГ» (028/П.9).
+
+    Пишет шаблон с базисом (as_of слепка-основы) — владелец до этого вписывал
+    строку руками. Полный год обязателен: краткая форма маскировала год параметра
+    (инцидент 07.12, батч 19).
+    """
+    return f"На {as_of.day:02d}.{as_of.month:02d}.{as_of.year}"
+
+
+def parse_as_of_label(label: str) -> tuple[int, int, int | None] | None:
+    """Разобрать «На ДД.ММ[.ГГГГ]» → (день, месяц, год|None); None — не формат.
+
+    Год — из строки, если она его несёт (4 цифры); None — без года (год берётся
+    из параметра загрузки, как до П.9). Календарь здесь НЕ проверяется — это
+    задача парсера (`date()` поднимет ValueError на «На 32.13»).
+    """
     match = _AS_OF_PATTERN.search(label)
     if not match:
         return None
     day, month = int(match.group(1)), int(match.group(2))
-    return day, month
+    year = int(match.group(3)) if match.group(3) else None
+    return day, month, year

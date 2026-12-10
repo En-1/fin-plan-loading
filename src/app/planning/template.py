@@ -17,7 +17,12 @@ from typing import Literal
 from openpyxl import Workbook
 
 from app.planning import indicators, measures
-from app.planning.layouts import INDICATOR_CODE, MONTHS, format_basis_label
+from app.planning.layouts import (
+    INDICATOR_CODE,
+    MONTHS,
+    format_as_of_label,
+    format_basis_label,
+)
 from app.planning.models import ParsingError
 
 PlanKind = Literal["Годовой", "Оперативный"]
@@ -119,6 +124,7 @@ def _build_flat_operational(
     *,
     year: int | None,
     capture_id: int | None = None,
+    as_of: date | None = None,
 ) -> Workbook:
     """Оперативная плоская раскладка «Плана выпуска» (F11.1, research.md R3/R7; П.6/REQ-6
     окно 026, ФД v7 §2): колонка «Направление» — по образцу плоской годовой. Предзаполнение —
@@ -131,7 +137,12 @@ def _build_flat_operational(
     sheet.title = INDICATOR_CODE
     measure_codes = indicators.FLAT_LAYOUT_MEASURES[INDICATOR_CODE]
     if capture_id is not None:
-        sheet.append([format_basis_label(capture_id)])  # F18: PR-BASIS, над строкой «На ДД.ММ»/шапкой
+        sheet.append([format_basis_label(capture_id)])  # F18: PR-BASIS, над строкой даты версии/шапкой
+    if as_of is not None:
+        # 028/П.9(б): строка даты версии от as_of слепка-основы (до этого владелец
+        # вписывал руками). Полный год — год параметра не должен подменять дату
+        # переходящего плана (инцидент 07.12, батч 19). Читается обратно парсером.
+        sheet.append([format_as_of_label(as_of)])
     sheet.append((
         "Период",
         "Направление",
@@ -154,6 +165,7 @@ def build_plan_template(
     indicator: str = INDICATOR_CODE,
     year: int | None = None,
     capture_id: int | None = None,
+    as_of: date | None = None,
 ) -> bytes:
     """Собрать пустой `.xlsx`-шаблон под раскладку, которую несёт (`plan_kind`, `indicator`).
 
@@ -179,6 +191,11 @@ def build_plan_template(
     обратно парсером (`round-trip`), а затем пишется в `load_batch.capture_id`. Существование
     слепка шаблон НЕ проверяет — единственная точка валидации приём `/load`, до записи.
 
+    `as_of` (028/П.9б) — дата версии «На ДД.ММ.ГГГГ» от as_of слепка-основы: строка пишется
+    строкой РЯДОМ с меткой «Батч-основа» (только оперативная раскладка — строку даты версии
+    читает только её парсер) и читается обратно парсером; год из строки приоритетнее параметра
+    загрузки. Без значения (слепок не найден) строка не пишется — как без `capture_id`.
+
     Raises:
         ParsingError: комбинация (`plan_kind`, `indicator`) без объявленной раскладки —
             `«Оперативный»` объявлен только для «Плана выпуска» (см. `indicators.LAYOUT_BY_INDICATOR`
@@ -191,7 +208,13 @@ def build_plan_template(
     if plan_kind == "Оперативный":
         if indicator != INDICATOR_CODE:
             raise ParsingError(f"Раскладка шаблона не объявлена для (Оперативный, {indicator!r})")
-        workbook = _build_flat_operational(directions, analytic_groups, year=year, capture_id=capture_id)
+        workbook = _build_flat_operational(
+            directions,
+            analytic_groups,
+            year=year,
+            capture_id=capture_id,
+            as_of=as_of,
+        )
     elif plan_kind == "Годовой":
         layout = indicators.LAYOUT_BY_INDICATOR.get(indicator)
         if layout == "flat":

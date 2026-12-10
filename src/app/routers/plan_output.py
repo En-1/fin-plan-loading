@@ -16,6 +16,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import CurrentUser, RequiredUser
@@ -55,6 +56,7 @@ from app.planning.reconciliation import (
 )
 from app.planning.template import build_plan_template
 from app.planning.writer import LoadRejectedError, write_plan_version
+from db.models import CaptureBatch
 from db.session import get_session
 
 log = logging.getLogger("fin_plan.plan_output")
@@ -140,6 +142,20 @@ async def get_plan_output_template(
         for d in dictionaries["direction"]
         if d["is_active"] and d["code"] != _OPERATIONAL_DIRECTION_SENTINEL
     ]
+    # 028/П.9(б): строка даты версии «На ДД.ММ.ГГГГ» — от as_of слепка-основы (полный год
+    # обязателен: год параметра не должен подменять дату переходящего плана, инцидент 07.12).
+    # Слепок не найден — строка не пишется: единственная точка валидации метки — приём /load
+    # (канон F18: шаблон существование слепка НЕ проверяет; NULL as_of у слепка — та же ветка).
+    as_of: date | None = None
+    if capture_id is not None:
+        as_of = (
+            (
+                await session.execute(
+                    select(CaptureBatch.as_of).where(CaptureBatch.capture_id == capture_id)
+                )
+            )
+            .scalar_one_or_none()
+        )
     try:
         content = build_plan_template(
             plan_kind,
@@ -148,6 +164,7 @@ async def get_plan_output_template(
             analytic_groups=analytic_groups,
             year=year,
             capture_id=capture_id,
+            as_of=as_of,
         )
     except ParsingError as exc:
         # FR-020 применяется и к шаблону, не только к разбору: «Оперативный» объявлен только для

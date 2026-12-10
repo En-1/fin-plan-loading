@@ -62,7 +62,7 @@ test("028/П.4: лейбл версии — слепок-основа, дата,
       as_of: "2026-11-13",
       loaded_at: "2026-11-14T10:00:00",
       capture_id: 53,
-      plan_status: "approved",
+      plan_status: "agreed",
     },
     {
       load_batch_id: 99,
@@ -88,7 +88,7 @@ test("028/П.6: «Согласовать» доступна только жив�
     "черновик — кнопка есть",
   );
   assert.equal(
-    canApproveDraft({ plan_version_id: 7, plan_status: "approved" }),
+    canApproveDraft({ plan_version_id: 7, plan_status: "agreed" }),
     false,
     "согласованный — нет (повтор бессмысленен)",
   );

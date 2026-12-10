@@ -287,11 +287,6 @@ async def test_as_of_parameter_overrides_file(
     assert batch.as_of == date(2026, 7, 25)
 
 
-    async with planning_sessionmaker() as session:
-        batch = (await session.execute(select(LoadBatch))).scalars().one()
-    assert batch.as_of == date(2026, 7, 25)
-
-
 async def test_as_of_year_from_label_takes_precedence_over_year_param(
     planning_client, planning_sessionmaker, auth_headers
 ) -> None:

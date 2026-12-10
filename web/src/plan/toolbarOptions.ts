@@ -48,6 +48,13 @@ export function captureIsStale(captures: { capture_id: number }[], selectedId: n
   return selectedId !== captures[0].capture_id;
 }
 
+/** 028/Э2-1 (review-волна): статусы экранных версий плана — паритет серверных
+ *  литералов STATUS_DRAFT / STATUS_AGREED (screen_version.py: «Сохранить»
+ *  пишет черновик, approve — согласование). Фронт дублирует ЗНАЧЕНИЕМ, не
+ *  ссылкой — канон HIDDEN_GROUPS (model.ts). */
+export const PLAN_STATUS_DRAFT = "draft";
+export const PLAN_STATUS_AGREED = "agreed";
+
 /** Версия базиса для селекта: поля BasisVersionItem снимка (api.ts).
  *  Конкретный тип (не BasisVersionItem) — модуль не тянет api.ts: тесты и
  *  UI-потребитель сходятся на этих полях, остальное снимку не нужно. */
@@ -61,7 +68,7 @@ export interface BasisVersionEntry {
 
 /** «базис v101 · 20.11 · сл.54 · черновик» (П.4, чек-лист 34): метка
  *  слепка-основы, дата, статус. Статус — только у экранных версий: черновик
- *  (draft) / согласован (approved); файловые версии заголовка не имеют —
+ *  (draft) / согласован (agreed); файловые версии заголовка не имеют —
  *  статус не пишется. Дата — as_of ?? loaded_at (файловые as_of несут не все). */
 export function basisSelectOptions(
   versions: BasisVersionEntry[],
@@ -70,7 +77,7 @@ export function basisSelectOptions(
     const when = (v.as_of ?? v.loaded_at.slice(0, 10)).slice(2, 10).split("-").reverse().join(".");
     const cap = v.capture_id != null ? ` · сл.${v.capture_id}` : "";
     const status =
-      v.plan_status === "draft" ? " · черновик" : v.plan_status === "approved" ? " · согласован" : "";
+      v.plan_status === PLAN_STATUS_DRAFT ? " · черновик" : v.plan_status === PLAN_STATUS_AGREED ? " · согласован" : "";
     return {
       value: String(v.load_batch_id),
       label: `базис v${v.load_batch_id} · ${when}${cap}${status}`,
@@ -89,5 +96,5 @@ export interface DraftVersionEntry {
  *  Согласованная — нет (повтор бессмысленен, сервер лишь идемпотентен);
  *  файловая версия — нет (заголовка нет, согласование — про экранные планы). */
 export function canApproveDraft(selVersion: DraftVersionEntry | null): boolean {
-  return selVersion?.plan_version_id != null && selVersion.plan_status === "draft";
+  return selVersion?.plan_version_id != null && selVersion.plan_status === PLAN_STATUS_DRAFT;
 }

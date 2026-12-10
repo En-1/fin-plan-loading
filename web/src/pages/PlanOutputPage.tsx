@@ -43,6 +43,7 @@ import {
   basisSelectOptions,
   canApproveDraft,
   captureSelectOptions,
+  PLAN_STATUS_AGREED,
 } from "../plan/toolbarOptions";
 import type { EditingCell } from "../plan/InputCells";
 import {
@@ -260,7 +261,7 @@ export default function PlanOutputPage() {
   // согласованного (согласованных нет — остаётся серверный дефолт).
   useEffect(() => {
     if (!snapshot || userPickedBasis || basisId != null) return;
-    const approved = snapshot.basis.versions.find((v) => v.plan_status === "approved");
+    const approved = snapshot.basis.versions.find((v) => v.plan_status === PLAN_STATUS_AGREED);
     if (!approved) return;
     if (snapshot.basis.selected?.load_batch_id !== approved.load_batch_id) {
       setBasisId(approved.load_batch_id);

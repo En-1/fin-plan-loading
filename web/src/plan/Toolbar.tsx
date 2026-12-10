@@ -8,6 +8,7 @@ import { Button, SegmentedControl, Select } from "@mantine/core";
 import { IconDownload } from "@tabler/icons-react";
 
 import { addMonths, currentMonthKey, defaultWindowStart, monthMeta } from "./months";
+import { captureIsStale, type CaptureOption } from "./toolbarOptions";
 
 export interface ToolbarProps {
   tab: "plan" | "cmp";
@@ -16,9 +17,20 @@ export interface ToolbarProps {
   onStartChange: (start: string | null) => void;
   horizon: number;
   onHorizonChange: (h: number) => void;
+  /** 028/П.3: последние 5 слепков grain=summary (id, as_of, строки, план_count). */
+  captures: CaptureOption[];
+  captureId: number | null; // действующий слепок (snapshot.snapshot.capture_id)
+  onCaptureChange: (id: number) => void;
   basisId: number | null;
   basisVersions: { value: string; label: string }[];
   onBasisChange: (id: number | null) => void;
+  /** 028/П.5: «Корректировка: план №X (слепок N)» / «Новый план (слепок N)». */
+  modeText: string;
+  modeIsCorrection: boolean;
+  /** 028/П.6: выбранный базис — живой черновик (кнопка «Согласовать»). */
+  canApprove: boolean;
+  approving?: boolean;
+  onApprove: () => void;
   months: string[]; // окно
   selected: number[]; // индексы показанных месяцев
   onToggleMonth: (mi: number) => void;
@@ -125,7 +137,7 @@ export function PlanToolbar(props: ToolbarProps) {
       />
       <Select
         size="xs"
-        w={190}
+        w={210}
         value={props.basisId == null ? "" : String(props.basisId)}
         onChange={(v) => props.onBasisChange(v ? Number(v) : null)}
         data={props.basisVersions}
@@ -134,6 +146,57 @@ export function PlanToolbar(props: ToolbarProps) {
         allowDeselect={false}
         disabled={props.basisVersions.length === 0}
       />
+      {/* 028/П.5: индикатор режима записи — «Корректировка» (запись создаст новую
+          версию того же плана) либо «Новый план»; слепок — текущий срез витрины. */}
+      <div
+        className={`fp-mode${props.modeIsCorrection ? " corr" : ""}`}
+        data-tip={
+          props.modeIsCorrection
+            ? "Выбранный слепок = основе выбранного базиса: «Сохранить» запишет НОВУЮ ВЕРСИЮ того же плана (plan_identity)"
+            : "Слепок не совпадает с основой выбранного плана: «Сохранить» создаст новый план (identity сгенерирует сервер)"
+        }
+      >
+        {props.modeText}
+      </div>
+      {/* 028/П.3: селект слепка — последние 5 grain=summary; подсветка слепков
+          с планами (plan_count); не-последний слепок — мягкий индикатор. */}
+      <Select
+        size="xs"
+        w={150}
+        value={props.captureId == null ? "" : String(props.captureId)}
+        onChange={(v) => v && props.onCaptureChange(Number(v))}
+        data={props.captures}
+        placeholder="слепок: нет"
+        aria-label="Слепок-основа витрины"
+        allowDeselect={false}
+        disabled={props.captures.length === 0}
+        renderOption={(info) => (
+          <div
+            className="fp-capopt"
+            style={
+              (info.option as CaptureOption).plan_count > 0
+                ? { background: "var(--fp-m-blue-bg)" }
+                : undefined
+            }
+          >
+            {info.option.label}
+            {(info.option as CaptureOption).plan_count > 0 && (
+              <span className="fp-cappn">
+                {" "}
+                · план {(info.option as CaptureOption).plan_count}
+              </span>
+            )}
+          </div>
+        )}
+      />
+      {captureIsStale(props.captures, props.captureId) && (
+        <span
+          className="fp-capnew"
+          data-tip="Показан не последний слепок — есть более свежий (мягкий индикатор, не блокер)"
+        >
+          есть свежее
+        </span>
+      )}
       <div className="fp-tsep" />
       <MonthChips
         months={props.months}
@@ -165,6 +228,17 @@ export function PlanToolbar(props: ToolbarProps) {
         >
           ⤓ Excel
         </Button>
+        {props.canApprove && (
+          <Button
+            size="xs"
+            variant="default"
+            onClick={props.onApprove}
+            loading={props.approving ?? false}
+            title="Согласовать выбранный черновик (после еженедельного совещания): статус плана → согласован, строки не меняются; повтор идемпотентен"
+          >
+            Согласовать
+          </Button>
+        )}
         <Button size="xs" variant="default" onClick={props.onResetDrafts} disabled={props.draftCount === 0}>
           Сбросить черновики
         </Button>
@@ -181,12 +255,4 @@ export function PlanToolbar(props: ToolbarProps) {
   );
 }
 
-/** Список версий базиса для селекта: «базис v101 · 20.11». */
-export function basisSelectOptions(
-  versions: { load_batch_id: number; as_of: string | null; loaded_at: string }[],
-): { value: string; label: string }[] {
-  return versions.map((v) => {
-    const when = (v.as_of ?? v.loaded_at.slice(0, 10)).slice(2, 10).split("-").reverse().join(".");
-    return { value: String(v.load_batch_id), label: `базис v${v.load_batch_id} · ${when}` };
-  });
-}
+export { captureSelectOptions, basisSelectOptions } from "./toolbarOptions";

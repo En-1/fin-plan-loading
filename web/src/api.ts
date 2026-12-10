@@ -571,6 +571,9 @@ export interface ReleasePlanParams {
   start?: string;
   horizon?: number;
   basis_batch_id?: number;
+  /** 028/П.3 (REQ-3, чек-лист 33): селект слепка-основы — витрина пересобирается
+   *  от выбранного слепка; серверная часть 027 П.5 уже в бою. Нет — последний. */
+  capture_id?: number;
 }
 
 /** Снимок операндов на окно: одна сессия чтения, один ответ. */
@@ -579,6 +582,7 @@ export async function getReleasePlan(params: ReleasePlanParams = {}): Promise<Re
   if (params.start) p.set("start", params.start);
   if (params.horizon != null) p.set("horizon", String(params.horizon));
   if (params.basis_batch_id != null) p.set("basis_batch_id", String(params.basis_batch_id));
+  if (params.capture_id != null) p.set("capture_id", String(params.capture_id));
   const qs = p.toString();
   return apiGet<ReleasePlanSnapshot>(`${API}/planning/release-plan${qs ? `?${qs}` : ""}`);
 }
@@ -767,4 +771,32 @@ export async function postPlanVersion(
   }
   if (!r.ok) throw new Error(await errorText(r));
   return (await r.json()) as PlanVersionAccepted;
+}
+
+/** Ответ POST /planning/versions/{id}/approve (028/П.6, REQ-6). */
+export interface PlanVersionApproved {
+  version_id: number;
+  load_batch_id: number;
+  status: string;
+  approved: boolean;
+}
+
+/**
+ * Согласовать версию плана — черновик → согласованный (028/П.6, чек-лист 36:
+ * еженедельное совещание). Повтор идемпотентен; вычищенная — 422, несуществующая
+ * — 404; строки версии не меняются (живой экран приёмки 07.12: без кнопки UI
+ * согласование недоступно вовсе).
+ */
+export async function postPlanVersionApprove(versionId: number): Promise<PlanVersionApproved> {
+  const r = await fetch(`${API}/planning/versions/${versionId}/approve`, {
+    method: "POST",
+    headers: authHeaders(true),
+  });
+  if (r.status === 401) {
+    clearToken();
+    window.location.href = "/login";
+    throw new Error("Требуется вход");
+  }
+  if (!r.ok) throw new Error(await errorText(r));
+  return (await r.json()) as PlanVersionApproved;
 }

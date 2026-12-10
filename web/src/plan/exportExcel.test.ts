@@ -121,6 +121,11 @@ function snapshotFixture(): ReleasePlanSnapshot {
       { direction_code: "ВЭД", analytic_group_code: "00001", period: "2027-01-01", mass_g: "30000" },
       { direction_code: "ВЭД", analytic_group_code: "00005", period: "2026-12-01", mass_g: "15000" },
       { direction_code: "Розница", analytic_group_code: "00001", period: "2026-12-01", mass_g: "6000" },
+      // 028/П.8: «Итого»-строки базиса — план ВЫПУСКА (основа «Изм от»);
+      // значения = Σ ПП строк тех же групп фикстуры, чтобы числа теста
+      // остались прежними — меняется ИСТОЧНИК (индекс, не Σ строк).
+      { direction_code: "Итого", analytic_group_code: "00001", period: "2026-12-01", mass_g: "52681.06" },
+      { direction_code: "Итого", analytic_group_code: "00005", period: "2026-12-01", mass_g: "15000" },
     ],
     annual_plan: [
       { direction_code: "Розница", analytic_group_code: "00001", period: "2026-12-01", mass_g: "50000" },
@@ -477,7 +482,7 @@ test("Сравнение итогов: Год ФП / Оперативный / И
   assert.equal(ws.getCell(rBr, 7).value, 58181.06);
   assert.equal(ws.getCell(rBr, 8).value, 8181.06); // Изм от Года = Опер − Год
   const izd = ws.getCell(rBr, 9); // Изм от «05.11» = Оперативный − план базисной версии
-  assert.equal(izd.value, 5500); // 58181.06 − (46681.06 + 6000) Σ ПП строк группы
+  assert.equal(izd.value, 5500); // 58181.06 − «Итого»-строка базиса 00001 (028/П.8; 52681.06 = Σ ПП этой группы — совпадение фикстуры)
   assert.equal(izd.numFmt, "#,##0.00");
   // В8/П.7: дата в заголовке — as_of базисной версии (05.11), не дата слепка (19.11)
   assert.equal(ws.getCell(3, 9).value, "Изм от «05.11»");
@@ -487,7 +492,7 @@ test("Сравнение итогов: Год ФП / Оперативный / И
   // ИТОГО Опер = Итого ПВ золота (72981.06, П.4) — «как в Сравнении Итогов»
   assert.equal(ws.getCell(rIt, 7).value, 72981.06);
   assert.equal(ws.getCell(rIt, 8).value, 8981.06);
-  // ИТОГО Изм от = Опер − Σ ПП золота (52681.06 + 15000)
+  // ИТОГО Изм от = Опер − Σ «Итого»-строк золота (52681.06 + 15000) (028/П.8)
   assert.equal(ws.getCell(rIt, 9).value, 5300);
   assert.ok(findRow(ws, "Серебро", 1) > 0, "серебро-группы после ИТОГО");
 });

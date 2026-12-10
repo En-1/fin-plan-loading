@@ -53,7 +53,9 @@ const VITRINE_TO_CODE: Record<string, string> = {
   "Е-ком": "Е-ком",
   "Казахстан": "Казахстан",
   "Остатки ОСП": "ОПТ остатки", // миграция 0003: «Остатки ОСП» → «ОПТ остатки»
-  "Остатки Выст": "ОСП", // открытая пара — кода канала «Выст» в справочнике нет
+  // 028/П.2 (глоссарий v8, чек-лист п.37): пара закрыта — «Остатки Выст» →
+  // «Выставка» (новый код справочника, миграция 0019). До v8 — открытая пара → «ОСП».
+  "Остатки Выст": "Выставка",
 };
 
 /** Код dict_plan_direction → имя направления витрины (обратный канон). */
@@ -123,6 +125,17 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
     snapshot.basis.selected == null ||
     snapshot.basis_plan.every((r) => r.direction_code === PP_SENTINEL);
   const ppPlan = ppFromAnnual ? annual : basis;
+  // 028/П.8 (REQ-8): «Итого»-строки базиса — ПЛАН ВЫПУСКА, отдельный индекс от
+  // planPrev (план заказов по направлениям): «Изм от "дата"» = ОПЕР − Σ этих
+  // строк группы, не Σ план-прошлых строк (смешение разрезов, живой кейс 07.12:
+  // группа 00001 — 16334.16 − 15831.98 = 502.18, было −3933.79). Только
+  // basis_plan (при ГФП-фолбэке «Изм от» пуст целиком — даты базиса нет).
+  const basisTotal = new Map<string, number>();
+  for (const r of snapshot.basis_plan) {
+    if (r.direction_code !== PP_SENTINEL) continue;
+    const key = `${r.analytic_group_code}|${r.period}`;
+    basisTotal.set(key, (basisTotal.get(key) ?? 0) + Number(r.mass_g));
+  }
 
   const groupName = new Map(snapshot.groups.map((g) => [g.code, g.name]));
   const groupMetal = new Map(snapshot.groups.map((g) => [g.code, g.metal]));
@@ -237,7 +250,9 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
 
   // Группы: запущено/брак — суммы фактов по группам; годовой — суммы строк плана.
   const groupInputs = [...goldGroups, ...silverGroups].map((group) => {
-    const monthsData: Partial<Record<string, { zap: number | null; brak: number | null; god: number | null }>> = {};
+    const monthsData: Partial<
+      Record<string, { zap: number | null; brak: number | null; god: number | null; bp: number | null }>
+    > = {};
     for (const m of months) {
       let zap: number | null = null;
       let brak: number | null = null;
@@ -252,7 +267,9 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
         const [, g, period] = key.split("|");
         if (g === group && period === m) god = (god ?? 0) + mass;
       }
-      monthsData[m] = { zap, brak, god };
+      // 028/П.8: bp — «Итого»-строка базиса (план выпуска), не Σ planPrev.
+      const bp = basisTotal.get(`${group}|${m}`) ?? null;
+      monthsData[m] = { zap, brak, god, bp };
     }
     return { group, months: monthsData };
   });

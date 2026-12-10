@@ -73,6 +73,12 @@ export interface GroupMonthInput {
   brak: number | null;
   /** Годовой ФП (стр. 2 «Год ФП»). NULL — годового плана на месяц нет. */
   god: number | null;
+  /** 028/П.8 (REQ-8, дефект живой приёмки 07.12): «Итого»-строка базиса плана
+   *  ВЫПУСКА на месяц — отдельный индекс, НЕ Σ план-прошлых строк группы
+   *  (смешение разрезов: направленческие строки — план заказов, «Итого» —
+   *  выпуск; вычитание Σ направлений занижало «Изм от»). NULL — «Итого»-строки
+   *  нет: «—». Базиса нет вовсе — поле пусто целиком (izdTitle без даты). */
+  bp?: number | null;
 }
 
 export interface GroupInput {
@@ -306,8 +312,6 @@ export function computeAll(
       const key = months[mi];
       let ost = 0;
       let ostHas = false;
-      let bpSum = 0;
-      let bpHas = false;
       let ez = 0;
       let pn = 0;
       for (const row of rowsOfGroup) {
@@ -315,14 +319,6 @@ export function computeAll(
         if (cur?.ost != null) {
           ost += cur.ost;
           ostHas = true;
-        }
-        // В11/П.3 (026): Σ «План прошлый» строк группы — при базисе это план
-        // базисной версии (основа «Изм от <as_of>» стр. 2), при ГФП-фолбэке —
-        // годовой (использования нет: без базиса «Изм от» пусто).
-        const pp = cur?.planPrev;
-        if (pp != null) {
-          bpSum += pp;
-          bpHas = true;
         }
         const rc = rowCalc.get(`${row.direction}|${row.group}`)?.[mi];
         if (rc) {
@@ -333,6 +329,9 @@ export function computeAll(
       const gm = g.months[key];
       const zap = gm?.zap ?? null;
       const brak = gm?.brak ?? null;
+      // 028/П.8: план базисной версии ВЫПУСКА = «Итого»-строки базиса (индекс
+      // модели), не Σ план-прошлых строк группы — смешение разрезов (07.12).
+      const bp = gm?.bp ?? null;
       const zmb = r2((zap ?? 0) - (brak ?? 0));
       const tr = transferCell(g.group, key, manual.transfers);
       const ostIn = key === ostAssign ? (ostSum ?? 0) : 0;
@@ -349,7 +348,7 @@ export function computeAll(
         tr,
         pv,
         god: gm?.god ?? null,
-        bp: bpHas ? r2(bpSum) : null,
+        bp,
       });
     }
     groups.set(g.group, per);

@@ -519,7 +519,8 @@ test("buildPlanVersionPayload: операнды-ссылки, набор вхо�
   assert.deepEqual(r.payload.months, [...M]);
   assert.deepEqual(r.payload.locks, [false, true, true]);
   assert.equal(r.payload.ost_assign, M[2]);
-  // Чисел плана НЕТ — итог считает сервер; identity не передаётся (окно 028)
+  // Чисел плана НЕТ — итог считает сервер; identity null — «новый план»
+  // (028/П.5: корректировка передаёт identity — тест ниже)
   assert.equal(r.payload.plan_identity, null);
   assert.match(r.payload.comment ?? "", /пачка #615/);
 });
@@ -555,4 +556,49 @@ test("versionBanner: создана / уже существует (идемпо�
     versionBanner({ version_id: 31, created: false, row_count: 8, created_at: "2026-12-01T13:05:00" }),
     /уже существует: №31 от 2026-12-01 13:05.*дубля нет/,
   );
+});
+
+
+// ─── 028/П.5 (REQ-5): запись в корректировке — НОВАЯ ВЕРСИЯ того же плана ────
+
+test("028/П.5: buildPlanVersionPayload несёт plan_identity в режиме корректировки", () => {
+  const s = snap();
+  const r = buildPlanVersionPayload({
+    snapshot: s,
+    acceptedBatchId: 615,
+    locks: [false, true, true],
+    ostAssign: null,
+    clientRef: "ref-028",
+    planIdentity: "plan-2c9f-028",
+  });
+  assert.ok(r.ok);
+  assert.equal(r.payload.plan_identity, "plan-2c9f-028");
+  // Прочие поля — без изменений: identity не меняет срез/операнды записи.
+  assert.equal(r.payload.client_ref, "ref-028");
+  assert.equal(r.payload.capture_id, 412);
+});
+
+test("028/П.5: без identity — NULL (новый план), не undefined", () => {
+  const r = buildPlanVersionPayload({
+    snapshot: snap(),
+    acceptedBatchId: 615,
+    locks: [false, true, true],
+    ostAssign: null,
+    clientRef: "ref-028",
+  });
+  assert.ok(r.ok);
+  assert.strictEqual(r.payload.plan_identity, null, "NULL — identity сгенерирует сервер");
+});
+
+test("028/П.5: пустая строка identity — NULL (undefined ?? null, не «»)", () => {
+  const r = buildPlanVersionPayload({
+    snapshot: snap(),
+    acceptedBatchId: 615,
+    locks: [false, true, true],
+    ostAssign: null,
+    clientRef: "ref-028",
+    planIdentity: "",
+  });
+  assert.ok(r.ok);
+  assert.strictEqual(r.payload.plan_identity, null);
 });

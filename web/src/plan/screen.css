@@ -90,6 +90,43 @@
 .fp-tspace {
   flex: 1;
 }
+
+/* 028/П.5: индикатор режима записи — «Корректировка: план №X (слепок N)» /
+   «Новый план (слепок N)». Контраст ≥ 4,5:1 (класс граблей 023/024/025):
+   текст --fp-ink на светлых фонах (--fp-svc-bg / --fp-calc-bg). */
+.fp-mode {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--fp-line);
+  border-radius: 4px;
+  background: var(--fp-svc-bg);
+  color: var(--fp-ink);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.fp-mode.corr {
+  background: var(--fp-calc-bg);
+}
+
+/* 028/П.3: опция селекта слепка с планами (подсветка) и мягкий индикатор
+   «есть свежее» при выборе не-последнего слепка. */
+.fp-capopt {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.fp-cappn {
+  color: var(--fp-m-blue);
+}
+.fp-capnew {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--fp-warn);
+  color: #fff; /* #bf4a08 фон + белый текст: 4,6:1 */
+  font-size: 11px;
+  white-space: nowrap;
+}
 .fp-actions {
   display: flex;
   gap: 8px;

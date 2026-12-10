@@ -15,6 +15,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import type { FactItem, PlanRowItem, ReleasePlanSnapshot } from "../api.ts";
+import { r2 } from "./formulas.ts";
 import { buildScreenModel, HIDDEN_GROUPS, OST_DIRECTIONS } from "./model.ts";
 
 // ─── Фикстуры ─────────────────────────────────────────────────────────────────
@@ -125,7 +126,8 @@ test("031/П.1: запуск «Остатков…» создаёт строку
     f("Остатки Выст", "00001", "2026-12-01", "ФактБрак", "10.000"),
   ]));
   const g = m.input.groups.find((x) => x.group === "00001")!;
-  assert.deepEqual(g.months["2026-12-01"], { zap: 40, brak: 10, god: null });
+  // 028/П.8: месячная запись группы несёт bp — «Итого»-строку базиса (null — нет).
+  assert.deepEqual(g.months["2026-12-01"], { zap: 40, brak: 10, god: null, bp: null });
 });
 
 // ─── П.2: годовой ПО ГОДУ МЕСЯЦА окна ─────────────────────────────────────────
@@ -189,4 +191,67 @@ test("паритет литералов: OST_DIRECTIONS/HIDDEN_GROUPS = конс
   const hidden = extract("HIDDEN_GROUPS");
   assert.deepEqual([...OST_DIRECTIONS].sort(), [...ostNames].sort(), "OST_DIRECTIONS = OST_DIRECTION_NAMES");
   assert.deepEqual([...HIDDEN_GROUPS].sort(), [...hidden].sort(), "HIDDEN_GROUPS совпадают значением");
+});
+
+
+// ─── 028/П.8: «Изм от» от «Итого»-строк базиса (план ВЫПУСКА) ────────────────
+
+test("028/П.8: bp группы = «Итого»-строка базиса, НЕ Σ направленческих строк (кейс 502.18)", () => {
+  // Живой кейс 07.12 (батч 19, слепок 54, ноя 2026, группа 00001): базис несёт
+  // направленческие строки (план ЗАКАЗОВ, Σ 20267.95) и «Итого»-строку 15831.98
+  // (план ВЫПУСКА). Дефект: bp = Σ план-прошлых строк → «Изм от» −3933.79
+  // (вычтен план заказов). Правка: bp = «Итого»-строка → 502.18.
+  const m = buildScreenModel({
+    ...snap([], {
+      window: ["2026-11-01", "2026-12-01"],
+      basisPlan: [
+        row("ВЭД", "00001", "2026-11-01", "7525.30"),
+        row("Розница", "00001", "2026-11-01", "12742.65"),
+        row("Итого", "00001", "2026-11-01", "15831.98"),
+        row("Итого", "00001", "2026-12-01", "16000.00"),
+      ],
+    }),
+    // Базис ВЫБРАН (иначе ppFromAnnual=true: «ПП от годового», «Изм от» пуст).
+    basis: {
+      selected: {
+        load_batch_id: 101,
+        loaded_at: "2026-11-21T10:00:00",
+        param_year: 2027,
+        param_plan_kind: "Оперативный",
+        as_of: "2026-11-20",
+        source_file: "operational.xlsx",
+        capture_id: 54,
+      },
+      versions: [],
+    },
+    // «Розница» нужна в каноне направлений: строки таблицы строятся только по
+    // известным витрине направлениям (dirOrder) — иначе строки плана базиса
+    // по ней не порождаются и «План прошлый» не проверить.
+    directions: [
+      { channel: "ВЭД", name: "Клиенты ВЭД" },
+      { channel: "Розница", name: "Розница" },
+      { channel: "ОСП", name: "Остатки Выст" },
+      { channel: "ОПТ остатки", name: "Остатки ОСП" },
+    ],
+  });
+  assert.equal(m.ppFromAnnual, false, "базис выбран — ПП строк от базиса (стр. 1 не тронута)");
+  const g = m.input.groups.find((x) => x.group === "00001")!;
+  assert.ok(g, "группа 00001 есть");
+  assert.equal(g.months["2026-11-01"]?.bp, 15831.98, "bp = «Итого»-строка базиса");
+  assert.equal(g.months["2026-12-01"]?.bp, 16000.0);
+  // НЕ Σ план-прошлых строк (направления 7525.30 + 12742.65 = 20267.95) —
+  // регресс старой формулы ловит именно это число.
+  assert.notEqual(g.months["2026-11-01"]?.bp, 20267.95);
+  // «Изм от» (CmpTable) = ОПЕР − bp: живой ОПЕР 16334.16 → 502.18; старое
+  // поведение (−3933.79) — на память, чтобы возврат был заметен.
+  const bp = g.months["2026-11-01"]?.bp ?? 0;
+  assert.equal(r2(16334.16 - bp), 502.18);
+  assert.equal(r2(16334.16 - 20267.95), -3933.79);
+  // Месяц без «Итого»-строки базиса — bp null («—»), не 0.
+  assert.equal(m.input.groups.find((x) => x.group === "00005")!.months["2026-11-01"]?.bp, null);
+  // «План прошлый» стр. 1 НЕ изменился: строки — по направлениям базиса.
+  const ved = rowOf(m, "Клиенты ВЭД", "00001")!;
+  assert.equal(ved.months["2026-11-01"]?.planPrev, 7525.3);
+  const roz = rowOf(m, "Розница", "00001")!;
+  assert.equal(roz.months["2026-11-01"]?.planPrev, 12742.65);
 });

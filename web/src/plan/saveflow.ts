@@ -378,6 +378,11 @@ export interface BuildPlanVersionArgs {
   ostAssign: string | null;
   /** Ключ отправки — тот же, что у пачки: одна отправка, один client_ref. */
   clientRef: string;
+  /** 028/П.5 (REQ-5): identity корректируемого плана — запись в режиме
+   *  «Корректировка: план №X (слепок N)» создаёт НОВУЮ ВЕРСИЮ того же плана.
+   *  null — «Новый план»: identity сгенерирует сервер (как до 028). Режим
+   *  выбирает экран: слепок = основе выбранного базиса с plan_identity. */
+  planIdentity?: string | null;
 }
 
 export type BuiltPlanVersion =
@@ -388,11 +393,12 @@ export type BuiltPlanVersion =
  *
  * Чисел плана здесь НЕТ: итог (План новый, Плановый выпуск) считает СЕРВЕР от
  * операндов — фронт присылает только ссылки и режим расчёта (месяцы/замки/
- * отнесение остатков), как витрина, на которой подтвердили. `plan_identity`
- * не передаётся (NULL — новый план): режим «корректировка» — семантика окна 028.
+ * отнесение остатков), как витрина, на которой подтвердили. `plan_identity`:
+ * null — «Новый план», identity корректируемого плана (028/П.5) — новая версия
+ * ТОГО ЖЕ плана (слепок = основе выбранного базиса, статус роли не играет).
  */
 export function buildPlanVersionPayload(args: BuildPlanVersionArgs): BuiltPlanVersion {
-  const { snapshot, acceptedBatchId, locks, ostAssign, clientRef } = args;
+  const { snapshot, acceptedBatchId, locks, ostAssign, clientRef, planIdentity } = args;
   if (!clientRef) return { ok: false, error: "версия без client_ref" };
   const cap = snapshot.snapshot;
   if (!cap) return { ok: false, error: "слепок-основа не сформирован — запись версии невозможна" };
@@ -418,7 +424,9 @@ export function buildPlanVersionPayload(args: BuildPlanVersionArgs): BuiltPlanVe
       months: [...months],
       locks: [...locks],
       ost_assign: ostAssign,
-      plan_identity: null,
+      // 028/П.5: пустая строка — NULL, не «»: сервер ждёт identity либо NULL,
+      // «» слала бы невалидный ключ (канон БД — NULL/строка).
+      plan_identity: planIdentity || null,
       comment: `Версия из экрана после входов: пачка #${acceptedBatchId}`,
     },
   };

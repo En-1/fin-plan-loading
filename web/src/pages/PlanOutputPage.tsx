@@ -17,6 +17,7 @@ import {
   getReleasePlan,
   postDeclaredLoad,
   postPlanVersion,
+  postPlanVersionApprove,
   type PlanVersionAccepted,
   downloadPlanTemplate,
   DeclaredConflictError,
@@ -37,7 +38,12 @@ import {
 import { addMonths, dateShort, defaultLocks, defaultVisibleMonths, defaultWindowStart, monthMeta } from "../plan/months";
 import { OrdersTable } from "../plan/OrdersTable";
 import { OutputTable } from "../plan/OutputTable";
-import { PlanToolbar, basisSelectOptions } from "../plan/Toolbar";
+import { PlanToolbar } from "../plan/Toolbar";
+import {
+  basisSelectOptions,
+  canApproveDraft,
+  captureSelectOptions,
+} from "../plan/toolbarOptions";
 import type { EditingCell } from "../plan/InputCells";
 import {
   attachAuditBasis,
@@ -79,7 +85,9 @@ type TrfKey = { group: string; mi: number };
 
 /** DEV-ONLY: мок слоя данных (фикстуры прототипа 023) — включается флагом
  *  localStorage «fp_mock_screen=1»; в прод-сборке ветка вырезается (import.meta.env.DEV). */
-async function fetchSnapshot(params: { start?: string; horizon: number; basis_batch_id?: number }): Promise<ReleasePlanSnapshot> {
+async function fetchSnapshot(
+  params: { start?: string; horizon: number; basis_batch_id?: number; capture_id?: number },
+): Promise<ReleasePlanSnapshot> {
   if (import.meta.env.DEV && localStorage.getItem("fp_mock_screen") === "1") {
     const { mockReleasePlan } = await import("../plan/mock");
     return mockReleasePlan(params);
@@ -164,6 +172,13 @@ export default function PlanOutputPage() {
   const [start, setStart] = useState<string | null>(null); // null = прошлый месяц (В1: окно данных = прошлый + 3)
   const [horizon, setHorizon] = useState(4);
   const [basisId, setBasisId] = useState<number | null>(null); // null = последняя версия
+  // 028/П.3: слепок-основа витрины (null = последний); сервер среза — 027 П.5.
+  const [captureId, setCaptureId] = useState<number | null>(null);
+  // 028/П.4: пользователь трогал селект базиса — автодефолт «последний
+  // согласованный» больше не включается (ручной выбор версии приоритетнее).
+  const [userPickedBasis, setUserPickedBasis] = useState(false);
+  // 028/П.6: идёт согласование (спиннер кнопки).
+  const [approving, setApproving] = useState(false);
   const [snapshot, setSnapshot] = useState<ReleasePlanSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -203,6 +218,11 @@ export default function PlanOutputPage() {
   const [staleFresh, setStaleFresh] = useState<FreshOperands | null>(null);
   const [conflictOpen, setConflictOpen] = useState(false);
 
+  const handleBasisChange = useCallback((id: number | null) => {
+    setUserPickedBasis(true); // 028/П.4: ручной выбор приоритетнее автодефолта
+    setBasisId(id);
+  }, []);
+
   const reload = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -211,6 +231,7 @@ export default function PlanOutputPage() {
         start: start ?? defaultWindowStart(),
         horizon,
         basis_batch_id: basisId ?? undefined,
+        capture_id: captureId ?? undefined,
       });
       setSnapshot(data);
       // Смена окна — производные состояния к дефолтам (выбор/замки/месяц отнесения
@@ -227,11 +248,24 @@ export default function PlanOutputPage() {
     } finally {
       setLoading(false);
     }
-  }, [start, horizon, basisId]);
+  }, [start, horizon, basisId, captureId]);
 
   useEffect(() => {
     void reload();
   }, [reload, reloadTick]);
+
+  // 028/П.4 (REQ-4, чек-лист 34): дефолт базиса — ПОСЛЕДНИЙ СОГЛАСОВАННЫЙ.
+  // Сервер при basis_batch_id=null отдаёт свежую версию (может быть черновик);
+  // пока пользователь не трогал селект — догоняем выбор до последнего
+  // согласованного (согласованных нет — остаётся серверный дефолт).
+  useEffect(() => {
+    if (!snapshot || userPickedBasis || basisId != null) return;
+    const approved = snapshot.basis.versions.find((v) => v.plan_status === "approved");
+    if (!approved) return;
+    if (snapshot.basis.selected?.load_batch_id !== approved.load_batch_id) {
+      setBasisId(approved.load_batch_id);
+    }
+  }, [snapshot, userPickedBasis, basisId]);
 
   // фон: основания действующих входов (аудит) — по месяцам окна, «свежими первыми»
   useEffect(() => {
@@ -318,6 +352,39 @@ export default function PlanOutputPage() {
   const basisAsOfShort = snapshot?.basis.selected?.as_of
     ? dateShort(snapshot.basis.selected.as_of).slice(0, 5)
     : "";
+  // 028/П.4/П.6: экранная запись выбранной базисной версии (статус/identity/№).
+  const selVersion = useMemo(
+    () =>
+      snapshot?.basis.selected
+        ? snapshot.basis.versions.find(
+            (v) => v.load_batch_id === snapshot.basis.selected?.load_batch_id,
+          ) ?? null
+        : null,
+    [snapshot],
+  );
+  // 028/П.5 (REQ-5, чек-лист 35): режим записи. «Корректировка» — выбранный
+  // слепок совпадает с capture_id-основой выбранного базиса с identity:
+  // «Сохранить» запишет НОВУЮ ВЕРСИЮ того же плана (plan_identity); иначе —
+  // «Новый план» (identity сгенерирует сервер). Файловый базис без identity —
+  // всегда «новый план».
+  const modeInfo = useMemo(() => {
+    const cap = snapshot?.snapshot?.capture_id ?? null;
+    if (cap == null) {
+      return { isCorrection: false, text: "", identity: null as string | null };
+    }
+    if (selVersion?.plan_identity && selVersion.capture_id === cap) {
+      return {
+        isCorrection: true,
+        text: `Корректировка: план №${selVersion.plan_version_id} (слепок ${cap})`,
+        identity: selVersion.plan_identity,
+      };
+    }
+    return { isCorrection: false, text: `Новый план (слепок ${cap})`, identity: null };
+  }, [snapshot, selVersion]);
+  const captureOptions = useMemo(
+    () => (snapshot ? captureSelectOptions(snapshot.captures) : []),
+    [snapshot],
+  );
   const draftsN = draftCount(drafts);
 
   const toast = (message: string) => {
@@ -535,6 +602,8 @@ export default function PlanOutputPage() {
         locks,
         ostAssign: months[ostCut] ?? null,
         clientRef,
+        // 028/П.5: в режиме корректировки — новая версия ТОГО ЖЕ плана.
+        planIdentity: modeInfo.identity,
       });
       if (!version.ok) {
         outcome = { kind: "rejected", message: version.error };
@@ -621,6 +690,34 @@ export default function PlanOutputPage() {
       });
     }
   };
+
+  /** 028/П.6 (REQ-6, чек-лист 36): «Согласовать» — переводит выбранный живой
+   *  черновик в согласованный (после еженедельного совещания). Сервер —
+   *  POST /planning/versions/{id}/approve (идемпотентен, вычищенная — 422);
+   *  строки версии не меняются. После согласования снимок перечитывается:
+   *  статус виден в селекте базиса, дефолт базиса — последний согласованный
+   *  (автовыбор выше — если пользователь не трогал селект). */
+  const handleApprove = useCallback(async () => {
+    if (selVersion?.plan_version_id == null) return;
+    setApproving(true);
+    try {
+      const approved = await postPlanVersionApprove(selVersion.plan_version_id);
+      notifications.show({
+        message: `План №${approved.version_id} согласован — статус обновится в селекте базиса`,
+        color: "gray",
+        autoClose: 3000,
+      });
+      setReloadTick((t) => t + 1);
+    } catch (e) {
+      notifications.show({
+        message: `Согласование не удалось: ${e instanceof Error ? e.message : String(e)}`,
+        color: "red",
+        autoClose: 5000,
+      });
+    } finally {
+      setApproving(false);
+    }
+  }, [selVersion]);
 
   /** «⤓ Excel» (П.3 часть 5, REQ-6): книга собирается на клиенте из СОСТОЯНИЯ
    *  экрана — «что видно — то и выгружается» (месяцы, замки, фильтры строк);
@@ -873,7 +970,15 @@ export default function PlanOutputPage() {
           onHorizonChange={setHorizon}
           basisId={effectiveBasisId}
           basisVersions={basisOptions}
-          onBasisChange={setBasisId}
+          onBasisChange={handleBasisChange}
+          captures={captureOptions}
+          captureId={snapshot?.snapshot?.capture_id ?? null}
+          onCaptureChange={setCaptureId}
+          modeText={modeInfo.text}
+          modeIsCorrection={modeInfo.isCorrection}
+          canApprove={canApproveDraft(selVersion)}
+          approving={approving}
+          onApprove={() => void handleApprove()}
           months={months}
           selected={selected}
           onToggleMonth={toggleMonth}

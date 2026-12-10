@@ -78,4 +78,27 @@ SKIP: 0; deselect 11 — маркер slow, состав неизменен с 0
   — файлы UTF-8, дефолт консоли нет; (3) числа «было N» базы взяты из гейтов 031 на
   81101fb: база c6a15c4 кодово та же (после — только docs), перепрогон базы не делался —
   это честно только пока между 81101fb и c6a15c4 нет кодовых коммитов, проверено дифом.
+ВОЛНА по review ac8cb84 (FAIL круг 1, docs/gates/028-review.md): код волны — SHA
+  dd19a94 (диф гейтов круга 2 остаётся c6a15c4..dd19a94). Состав: must_fix 1 —
+  контракт статуса плана: фронт искал "approved", сервер хранит/отдаёт
+  "draft"/"agreed" (screen_version.py: STATUS_DRAFT/STATUS_AGREED; approve
+  пишет STATUS_AGREED) — автодефолт «последний согласованный» (PlanOutputPage.tsx)
+  и метка «· согласован» (toolbarOptions.ts) переведены на named-константы
+  PLAN_STATUS_DRAFT/PLAN_STATUS_AGREED (дублирование ЗНАЧЕНИЕМ — канон
+  HIDDEN_GROUPS, model.ts); тесты toolbarOptions.test.ts переписаны на литерал
+  "agreed". РАСХОЖДЕНИЕ вердикт↔код: в web/src/plan/mock.ts литералов "approved"
+  не было — строки 324,337 это plan_status: null файловых версий, мок не менялся.
+  must_fix 2 — .fp-cappn (screen.css): #228be6 на --fp-m-blue-bg #e7f5ff (класс
+  рендерится только на подсвеченных строках) давал 3,20:1 → #1864ab: 5,5:1 на
+  фоне, 6,1:1 на белом (тот же синий, что .fp-mc2.sel/.lk — прецедент 024/025).
+  nit ×3: опечатка «разразов» → «разрезов» (CmpTable.tsx); комментарий контраста
+  .fp-capnew 4,6:1 → 5,0:1 (screen.css); дословный дубль блока session/assert
+  строк 290-292 удалён (tests/test_plan_output_load.py — verify 36a672f), тестов
+  не добавлено/не убавлено.
+ЧИСЛА ПОСЛЕ ВОЛНЫ: .venv/Scripts/python -m pytest -q -> 1050 passed / 0 skipped /
+  11 deselected; ruff check src tests -> чист; cd web; npm test -> 105 pass /
+  0 fail; npm run build -> чист. Числа равны числам до волны — волна тестов не
+  добавляла. СЕРВЕР, МИГРАЦИЯ 0019 и П.8-числа НЕ ТРОНУТЫ: инкремент волны —
+  web/src + удаление дубля в tests/test_plan_output_load.py; src/ не менялся,
+  серверные числа не пересчитывались на новой базе (база кодово та же).
 ```

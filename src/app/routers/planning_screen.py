@@ -321,7 +321,11 @@ async def _declared_current(
     записи версии в коррекции); правило «последняя» — max(batch_id) по полному
     ключу, канон `declared_inputs.queries.current_value`, одним запросом, чтобы
     страница и total жили одним снимком (тот же приём, что `fetch_current`).
-    Пустые кандидаты — пустые списки: чистый старт формирования.
+    «Последняя» считается ВНУТРИ формирования: фильтр пачек стоит в подзапросе
+    `latest` (до `group_by`), поэтому чужая пачка с более свежей строкой того же
+    ключа не гасит ключ своей пары — «последняя — в пределах формирования»
+    (решение владельца 14.12: правка видна при возврате к паре). Пустые
+    кандидаты — пустые списки: чистый старт формирования.
     """
     if not batch_ids:
         return [], []
@@ -333,6 +337,10 @@ async def _declared_current(
             DeclaredInputRow.analytic_group_code,
             func.max(DeclaredInputRow.batch_id).label("max_batch"),
         )
+        # «Последняя» — В ПРЕДЕЛАХ формирования: фильтр пачек внутри
+        # подзапроса (до group_by); глобальный max(batch_id) гасил бы ключ
+        # чужой пачкой с более свежей строкой (review кр.1 must_fix).
+        .where(DeclaredInputRow.batch_id.in_(batch_ids))
         .group_by(
             DeclaredInputRow.period,
             DeclaredInputRow.request_period,

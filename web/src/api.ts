@@ -548,8 +548,6 @@ export interface BasisVersionItem extends PlanBatchInfo {
   plan_comment: string | null;
 }
 
-/** Согласованный снимок операндов экрана (GET /planning/release-plan, REQ-2).
- *  Массы — строками: масштаб — часть контракта мер (захват/входы — 3 знака, план — 2). */
 /** 032/П.3: несохранённое формирование — пара (базис, слепок) с живыми
  *  входами вне наборов версий («правки между планами»). */
 export interface UnsavedFormation {
@@ -557,6 +555,8 @@ export interface UnsavedFormation {
   capture_id: number;
 }
 
+/** Согласованный снимок операндов экрана (GET /planning/release-plan, REQ-2).
+ *  Массы — строками: масштаб — часть контракта мер (захват/входы — 3 знака, план — 2). */
 export interface ReleasePlanSnapshot {
   snapshot: SnapshotInfo | null;
   captures: CaptureListItem[];

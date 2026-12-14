@@ -30,7 +30,16 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.capture.models import GRAIN_SUMMARY
-from db.models import CaptureBatch, CaptureRow, DeclaredInputRow, LoadBatch, PlanOutputFact
+from db.models import (
+    CaptureBatch,
+    CaptureRow,
+    DeclaredInputBatch,
+    DeclaredInputRow,
+    LoadBatch,
+    PlanOutputFact,
+    PlanVersion,
+    PlanVersionInput,
+)
 from tests.fixtures_capture import gzip_bytes, make_meta, rows_to_csv, upload_files
 
 BASE = "/api/v1/fin-plan/planning/release-plan"
@@ -708,9 +717,167 @@ async def test_unsaved_formations_list_unfixed_pairs(
 ) -> None:
     """032/П.3: unsaved_formations — пары пачек с меткой, не вошедших ни в один
     набор версий («правки между планами»). Пачки без метки в индикатор не
-    попадают (пары нет); зафиксированные версией — исчезнут (проверяется в
-    test_plan_versions: запись версии гасит индикатор)."""
+    попадают (пары нет); зафиксированные версией — исчезнут
+    (test_version_basis_carries_its_recorded_inputs)."""
     body = await _get(planning_client, auth_headers)
     assert body["unsaved_formations"] == [
         {"basis_batch_id": 101, "capture_id": screen["new_capture_id"]}
     ]
+
+
+async def test_foreign_fresh_row_does_not_quash_scoped_key(
+    screen, planning_client, auth_headers
+) -> None:
+    """032/П.2 (review кр.1, must_fix): «последняя» — в ПРЕДЕЛАХ формирования.
+
+    Два формирования с общим ключом: чужая пачка (пара 100 × new) с более
+    свежей строкой того же ключа НЕ гасит ключ своей пары — фильтр пачек
+    стоит внутри подзапроса `latest`. Дефект кр.1: глобальный max(batch_id)
+    брал чужую строку, scoped-фильтр внешнего запроса её отбрасывал — и ключ
+    (Розница × 00005 × 2026-12) исчезал из выдачи пары 101 целиком, правка
+    своей пары (34.000) пропадала при возврате к паре."""
+    # Чужая пачка: ДРУГАЯ пара (100 × new), тот же ключ, более свежая строка
+    # (batch_id выше пачек пары 101 × new), значение 99.000.
+    await _declare(
+        planning_client,
+        auth_headers,
+        "scr-7",
+        [_declared_row(screen["new_capture_id"], mass_g="99.000")],
+        formation=(100, screen["new_capture_id"]),
+    )
+
+    # Своя пара (101 × new): правка на месте — чужая свежая строка её не гасит.
+    body = await _get(planning_client, auth_headers)
+    assert [row["mass_g"] for row in body["declared_current"]] == ["34.000"]
+    assert [row["mass_g"] for row in body["transfers"]] == ["40.000"]
+
+    # Чужая пара (100 × new): видит СВОЁ свежее значение, не «пусто».
+    other = await _get(planning_client, auth_headers, basis_batch_id=100)
+    assert [row["mass_g"] for row in other["declared_current"]] == ["99.000"]
+    assert other["transfers"] == []
+
+    # Возврат к своей паре — воспроизводимость (правка не потерялась).
+    back = await _get(planning_client, auth_headers)
+    assert [row["mass_g"] for row in back["declared_current"]] == ["34.000"]
+
+
+async def test_version_basis_carries_its_recorded_inputs(
+    screen, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """032/П.2 (verify кр.1, must_fix; зона риска брифа): корректировка плана №X —
+    входы = НАБОР ЗАПИСИ версии X (plan_version_input) ∪ пачки той же пары
+    (базис X × слепок); свежая правка пары перекрывает запись версии
+    (max(batch_id) внутри объединения). Смена слепка — набор версии не
+    тянется за батчем базиса (пара, не батч); запись версии гасит
+    unsaved_formations (индикатор «правки между планами»)."""
+    new_id = screen["new_capture_id"]
+
+    # Правки пары (100 × new), которую запишет версия: два разных ключа —
+    # обе строки действующие (как их собирает экран: батчи видимых строк).
+    await _declare(
+        planning_client,
+        auth_headers,
+        "scr-8",
+        [_declared_row(new_id, mass_g="11.000")],
+        formation=(100, new_id),
+    )
+    await _declare(
+        planning_client,
+        auth_headers,
+        "scr-9",
+        [
+            _declared_row(
+                new_id,
+                direction_code="ВЭД",
+                analytic_group_code="00001",
+                mass_g="22.000",
+            )
+        ],
+        formation=(100, new_id),
+    )
+
+    # Пара ещё не в версии — индикатор несёт её.
+    body = await _get(planning_client, auth_headers)
+    assert {"basis_batch_id": 100, "capture_id": new_id} in body["unsaved_formations"]
+
+    # «Сохранить»: экранная запись версии — батч 300, набор входов = пачки
+    # действующих строк пары (канон записи: scr-8, scr-9).
+    async with planning_sessionmaker() as session:
+        recorded = set(
+            (
+                await session.execute(
+                    select(DeclaredInputBatch.id).where(
+                        DeclaredInputBatch.client_ref.in_(["scr-8", "scr-9"])
+                    )
+                )
+            ).scalars()
+        )
+        session.add_all(
+            [
+                _batch(
+                    300,
+                    kind="Оперативный",
+                    loaded_at=datetime(2026, 11, 28, 8, 0),
+                    capture_id=new_id,
+                ),
+                PlanVersion(
+                    id=1,
+                    load_batch_id=300,
+                    client_ref="scr-ver",
+                    capture_id=new_id,
+                    basis_batch_id=100,
+                    plan_identity="identity-300",
+                    status="draft",
+                    created_by="user@karatov.co",
+                    created_at=datetime(2026, 11, 28, 9, 0),
+                ),
+                *(
+                    PlanVersionInput(version_id=1, declared_batch_id=batch_id)
+                    for batch_id in sorted(recorded)
+                ),
+            ]
+        )
+        await session.commit()
+
+    # Корректировка плана №300 (свежая экранная запись — селект по умолчанию):
+    # набор записи версии ВОСПРОИЗВОДИТСЯ — входы видны ещё до правок пары.
+    body = await _get(planning_client, auth_headers)
+    assert body["basis"]["selected"]["load_batch_id"] == 300
+    assert sorted(row["mass_g"] for row in body["declared_current"]) == [
+        "11.000",
+        "22.000",
+    ]
+    # Запись версии зафиксировала пачки пары — индикатор пары (100, new) погас.
+    assert {"basis_batch_id": 100, "capture_id": new_id} not in (
+        body["unsaved_formations"]
+    )
+
+    # Правка той же пары (300 × new), ключ scr-8, свежее записи версии:
+    # 55.000 перекрывает 11.000 (max(batch_id) внутри объединения набора
+    # версии и пачек пары) — «входы последней версии X + пачки той же пары».
+    # load_batch строки — 300: свежесть 019 требует последнюю успешную оси
+    # (2027, Оперативный) — батч 300, вставленный выше, свежее 102.
+    await _declare(
+        planning_client,
+        auth_headers,
+        "scr-10",
+        [_declared_row(new_id, mass_g="55.000", load_batch_id=300)],
+        formation=(300, new_id),
+    )
+    body = await _get(planning_client, auth_headers, basis_batch_id=300)
+    assert sorted(row["mass_g"] for row in body["declared_current"]) == [
+        "22.000",
+        "55.000",
+    ]
+    assert {"basis_batch_id": 300, "capture_id": new_id} in body["unsaved_formations"]
+
+    # Смена слепка: пара (300 × old) пуста, набор версии (300 × new) не
+    # тянется за батчем базиса — чистый старт (входы принадлежат паре).
+    other_capture = await _get(
+        planning_client,
+        auth_headers,
+        basis_batch_id=300,
+        capture_id=screen["old_capture_id"],
+    )
+    assert other_capture["declared_current"] == []
+    assert other_capture["transfers"] == []

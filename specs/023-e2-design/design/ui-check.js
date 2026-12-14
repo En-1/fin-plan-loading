@@ -375,20 +375,6 @@ setTimeout(() => {
     fire({ 'data-act': 'save-go' });
   });
   step('повтор запроса (идемпотентность)', () => fire({ 'data-act': 'repeatdemo' }));
-  step('stale: баннер → 409 → обновить и переподтвердить', () => {
-    fire({ 'data-act': 'sc', 'data-sc': 'stale' });
-    fire({ 'data-act': 'corr', 'data-d': 'Клиенты ОСП', 'data-g': 'Массовка', 'data-m': '2' });
-    els['#inline-inp'] = Object.assign(fakeEl('input'), { id: 'inline-inp', value: '7000' });
-    fireKey({ id: 'inline-inp' }, 'Enter');
-    fire({ 'data-act': 'save' }); fire({ 'data-act': 'save-go2' });
-    els['.fillbasis'] = Object.assign(fakeEl('input'), { value: 'x' });
-    const fb = Object.assign(fakeEl('input'), { value: 'Основание stale' });
-    fb.classList = { contains() { return true; } };
-    handlers.input.forEach(fn => fn({ target: fb }));
-    fire({ 'data-act': 'save-go' });
-    fire({ 'data-act': 'stale-refresh' });
-  });
-  step('конфликт + новая пачка', () => { fire({ 'data-act': 'sc', 'data-sc': 'conflict' }); fire({ 'data-act': 'save' }); fire({ 'data-act': 'save-go' }); fire({ 'data-act': 'conflict-retry' }); });
   step('сброс черновиков (двухшагово)', () => {
     fire({ 'data-act': 'corr', 'data-d': 'Е-ком', 'data-g': 'Цепи', 'data-m': '3' });
     els['#inline-inp'] = Object.assign(fakeEl('input'), { id: 'inline-inp', value: '1000' });
@@ -449,6 +435,71 @@ setTimeout(() => {
     const tip2 = els['#jtip'].innerHTML || '';
     if (tip2.indexOf('−40кг Перенос (тест)') < 0) throw new Error('ИТОГО: строки не попали в тултип');
     if (tip2.indexOf('jt-h') >= 0 || tip2.indexOf('jt-o') >= 0) throw new Error('ИТОГО: в тултипе осталась подпись/заголовок');
+  });
+  /* --- 032: stale/конфликт — ПОСЛЕ тултипов стр. 2: входы парные (П.2), блок
+     stale уводит слепок на #413 — сид-правки пары (v3 × #412) уходят из
+     витрины (канон сервера: смена слепка — чистый старт), регрессия тултипов
+     итерации 7 проверяется на бут-паре до него. --- */
+  step('stale: баннер → 409 → обновить и переподтвердить', () => {
+    fire({ 'data-act': 'sc', 'data-sc': 'stale' });
+    fire({ 'data-act': 'corr', 'data-d': 'Клиенты ОСП', 'data-g': 'Массовка', 'data-m': '2' });
+    els['#inline-inp'] = Object.assign(fakeEl('input'), { id: 'inline-inp', value: '7000' });
+    fireKey({ id: 'inline-inp' }, 'Enter');
+    fire({ 'data-act': 'save' }); fire({ 'data-act': 'save-go2' });
+    els['.fillbasis'] = Object.assign(fakeEl('input'), { value: 'x' });
+    const fb = Object.assign(fakeEl('input'), { value: 'Основание stale' });
+    fb.classList = { contains() { return true; } };
+    handlers.input.forEach(fn => fn({ target: fb }));
+    fire({ 'data-act': 'save-go' });
+    fire({ 'data-act': 'stale-refresh' });
+  });
+  /* 032/П.4 (review кр.1 should_fix): «Обновить и переподтвердить» ПРИМЕНЯЕТ
+     свежие операнды — витрина пересчитана от #413 (аналог web applyFreshOperands
+     + reload) — и повторное подтверждение проходит БЕЗ нового 409: цикл
+     «подтверждение на устаревших операндах» разомкнут (saveflow, кейс
+     «v26/v27 одной оси»). */
+  step('032/П.4: после «Обновить и переподтвердить» — свежий слепок применён, повтор проходит без 409', () => {
+    const ov1 = els['#overlays'].innerHTML;
+    if (ov1.indexOf('Правки к сохранению') < 0) throw new Error('после обновления не открыт предпросмотр сохранения (шаг 1)');
+    if (pageHtml().indexOf('слепок #413 от 19.11 08:15') < 0) throw new Error('свежий слепок #413 не применён к витрине');
+    /* черновик поверх обновления (как в бою: правки живы после 409), с основанием —
+       проходной путь save-go (unnamedDrafts пуст) */
+    fire({ 'data-act': 'corr-form', 'data-d': 'Клиенты ОСП', 'data-g': 'Массовка', 'data-m': '2' });
+    els['#corr-v'] = Object.assign(fakeEl('input'), { id: 'corr-v', value: '7000' });
+    els['#corr-b'] = Object.assign(fakeEl('textarea'), { id: 'corr-b', value: 'Черновик поверх обновления (демо 032/П.4)' });
+    fire({ 'data-act': 'corr-save' });
+    fire({ 'data-act': 'save' }); fire({ 'data-act': 'save-go2' });
+    fire({ 'data-act': 'save-go' });
+    const h = pageHtml();
+    if (h.indexOf('План сохранён') < 0) throw new Error('повторное подтверждение не прошло (нет баннера «План сохранён»)');
+    if (els['#overlays'].innerHTML.indexOf('409') >= 0) throw new Error('повторный 409 — цикл не разомкнут');
+    fire({ 'data-act': 'closesaved' });
+  });
+  step('конфликт + новая пачка', () => { fire({ 'data-act': 'sc', 'data-sc': 'conflict' }); fire({ 'data-act': 'save' }); fire({ 'data-act': 'save-go' }); fire({ 'data-act': 'conflict-retry' }); });
+  /* --- 032/П.3 (review кр.1 should_fix): кликовая обвязка индикатора
+     «несохранённое формирование» — кнопка на чужой паре (данные сценария
+     unsaved: правка пары v2 × #407), витрина своей пары её НЕ показывает
+     (scoped-выдача П.2), переход одним кликом переключает селекты
+     базиса/слепка и входы пары видны; индикатор погас (пара стала текущей).
+     До empty/error/big: их retry уводит экран в скелет загрузки (450 мс) —
+     проверяем на живом рендере. --- */
+  step('032/П.3: индикатор несохранённого формирования — кнопка ведёт к ЧУЖОЙ паре', () => {
+    fire({ 'data-act': 'tab', 'data-tab': 'plan' });
+    fire({ 'data-act': 'sc', 'data-sc': 'unsaved' });
+    const h = pageHtml();
+    if (h.indexOf('data-act="jump"') < 0) throw new Error('нет кнопки-индикатора (data-act="jump") в тулбаре');
+    if (h.indexOf('несохранённое: v2 · сл.407') < 0) throw new Error('индикатор не называет чужую пару (v2 × #407)');
+    const km = 'Корректировка объёма заказов · Розница × Цепи · Декабрь 2026 · ';
+    if (h.indexOf(km + 'не задано') < 0) throw new Error('клетка правки чужой пары не пуста в витрине своей (scoped-выдача П.2)');
+  });
+  step('032/П.3: клик по индикатору — переход к формированию одним кликом (селекты, входы пары)', () => {
+    fire({ 'data-act': 'jump' });
+    const h = pageHtml();
+    if (h.indexOf('<option value="v2" selected>') < 0) throw new Error('селект базиса не переключился на v2');
+    if (h.indexOf('слепок #407') < 0) throw new Error('слепок не переключился на #407');
+    if (h.indexOf('data-act="jump"') >= 0) throw new Error('индикатор не погас после перехода (пара стала текущей)');
+    const km = 'Корректировка объёма заказов · Розница × Цепи · Декабрь 2026 · ';
+    if (h.indexOf(km + fmtN(9000) + ' г') < 0) throw new Error('входы пары не показаны после перехода (правка 9 000,00)');
   });
   step('empty-сценарий', () => fire({ 'data-act': 'sc', 'data-sc': 'empty' }));
   step('error-сценарий + повтор', () => { fire({ 'data-act': 'sc', 'data-sc': 'error' }); fire({ 'data-act': 'retry' }); });

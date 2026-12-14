@@ -42,4 +42,41 @@ fx.dirs.forEach(d => d.rows.concat(d.silverRows).forEach(r => r.planPrev.forEach
 })));
 console.log('диапазон planPrev: ' + min.toFixed(2) + ' … ' + max.toFixed(2) + ' г; дробей >2 знаков: ' + bad2);
 if (bad2 > 0) { console.error('FAIL: числа не по 2 знака'); process.exit(1); }
+
+// 032/П.2+П.3 (окно fin-plan, волна приёмки Э2-1): scopeInputs — входы
+// принадлежат ФОРМИРОВАНИЮ (паре базис × слепок): scoped — только строки
+// своей пары (чужая пачка с более свежей строкой того же ключа НЕ гасит
+// ключ своей пары — «последняя» в пределах формирования, канон серверного
+// _declared_current); unsaved — чужие пары с живыми (не вошедшими в запись
+// версии, fixed) входами — источник индикатора «несохранённое
+// формирование» (переход одним кликом); фиксация версией (fixed) гасит.
+const pairA = { basis: 'v3', snap: 412 };
+const pairB = { basis: 'v2', snap: 407 };
+const inputs = [
+  { key: 'K1', pair: pairA, value: 34 },                     // своя строка A
+  { key: 'K2', pair: pairA, value: 40 },
+  { key: 'K1', pair: pairB, value: 99, fresh: true },        // чужая БОЛЕЕ СВЕЖАЯ строка того же ключа K1
+  { key: 'K3', pair: pairB, value: 12, fixed: true },        // чужая, зафиксирована версией
+];
+let scopedOk = true;
+const sa = D.scopeInputs(inputs, pairA);
+if (sa.scoped.length !== 2 || sa.scoped.some(x => x.pair.basis !== 'v3')) scopedOk = false;
+const sb = D.scopeInputs(inputs, pairB);
+if (sb.scoped.length !== 2 || sb.scoped.some(x => x.pair.basis !== 'v2')) scopedOk = false;
+// чужая свежая строка K1 (пара B) не гасит ключ в паре A: своя строка K1=34 — на месте
+// (глобальный max гасил бы ключ целиком — дефект review кр.1), у B — своя 99
+if (!sa.scoped.some(x => x.key === 'K1' && x.value === 34)) scopedOk = false;
+if (!sb.scoped.some(x => x.key === 'K1' && x.value === 99)) scopedOk = false;
+console.log('scopeInputs (032/П.2+П.3): scoped по паре + чужая свежая строка не гасит ключ — ' + (scopedOk ? 'ok' : 'FAIL'));
+if (!scopedOk) { console.error('FAIL: scopeInputs отдал не строки своей пары'); process.exit(1); }
+// unsaved: чужие пары БЕЗ fixed (fixed — «вошли в запись версии»); своя пара и
+// зафиксированные — не несохранённые; список уникален по паре
+let unsavedOk = true;
+const ua = sa.unsaved;
+if (ua.length !== 1 || ua[0].basis !== 'v2' || ua[0].snap !== 407) unsavedOk = false;  // K1-чужая жива, K3 fixed — нет
+const ub = sb.unsaved;
+if (ub.length !== 1 || ub[0].basis !== 'v3' || ub[0].snap !== 412) unsavedOk = false;  // своя B, живые A — да
+if (D.scopeInputs([{ key: 'K9', pair: pairA, value: 1 }], pairA).unsaved.length !== 0) unsavedOk = false;  // своя пара
+console.log('scopeInputs (032/П.3): unsaved — чужие живые пары, fixed/своя — гаснут — ' + (unsavedOk ? 'ok' : 'FAIL'));
+if (!unsavedOk) { console.error('FAIL: unsaved-список не по канону «живые чужие пары»'); process.exit(1); }
 console.log('PASS');

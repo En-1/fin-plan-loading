@@ -284,6 +284,7 @@ table.mini .r{text-align:right;font-variant-numeric:tabular-nums}
     <button class="btn" data-act="sc" data-sc="error">Ошибка загрузки</button>
     <button class="btn" data-act="sc" data-sc="stale">Stale: слепок обновился</button>
     <button class="btn" data-act="sc" data-sc="conflict">Конфликт при сохранении</button>
+    <button class="btn" data-act="sc" data-sc="unsaved">Несохранённое формирование (032)</button>
     <button class="btn" data-act="sc" data-sc="big">Большой объём (×5)</button>
     <button class="btn btn-danger" data-act="sc" data-sc="reset">Сброс</button>
     <div class="cap">Ключевой путь: тулбар (месяцы, замки) → инлайн-правка (Enter) → форма с основанием (⋯) → перенос (клик по клетке — итог; ⋯/двойной клик — редактор «База ⟲ ± Плановый запуск») → «⤓ Excel» (заглушка — 024) → «Сохранить» (предпросмотр → подтверждение с основаниями). Числа — слой данных прототипа, формулы ФД §4/§7.</div>
@@ -746,10 +747,27 @@ function selfTest(){
   return out;
 }
 
+/* 032/П.2+П.3 (окно fin-plan, волна приёмки Э2-1): входы принадлежат
+   ФОРМИРОВАНИЮ — паре (базис × слепок). Чистый старт: смена пары прячет
+   чужие входы, возврат к паре — правки на месте; unsaved — пары с живыми
+   (не вошедшими в запись версии, fixed) входами вне текущей — источник
+   индикатора «несохранённое формирование»; запись версии гасит индикатор. */
+function scopeInputs(inputs, pair){
+  var scoped = inputs.filter(function(x){ return x.pair.basis === pair.basis && x.pair.snap === pair.snap; });
+  var seen = {}, unsaved = [];
+  inputs.forEach(function(x){
+    if (x.fixed) return;
+    if (x.pair.basis === pair.basis && x.pair.snap === pair.snap) return;
+    var k = x.pair.basis + ':' + x.pair.snap;
+    if (!seen[k]){ seen[k] = 1; unsaved.push({ basis: x.pair.basis, snap: x.pair.snap }); }
+  });
+  return { scoped: scoped, unsaved: unsaved };
+}
+
 var FPDATA = { MONTHS: MONTHS, DEF_LOCKS: DEF_LOCKS, GROUPS_B: GROUPS_B, GOLD: GOLD, DIR_META: DIR_META, MAG: MAG,
   buildFixture: buildFixture, seedManual: seedManual, computeAll: computeAll,
   ezAt: ezAt, ppAt: ppAt, firstOpenIdx: firstOpenIdx, transferCell: transferCell, selfTest: selfTest, r2: r2,
-  kgC: kgC, cmpTipData: cmpTipData };
+  kgC: kgC, cmpTipData: cmpTipData, scopeInputs: scopeInputs };
 if (typeof globalThis !== 'undefined') globalThis.FPDATA = FPDATA;
 /*@@DATA_END@@*/
 </script>
@@ -786,6 +804,15 @@ var state = {
 function boot(){
   state.fixture = D.buildFixture(1);
   state.manual = D.seedManual();
+  /* 032/П.2: сохранённые входы принадлежат паре (базис × слепок) витрины,
+     где их записали; фикстура сида — пара бут-состояния (v3 × #412). */
+  state.manual.corrections.concat(state.manual.transfers).forEach(function(x){
+    x.pair = { basis: state.basis, snap: state.snapshot.id };
+    /* fixed: сид-правки вошли в запись версии v3 (бут-версия плана) — пара не
+       «несохранённое формирование» при уходе с неё (канон сервера: набор
+       plan_version_input версии гасит индикатор П.3; web-мок — []). */
+    x.fixed = true;
+  });
   state.sel = [2, 3]; state.locks = D.DEF_LOCKS.slice(); state.ostCut = 1;
   state.fPod = false; state.fSilver = false;
   recompute();
@@ -793,17 +820,35 @@ function boot(){
   setTimeout(function(){ state.loading = false; render(); }, 450);
 }
 
+/* ---------- 032/П.2/П.3: формирование = пара (базис × слепок) ---------------
+   Черновики локальны — паре не принадлежат (уходят с экраном в сессию);
+   сохранённые входы читаются только своей парой (scopeInputs), чужие пары
+   с живыми входами — индикатор «несохранённое формирование». */
+function curPair(){ return { basis: state.basis, snap: state.snapshot.id }; }
+function allSavedInputs(){
+  return state.manual.corrections.concat(state.manual.transfers);
+}
+function manualOfPair(){
+  var scoped = D.scopeInputs(allSavedInputs(), curPair()).scoped;
+  return {
+    corrections: scoped.filter(function(x){ return state.manual.corrections.indexOf(x) >= 0; }),
+    transfers: scoped.filter(function(x){ return state.manual.transfers.indexOf(x) >= 0; })
+  };
+}
+function unsavedFormations(){ return D.scopeInputs(allSavedInputs(), curPair()).unsaved; }
+
 /* ---------- эффективные declared-вводы: сохранённые + черновики ---------- */
 function effectiveManual(){
   var m = { corrections: [], transfers: [] };
-  state.manual.corrections.forEach(function(c){
+  var saved = manualOfPair();
+  saved.corrections.forEach(function(c){
     var overridden = state.drafts.corrections.some(function(dc){ return dc.dir === c.dir && dc.group === c.group && dc.month === c.month; });
     if (!overridden) m.corrections.push(c);
   });
   state.drafts.corrections.forEach(function(dc){ m.corrections.push(dc); });
   var cancelled = {};
   state.drafts.transfers.forEach(function(dt){ if (dt.kind === 'cancel') cancelled[dt.refId] = true; });
-  state.manual.transfers.forEach(function(t){ if (!cancelled[t.id]) m.transfers.push(t); });
+  saved.transfers.forEach(function(t){ if (!cancelled[t.id]) m.transfers.push(t); });
   state.drafts.transfers.forEach(function(dt){ if (dt.kind === 'add') m.transfers.push(dt); });
   return m;
 }
@@ -815,7 +860,7 @@ function unnamedDrafts(){
 }
 function corrValue(dir, group, monthKey){
   var v = null, src = null;
-  state.manual.corrections.forEach(function(c){ if (c.dir === dir && c.group === group && c.month === monthKey){ v = c.value; src = c; } });
+  manualOfPair().corrections.forEach(function(c){ if (c.dir === dir && c.group === group && c.month === monthKey){ v = c.value; src = c; } });
   state.drafts.corrections.forEach(function(dc){ if (dc.dir === dir && dc.group === group && dc.month === monthKey){ v = dc.value; src = dc; } });
   return { value: v, src: src, draft: src && state.drafts.corrections.indexOf(src) >= 0 };
 }
@@ -895,7 +940,14 @@ function toolbarHtml(){
     '<option value="3"' + (state.horizon === 3 ? ' selected' : '') + '>3 мес.</option><option value="4"' + (state.horizon === 4 ? ' selected' : '') + '>4 мес.</option></select>' +
     '<select data-chg="basis" aria-label="Базис — план по прошлому ФП" data-tip="Базис: оперативный план, последний у батча выгрузки (с выбором версии)">' +
     '<option value="v3"' + (state.basis === 'v3' ? ' selected' : '') + '>базис v3 · 17.11</option>' +
-    '<option value="v2"' + (state.basis === 'v2' ? ' selected' : '') + '>базис v2 · 03.11</option></select></div>';
+    '<option value="v2"' + (state.basis === 'v2' ? ' selected' : '') + '>базис v2 · 03.11</option></select>' +
+    /* 032/П.3: индикатор несохранённого формирования — кнопка-переход к паре
+       (базис × слепок) с живыми входами вне записи версии. */
+    (function(){
+      var uns = unsavedFormations();
+      if (!uns.length) return '';
+      return ' <button class="chip warn" style="cursor:pointer" data-act="jump" data-tip="Есть несохранённое формирование: правки записаны, но не вошли ни в один план. Щелчок — переключить базис и слепок на это формирование (одним кликом)">несохранённое: ' + uns[0].basis + ' · сл.' + uns[0].snap + '</button>';
+    })() + '</div>';
   h += '<div class="tsep"></div>';
   h += '<div class="mchips" role="group" aria-label="Месяцы: щелчок по имени — показать/скрыть колонки; замок — открыт/закрыт для ввода">';
   windowMonths().forEach(function(i){
@@ -1172,7 +1224,7 @@ function outputRowHtml(gn, months){
       h += '<td class="editing' + sep + '"><input class="cellinp" id="inline-inp" inputmode="decimal" aria-label="Перенос из ' + mo.label + ' в ' + D.MONTHS[Math.min(mi + 1, 4)].label + ', итог" placeholder="85 000" value="' + (curOut && curOut.mass != null ? String(curOut.mass).replace('.', ',') : '') + '" data-tip="Итог переноса из ' + mo.short + ' в ' + D.MONTHS[Math.min(mi + 1, 4)].short + ': в ' + mo.short + ' минус, в следующем плюс · Enter — черновик · Esc — отмена · двойной клик — редактор «База ± Плановый запуск»"></td>';
     } else {
       var hasDraft = state.drafts.transfers.some(function(t){ return t.group === gn && (t.from === mo.key || t.to === mo.key); });
-      var saved = state.manual.transfers.some(function(t){ return t.group === gn && (t.from === mo.key || t.to === mo.key) && !state.drafts.transfers.some(function(x){ return x.kind === 'cancel' && x.refId === t.id; }); });
+      var saved = manualOfPair().transfers.some(function(t){ return t.group === gn && (t.from === mo.key || t.to === mo.key) && !state.drafts.transfers.some(function(x){ return x.kind === 'cancel' && x.refId === t.id; }); });
       var cls = 'cellbtn' + (g.tr[mi] === 0 && !hasDraft && !saved ? '' : ' set') + (hasDraft ? ' draft' : '');
       h += '<td' + (sep ? ' class="' + sep.trim() + '"' : '') + '><button class="' + cls + '" data-act="trf" data-g="' + esc(gn) + '" data-m="' + mi + '" aria-label="Перенос, группа ' + esc(gn) + ', ' + mo.label + ', ' + fmt(g.tr[mi]) + '" data-tip="' + esc(trCellTip(gn, mi)) + '">' + fmt(g.tr[mi]) +
         (hasDraft ? '<span class="dmk" data-jtip="trf" data-g="' + esc(gn) + '" data-m="' + mi + '"></span>' : '') +
@@ -1517,7 +1569,7 @@ function saveDlgHtml(o){
   h += '<h4 style="margin:0 0 8px;font-size:13px">Правки к сохранению (' + draftCount() + ')</h4><table class="mini"><thead><tr><th>Тип</th><th>Ключ</th><th class="r">Было → станет</th><th>Основание</th></tr></thead><tbody>';
   state.drafts.corrections.forEach(function(dc){
     var old = null;
-    state.manual.corrections.forEach(function(c){ if (c.dir === dc.dir && c.group === dc.group && c.month === dc.month) old = c.value; });
+    manualOfPair().corrections.forEach(function(c){ if (c.dir === dc.dir && c.group === dc.group && c.month === dc.month) old = c.value; });
     var miss = !dc.basis || dc.basis.trim().length < 3;
     h += '<tr><td><span class="tag corr">корректировка</span></td><td>' + esc(dc.dir) + ' × ' + esc(dc.group) + ' · ' + dc.month + '</td>' +
       '<td class="r">' + (old == null ? '<span class="old">—</span>' : '<span class="old">' + fmt(old) + '</span>') + ' → <span class="new">' + fmt(dc.value) + '</span></td>' +
@@ -1525,7 +1577,7 @@ function saveDlgHtml(o){
   });
   state.drafts.transfers.forEach(function(dt){
     if (dt.kind === 'cancel'){
-      var ref = null; state.manual.transfers.concat(state.drafts.transfers).forEach(function(t){ if (t.id === dt.refId) ref = t; });
+      var ref = null; manualOfPair().transfers.concat(state.drafts.transfers).forEach(function(t){ if (t.id === dt.refId) ref = t; });
       h += '<tr><td><span class="tag cncl">отмена переноса</span></td><td>' + esc(dt.group) + ' · ' + (ref ? ref.from + '→' + ref.to : '') + '</td>' +
         '<td class="r"><span class="old">' + (ref ? fmt(ref.mass) : '') + '</span> → <span class="new">0,00</span></td><td>' + esc(dt.basis) + '</td></tr>';
     } else {
@@ -1538,7 +1590,7 @@ function saveDlgHtml(o){
   h += '</tbody></table>';
   /* до/после */
   h += '<h4 style="margin:16px 0 8px;font-size:13px">Итоги до / после</h4><table class="mini"><thead><tr><th>Месяц</th><th class="r">План новый Σ (было)</th><th class="r">→ станет</th><th class="r">Плановый выпуск Σ (было)</th><th class="r">→ станет</th></tr></thead><tbody>';
-  var before = D.computeAll(state.fixture, state.manual, state.basis, state.locks);
+  var before = D.computeAll(state.fixture, manualOfPair(), state.basis, state.locks);
   state.V.bal.forEach(function(b, i){
     var b1a = 0, b2a = 0;
     D.GROUPS_B.forEach(function(gn){ b1a += before.groups[gn].pn[i]; b2a += before.groups[gn].pv[i]; });
@@ -1664,19 +1716,27 @@ function applySave(){
   var when = state.today + ' ' + pad2(new Date().getHours()) + ':' + pad2(new Date().getMinutes());
   state.drafts.corrections.forEach(function(dc){
     var old = null;
+    /* old — ГЛОБАЛЬНО (не парой): канон аудита current_value — свежая правка
+       ключа по всему реестру, не только своя пара (032). */
     state.manual.corrections.forEach(function(c){ if (c.dir === dc.dir && c.group === dc.group && c.month === dc.month) old = c.value; });
-    state.manual.corrections = state.manual.corrections.filter(function(c){ return !(c.dir === dc.dir && c.group === dc.group && c.month === dc.month); });
+    state.manual.corrections = state.manual.corrections.filter(function(c){ return !(c.dir === dc.dir && c.group === c.group && c.month === dc.month); });
     dc.audit = [{ who: 'e.slavyaninovov', when: when, old: old, new: dc.value, basis: dc.basis }];
+    dc.pair = curPair();
     state.manual.corrections.push(dc);
   });
   var cancelledIds = {};
   state.drafts.transfers.forEach(function(dt){ if (dt.kind === 'cancel') cancelledIds[dt.refId] = true; });
   state.manual.transfers = state.manual.transfers.filter(function(t){ return !cancelledIds[t.id]; });
   state.drafts.transfers.forEach(function(dt){
-    if (dt.kind === 'add'){ dt.audit = [{ who: 'e.slavyaninovov', when: when, old: null, new: dt.mass, basis: dt.basis }]; state.manual.transfers.push(dt); }
+    if (dt.kind === 'add'){ dt.audit = [{ who: 'e.slavyaninovov', when: when, old: null, new: dt.mass, basis: dt.basis }]; dt.pair = curPair(); state.manual.transfers.push(dt); }
     else { var ref = state.manual.transfers.filter(function(t){ return t.id === dt.refId; })[0]; if (ref) ref.cancelled = true; }
   });
   state.drafts = { corrections: [], transfers: [] };
+  /* 032/П.3: запись версии фиксирует входы пары — «несохранённое
+     формирование» пары гаснет (fixed), пока пара не получит новых правок. */
+  allSavedInputs().forEach(function(x){
+    if (x.pair && x.pair.basis === state.basis && x.pair.snap === state.snapshot.id) x.fixed = true;
+  });
   state.version = nextVersion();
   recompute();
   state.saved = { title: 'План сохранён: версия ' + state.version + '.', sub: 'Записаны правки пачкой, снимок сверки балансов зафиксирован (месяц × группа). Идемпотентность: ' + state.version + ' поверх (слепок #' + state.snapshot.id + ', версия корректировок).', when: when };
@@ -1797,6 +1857,20 @@ document.addEventListener('click', function(e){
   }
   if (act === 'stale-refresh'){ refreshSnapshot(); state.overlay = { type: 'save', step: 1 }; render(); return; }
   if (act === 'conflict-retry'){ state.conflictArmed = false; applySave(); state.overlay = null; render(); return; }
+  /* 032/П.3: переход к несохранённому формированию одним кликом — селекты
+     базиса/слепка переключаются на пару, витрина перечитывается (здесь —
+     перерисовывается), входы пары на месте. */
+  if (act === 'jump'){
+    var ups = unsavedFormations();
+    if (ups.length){
+      var p = ups[0];
+      state.basis = p.basis;
+      state.snapshot = { id: p.snap, at: '07.11 18:20' };
+      recompute();
+      state.toast = 'Формирование открыто: базис ' + p.basis + ' × слепок #' + p.snap + ' — входы пары на месте (переход одним кликом)';
+    }
+    render(); return;
+  }
   if (act === 'resetdrafts'){ if (draftCount()){ state.overlay = { type: 'reset' }; render(); } return; }
   if (act === 'reset-yes'){ state.drafts = { corrections: [], transfers: [] }; recompute(); state.overlay = null; state.toast = 'Черновики сброшены'; render(); return; }
   if (act === 'repeatdemo'){ state.overlay = { type: 'repeat' }; render(); return; }
@@ -1877,7 +1951,7 @@ document.addEventListener('change', function(e){
   if (t.getAttribute && t.getAttribute('data-chg') === 'horizon'){ state.horizon = +t.value; resetSelToOpen(); render(); }
   if (t.getAttribute && t.getAttribute('data-chg') === 'basis'){
     state.basis = t.value; recompute();
-    state.toast = 'Базис переключён на ' + (t.value === 'v2' ? 'v2 (батч 03.11): открытые месяцы пересчитаны' : 'v3 (батч 17.11, последний)');
+    state.toast = 'Базис переключён на ' + (t.value === 'v2' ? 'v2 (батч 03.11): открытое формирование — чистый старт, входы своей пары' : 'v3 (батч 17.11, последний)');
     render();
   }
   if (t.getAttribute && t.getAttribute('data-chg') === 'ostcut'){ state.ostCut = +t.value; render(); }
@@ -1965,6 +2039,15 @@ function scenario(sc){
   if (sc === 'error'){ state.scenario = 'error'; render(); return; }
   if (sc === 'stale'){ state.staleArmed = true; state.toast = 'Смоделировано обновление слепка: #413'; render(); return; }
   if (sc === 'conflict'){ state.conflictArmed = true; state.toast = 'Конфликт armed: сохранение вернёт 409 client_ref_conflict'; render(); return; }
+  /* 032/П.3: несохранённое формирование — сохранённая правка ЧУЖОЙ пары
+     (базис v2 × слепок #407): в витрине своей пары её не видно, индикатор
+     ведёт к ней (переход одним кликом — data-act="jump"). */
+  if (sc === 'unsaved'){
+    state.manual.corrections.push({ id: 'fp-1', dir: 'Розница', group: 'Цепи', month: '2026-12', value: 9000,
+      basis: 'Правка чужого формирования (демо 032)', pair: { basis: 'v2', snap: 407 } });
+    state.toast = 'Сохранённая правка чужой пары (базис v2 × слепок #407): в витрине v3 её не видно — индикатор ведёт к ней';
+    render(); return;
+  }
   if (sc === 'ready'){ state.scenario = 'ready'; state.staleArmed = false; state.conflictArmed = false; state.saved = null; render(); return; }
 }
 function refreshSnapshot(){

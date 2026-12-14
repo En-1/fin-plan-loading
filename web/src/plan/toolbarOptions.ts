@@ -98,3 +98,21 @@ export interface DraftVersionEntry {
 export function canApproveDraft(selVersion: DraftVersionEntry | null): boolean {
   return selVersion?.plan_version_id != null && selVersion.plan_status === PLAN_STATUS_DRAFT;
 }
+
+/** 032/П.3 (REQ-3): несохранённое формирование для индикатора — первая пара списка
+ *  (сервер отдаёт свежими первыми), НЕ совпадающая с ТЕКУЩИМ формированием
+ *  экрана: на своём несохранённом мы уже стоим (scoped-выдача 032/П.2
+ *  показывает его входы) — индикатор ведёт к ДРУГОМУ, одним кликом. Текущее
+ *  сравнивается по факту снимка (basis.selected / snapshot.capture_id), не по
+ *  UI-состоянию селектов. Нет чужих пар — null, индикатор скрыт. */
+export function pickUnsavedFormation(
+  unsaved: { basis_batch_id: number; capture_id: number }[],
+  current: { basis: number | null; capture: number | null },
+): { basis_batch_id: number; capture_id: number } | null {
+  for (const f of unsaved) {
+    if (f.basis_batch_id !== current.basis || f.capture_id !== current.capture) {
+      return f;
+    }
+  }
+  return null;
+}

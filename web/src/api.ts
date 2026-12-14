@@ -550,6 +550,13 @@ export interface BasisVersionItem extends PlanBatchInfo {
 
 /** Согласованный снимок операндов экрана (GET /planning/release-plan, REQ-2).
  *  Массы — строками: масштаб — часть контракта мер (захват/входы — 3 знака, план — 2). */
+/** 032/П.3: несохранённое формирование — пара (базис, слепок) с живыми
+ *  входами вне наборов версий («правки между планами»). */
+export interface UnsavedFormation {
+  basis_batch_id: number;
+  capture_id: number;
+}
+
 export interface ReleasePlanSnapshot {
   snapshot: SnapshotInfo | null;
   captures: CaptureListItem[];
@@ -563,6 +570,10 @@ export interface ReleasePlanSnapshot {
   facts: FactItem[];
   declared_current: DeclaredCorrectionItem[];
   transfers: DeclaredTransferItem[];
+  /** 032/П.2+П.3: пары с живыми входами вне наборов версий («правки между
+   *  планами») — источник индикатора несохранённого формирования; свежими
+   *  первыми. Снимок уже scoped по выбранной паре (фронт сам не фильтрует). */
+  unsaved_formations: UnsavedFormation[];
   basis_plan: PlanRowItem[];
   annual_plan: PlanRowItem[];
 }
@@ -643,6 +654,11 @@ export interface DeclaredLoadPayload {
   /** Пачка-откат (окно 027, П.6): батч, чьи записи отменяются нулями; поле 019
    *  одно на пачку — ставится, когда все откаты бьют записи одного батча. */
   reverts_batch_id?: number;
+  /** 032/П.1: метка формирования — пара (базис, слепок) контекста экрана в
+   *  момент записи. Экран всегда шлёт пару (сборка требует базис и слепок);
+   *  сервер допускает и NULL (пачки до 032), полуметку отвергает (422). */
+  basis_batch_id?: number;
+  capture_id?: number;
 }
 
 export interface DeclaredLoadAccepted {

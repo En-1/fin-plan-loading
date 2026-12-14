@@ -44,6 +44,35 @@ export interface FreshOperands {
   load_batch?: { id: number; loaded_at: string; param_year: number; param_plan_kind: string } | null;
 }
 
+/** Выбор экрана операндов (селекты базиса/слепка) — вход/выход П.4. */
+export interface ScreenSelection {
+  basisId: number | null;
+  captureId: number | null;
+}
+
+/** 032/П.4 (REQ-4): применить fresh_operands из 409 к выбору экрана — селекты
+ *  базиса/слепка переключаются на ЗНАЧЕНИЯ ОТВЕТА (не на «последнюю»): пачка
+ *  пересоберётся от свежего снимка (строки Р-3 и метка пары берутся из него),
+ *  повтор шага 2 уйдёт по свежим операндам — цикл 409 разомкнут (кейс
+ *  «базис v26/v27 одной оси»: сосед загрузил v27, экран на v26 — 409 свежим
+ *  v27, применяем, строки несут v27, запись проходит).
+ *  Чужеродная форма ответа (числа нет) НЕ применяется: витрина перечитается с
+ *  прежним выбором — как до 032; сервер при повторе честно вернёт 409 снова. */
+export function applyFreshOperands(
+  selection: ScreenSelection,
+  fresh: FreshOperands | null,
+): ScreenSelection {
+  if (!fresh || typeof fresh !== "object") return selection;
+  const basis = typeof fresh.load_batch?.id === "number" ? fresh.load_batch.id : null;
+  const capture =
+    typeof fresh.capture?.capture_id === "number" ? fresh.capture.capture_id : null;
+  if (basis == null && capture == null) return selection;
+  return {
+    basisId: basis ?? selection.basisId,
+    captureId: capture ?? selection.captureId,
+  };
+}
+
 /** Код направления для групповой правки-переноса (сентинел словаря, миграция 0003). */
 export const TRANSFER_DIRECTION_CODE = "Итого";
 
@@ -291,7 +320,16 @@ export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
   if (payloadRows.length === 0) {
     return { ok: false, error: "пачка пуста — нечего записывать" };
   }
-  const payload: DeclaredLoadPayload = { client_ref: clientRef, rows: payloadRows };
+  // 032/П.1 (REQ-1): метка формирования — пара (базис, слепок) операндов записи.
+  // cap/basisSel выше не-null (иначе сборка отказала) — пара всегда полная:
+  // полуметка с экрана невозможна, серверное 422 «пришли обе или ни одной» —
+  // защита других клиентов. Значения те же, что строкам Р-3: контекст сессии.
+  const payload: DeclaredLoadPayload = {
+    client_ref: clientRef,
+    rows: payloadRows,
+    basis_batch_id: basisSel.load_batch_id,
+    capture_id: cap.capture_id,
+  };
   // Откаты — след аудита (reverts_batch_id): поле одно на пачку, ставится когда
   // все откаты отменяют записи ОДНОГО батча; разнобатчевые откаты остаются на
   // 0-массе (отмена действует и без следа — Q7-семантика 024).

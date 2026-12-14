@@ -130,6 +130,22 @@
   font-size: 11px;
   white-space: nowrap;
 }
+
+/* 032/П.3: индикатор несохранённого формирования — кнопка-переход к паре
+   (базис, слепок): тот же предупреждающий тон, что «есть свежее», но клик
+   переключает селекты; контраст — прецедент .fp-capnew (#bf4a08 + #fff, 5,0:1). */
+.fp-unsaved {
+  flex: none;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 4px;
+  background: var(--fp-warn);
+  color: #fff;
+  font-size: 11px;
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
 .fp-actions {
   display: flex;
   gap: 8px;

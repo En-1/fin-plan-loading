@@ -19,6 +19,7 @@ import {
   type Drafts,
 } from "./drafts.ts";
 import {
+  applyFreshOperands,
   buildDeclaredBatch,
   buildPlanVersionPayload,
   fmtMassG,
@@ -54,6 +55,7 @@ function snap(overrides?: Partial<ReleasePlanSnapshot>): ReleasePlanSnapshot {
     facts: [],
     declared_current: [],
     transfers: [],
+    unsaved_formations: [],
     basis_plan: [],
     annual_plan: [],
     ...overrides,
@@ -601,4 +603,85 @@ test("028/П.5: пустая строка identity — NULL (undefined ?? null, 
   });
   assert.ok(r.ok);
   assert.strictEqual(r.payload.plan_identity, null);
+});
+
+// ─── 032/П.1 (REQ-1): метка формирования на пачке ────────────────────────────
+
+test("032/П.1: пачка несёт метку формирования — пару (базис, слепок) операндов записи", () => {
+  const d = draftCorr(EMPTY_DRAFTS, "Розница", "00005", M[2], 8500, "Дозаявка");
+  const r = build(d);
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  assert.strictEqual(r.payload.basis_batch_id, 103, "базис — выбранный план снимка");
+  assert.strictEqual(r.payload.capture_id, 412, "слепок — основа витрины снимка");
+  // метка = операнды строк Р-3 той же сессии: контекст пары совпадает со строками
+  assert.strictEqual(r.payload.basis_batch_id, r.payload.rows[0]!.load_batch_id);
+  assert.strictEqual(r.payload.capture_id, r.payload.rows[0]!.capture_id);
+});
+
+test("032/П.1: метка — всегда ПОЛНАЯ пара (полуметка с экрана невозможна: сборка требует и базис, и слепок)", () => {
+  // без базиса/слепка buildDeclaredBatch отказывает (блокировки сборки — тест
+  // «без базиса / без слепка»), значит поле пары либо оба, либо пачки нет вовсе.
+  const d = draftTrf(EMPTY_DRAFTS, "00002", M[0], M[1], 500);
+  const r = build(d);
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  const marked = [r.payload.basis_batch_id, r.payload.capture_id];
+  assert.ok(marked.every((v) => typeof v === "number"), "оба поля пары — числа");
+});
+
+// ─── 032/П.4 (REQ-4): применение fresh_operands из 409 stale_basis ──────────
+
+test("032/П.4: свежий базис из 409 — селект базиса на значение ответа, слепок не трогается", () => {
+  const sel = applyFreshOperands(
+    { basisId: 26, captureId: 412 },
+    {
+      load_batch: {
+        id: 27,
+        loaded_at: "2026-12-14T09:00:00",
+        param_year: 2026,
+        param_plan_kind: "Оперативный",
+      },
+    },
+  );
+  assert.deepStrictEqual(sel, { basisId: 27, captureId: 412 });
+});
+
+test("032/П.4: кейс «базис v26/v27 одной оси» — применяем v27, повторный 409 НЕ приходит (цикла нет)", () => {
+  // экран на v26; сосед загрузил v27 той же оси (2026/Оперативный): первый POST
+  // → 409 fresh_operands.load_batch.id=27; применяем — селект на v27; повтор
+  // шага 2 собирает строки от v27 (v27 — последняя версия оси: свежесть
+  // проходит), следующего 409 нет — fresh null, выбор стабилен.
+  const stale = {
+    load_batch: {
+      id: 27,
+      loaded_at: "2026-12-14T09:00:00",
+      param_year: 2026,
+      param_plan_kind: "Оперативный",
+    },
+  };
+  const applied = applyFreshOperands({ basisId: 26, captureId: 54 }, stale);
+  assert.strictEqual(applied.basisId, 27, "селект переключён на свежий v27 из ответа");
+  assert.strictEqual(applied.captureId, 54, "слепок был свежим — не менялся");
+  const retried = applyFreshOperands(applied, null);
+  assert.deepStrictEqual(retried, applied, "повторного 409 нет — применять нечего");
+});
+
+test("032/П.4: свежий слепок из 409 — селект слепка на значение ответа, базис не трогается", () => {
+  const sel = applyFreshOperands(
+    { basisId: 26, captureId: 54 },
+    { capture: { capture_id: 55, as_of: "2026-12-14T08:00:00", grain: "summary" } },
+  );
+  assert.deepStrictEqual(sel, { basisId: 26, captureId: 55 });
+});
+
+test("032/П.4: null / пустой / чужеродный ответ — выбор НЕ меняется (как до 032)", () => {
+  const cur = { basisId: 26, captureId: 54 };
+  assert.deepStrictEqual(applyFreshOperands(cur, null), cur, "fresh null");
+  assert.deepStrictEqual(applyFreshOperands(cur, {}), cur, "пустой объект — оба операнда отсутствуют");
+  // e.freshOperands приходит как unknown: чужеродная форма не ломает экран
+  const foreign1 = { load_batch: { id: "27" } } as unknown as Parameters<typeof applyFreshOperands>[1];
+  assert.deepStrictEqual(applyFreshOperands(cur, foreign1), cur, "id строкой — не число, не применяем");
+  const foreign2 = { capture: { capture_id: null } } as unknown as Parameters<typeof applyFreshOperands>[1];
+  assert.deepStrictEqual(applyFreshOperands(cur, foreign2), cur, "capture_id null — не применяем");
 });

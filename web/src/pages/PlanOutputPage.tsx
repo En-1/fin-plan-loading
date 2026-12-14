@@ -43,6 +43,7 @@ import {
   basisSelectOptions,
   canApproveDraft,
   captureSelectOptions,
+  pickUnsavedFormation,
   PLAN_STATUS_AGREED,
 } from "../plan/toolbarOptions";
 import type { EditingCell } from "../plan/InputCells";
@@ -74,6 +75,7 @@ import {
   mapSaveOutcome,
   versionBanner,
   newClientRef,
+  applyFreshOperands,
   type FreshOperands,
   type SaveOutcome,
 } from "../plan/saveflow";
@@ -223,6 +225,20 @@ export default function PlanOutputPage() {
     setUserPickedBasis(true); // 028/П.4: ручной выбор приоритетнее автодефолта
     setBasisId(id);
   }, []);
+
+  /** 032/П.3 (REQ-3): переход к несохранённому формированию ОДНИМ кликом —
+   *  селекты базиса/слепка на пару индикатора; витрина перечитается (deps
+   *  reload), таблицы показывают scoped-входы этой пары (серверная семантика,
+   *  фронт не фильтрует). Черновики живы (ФД §8) — как при любой смене среза. */
+  const handleJumpToFormation = useCallback(
+    (f: { basis_batch_id: number; capture_id: number }) => {
+      setUserPickedBasis(true); // явный выбор — автодефолт «последний согласованный» не включается
+      setBasisId(f.basis_batch_id);
+      setCaptureId(f.capture_id);
+      setReloadTick((t) => t + 1); // пара может совпадать с текущими значениями стейта — перечитать принудительно
+    },
+    [],
+  );
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -384,6 +400,20 @@ export default function PlanOutputPage() {
   }, [snapshot, selVersion]);
   const captureOptions = useMemo(
     () => (snapshot ? captureSelectOptions(snapshot.captures) : []),
+    [snapshot],
+  );
+  /** 032/П.3 (REQ-3): несохранённое формирование — ДРУГОЕ, не текущее: на своём
+   *  стоим (scoped-выдача 032/П.2 уже показывает его входы), индикатор ведёт к
+   *  чужой паре с правками «между планами». Текущее — по факту снимка, не по
+   *  UI-состоянию селектов (basisId=null = «последняя» ≠ выбранный факт). */
+  const unsavedFormation = useMemo(
+    () =>
+      snapshot
+        ? pickUnsavedFormation(snapshot.unsaved_formations, {
+            basis: snapshot.basis.selected?.load_batch_id ?? null,
+            capture: snapshot.snapshot?.capture_id ?? null,
+          })
+        : null,
     [snapshot],
   );
   const draftsN = draftCount(drafts);
@@ -654,15 +684,31 @@ export default function PlanOutputPage() {
     setSaveError(plan.modalError);
   };
 
-  /** 409 stale: черновики живы, снимок перечитывается, подтверждение (шаг 2) заново. */
+  /** 409 stale: черновики живы, снимок перечитывается, подтверждение (шаг 2) заново.
+   *  032/П.4 (REQ-4, backlog e77f135): «Обновить и переподтвердить» ПРИМЕНЯЕТ
+   *  fresh_operands — селекты базиса/слепка переключаются на значения ответа
+   *  (applyFreshOperands), не остаются на устаревших: пачка пересоберётся от
+   *  свежего снимка (строки Р-3 и метка пары — из него), шаг 2 уйдёт по свежим
+   *  операндам. Кейс «базис v26/v27 одной оси»: первый POST на v26 → 409 со
+   *  свежим v27 → применяем v27 → повтор на v27 проходит БЕЗ нового 409 — цикл
+   *  (подтверждение на тех же устаревших операндах) разомкнут. Пачка та же
+   *  (client_ref жив): 409 ничего не записал — повтора с другим телом нет, это
+   *  первая запись под этим ключом. */
   const handleStaleConfirm = useCallback(() => {
+    const sel = applyFreshOperands({ basisId, captureId }, staleFresh);
+    if (sel.basisId !== basisId) {
+      setUserPickedBasis(true); // операнд из ответа — явный выбор, автодефолт не мешает
+    }
+    setBasisId(sel.basisId);
+    setCaptureId(sel.captureId);
+    setStaleFresh(null); // применено; следующий 409 запишет свои операнды
     setStaleOpen(false);
     setSaveFlow("idle");
     setSaveMsg(null);
     setReloadTick((t) => t + 1);
     setSaveStep(2);
     setSaveOpen(true);
-  }, []);
+  }, [basisId, captureId, staleFresh]);
 
   /** 409 conflict: новая пачка — новый client_ref, шаг 1 заново (черновики живы). */
   const handleConflictRestart = useCallback(() => {
@@ -972,6 +1018,8 @@ export default function PlanOutputPage() {
           basisId={effectiveBasisId}
           basisVersions={basisOptions}
           onBasisChange={handleBasisChange}
+          unsavedFormation={unsavedFormation}
+          onJumpToFormation={handleJumpToFormation}
           captures={captureOptions}
           captureId={snapshot?.snapshot?.capture_id ?? null}
           onCaptureChange={setCaptureId}

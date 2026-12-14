@@ -356,6 +356,9 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
     facts,
     declared_current: corrections,
     transfers,
+    // 032/П.3: несохранённых формирований в демо-снимке нет — индикатор скрыт
+    // (живые данные даёт сервер: пары с входами вне наборов версий).
+    unsaved_formations: [],
     basis_plan: basisPlan,
     annual_plan: annualPlan,
   };

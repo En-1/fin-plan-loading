@@ -24,6 +24,10 @@ export interface ToolbarProps {
   basisId: number | null;
   basisVersions: { value: string; label: string }[];
   onBasisChange: (id: number | null) => void;
+  /** 032/П.3: несохранённое формирование (пара базис × слепок с входами вне
+   *  наборов версий) — индикатор с переходом одним кликом; null — скрыт. */
+  unsavedFormation: { basis_batch_id: number; capture_id: number } | null;
+  onJumpToFormation: (f: { basis_batch_id: number; capture_id: number }) => void;
   /** 028/П.5: «Корректировка: план №X (слепок N)» / «Новый план (слепок N)». */
   modeText: string;
   modeIsCorrection: boolean;
@@ -196,6 +200,20 @@ export function PlanToolbar(props: ToolbarProps) {
         >
           есть свежее
         </span>
+      )}
+      {/* 032/П.3: несохранённое формирование — кнопка-переход: правки записаны,
+          но не вошли ни в один план; клик переключает селекты базиса/слепка на
+          пару (витрина перечитается, scoped-выдача покажет входы пары). */}
+      {props.unsavedFormation && (
+        <button
+          type="button"
+          className="fp-unsaved"
+          data-tip="Есть несохранённое формирование: правки записаны, но не вошли ни в один план. Щелчок — переключить базис и слепок на это формирование (одним кликом)"
+          onClick={() => props.onJumpToFormation(props.unsavedFormation!)}
+        >
+          несохранённое: v{props.unsavedFormation.basis_batch_id} · сл.
+          {props.unsavedFormation.capture_id}
+        </button>
       )}
       <div className="fp-tsep" />
       <MonthChips

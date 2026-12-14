@@ -10,6 +10,7 @@ import {
   canApproveDraft,
   captureIsStale,
   captureSelectOptions,
+  pickUnsavedFormation,
   type CaptureListEntry,
 } from "./toolbarOptions.ts";
 
@@ -98,4 +99,49 @@ test("028/П.6: «Согласовать» доступна только жив�
     "файловая версия — нет (заголовка нет)",
   );
   assert.equal(canApproveDraft(null), false, "базиса нет — нет");
+});
+
+
+// ─── 032/П.3 (REQ-3): несохранённое формирование — индикатор ────────────────
+
+test("032/П.3: чужая пара — индикатор на неё (переход одним кликом), свежие первыми", () => {
+  const f = pickUnsavedFormation(
+    [
+      { basis_batch_id: 103, capture_id: 412 },
+      { basis_batch_id: 100, capture_id: 410 },
+    ],
+    { basis: 102, capture: 411 },
+  );
+  assert.deepStrictEqual(f, { basis_batch_id: 103, capture_id: 412 }, "первая НЕ текущая — сервер отдал свежей первой");
+});
+
+test("032/П.3: стоим на своём несохранённом — null, индикатор скрыт (scoped-выдача уже показывает его входы)", () => {
+  const f = pickUnsavedFormation([{ basis_batch_id: 102, capture_id: 411 }], {
+    basis: 102,
+    capture: 411,
+  });
+  assert.strictEqual(f, null);
+});
+
+test("032/П.3: первый — свой, второй — чужой: свой пропускается, индикатор на чужой", () => {
+  const f = pickUnsavedFormation(
+    [
+      { basis_batch_id: 102, capture_id: 411 },
+      { basis_batch_id: 103, capture_id: 412 },
+    ],
+    { basis: 102, capture: 411 },
+  );
+  assert.deepStrictEqual(f, { basis_batch_id: 103, capture_id: 412 });
+});
+
+test("032/П.3: список пуст — null (демо-снимок: индикатор скрыт)", () => {
+  assert.strictEqual(pickUnsavedFormation([], { basis: 102, capture: 411 }), null);
+});
+
+test("032/П.3: текущее — по ФАКТУ снимка, не по UI-состоянию (basis null = «последняя» ≠ выбранный)", () => {
+  const f = pickUnsavedFormation([{ basis_batch_id: 103, capture_id: 412 }], {
+    basis: null,
+    capture: 412,
+  });
+  assert.deepStrictEqual(f, { basis_batch_id: 103, capture_id: 412 }, "базис-факт не совпал — пара чужая");
 });

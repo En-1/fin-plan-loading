@@ -78,6 +78,10 @@ def batch_to_jsonable(batch: DeclaredInputBatch) -> dict[str, Any]:
         "status": batch.status,
         "loaded_at": batch.loaded_at.isoformat(),
         "loaded_by": batch.loaded_by,
+        # 032/П.1: метка формирования (аудит видит контекст пачки; NULL — пачки
+        # до 032, 032/П.5: только аудит, в scoped-выдаче их нет).
+        "basis_batch_id": batch.basis_batch_id,
+        "capture_id": batch.capture_id,
     }
 
 

@@ -126,6 +126,9 @@ def build_declared_payload(
             "row_count": len(body.rows),
             "status": STATUS_ACCEPTED,
             "loaded_by": loaded_by[:255],
+            # 032/П.1: метка формирования (пара или NULL) — предмет golden-master.
+            "basis_batch_id": body.basis_batch_id,
+            "capture_id": body.capture_id,
         },
         rows=rows,
         audit=audit,
@@ -370,6 +373,13 @@ async def publish_declared(
 
     await _check_dictionaries(session, body.rows)
     await _check_reverts_batch(session, body.reverts_batch_id)
+    # 032/П.1: метка формирования ссылается на живые операнды (существование — на
+    # приёме, 422 поимённо, как у строк Р-3). Свежесть по метке НЕ проверяется
+    # отдельно: строки несут те же ссылки и уже прошли check_fresh_* ниже.
+    if body.basis_batch_id is not None:
+        await load_load_batch(session, body.basis_batch_id)
+    if body.capture_id is not None:
+        await load_capture(session, body.capture_id)
 
     # Справочники и операнды: одна загрузка на уникальный идентификатор (пачки малы).
     captures: dict[int, CaptureBatch] = {}

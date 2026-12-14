@@ -93,6 +93,19 @@ class DeclaredLoadPayload(BaseModel):
     reverts_batch_id: int | None = Field(
         default=None, ge=1, description="Откат: версия, чья правка возвращается"
     )
+    #: 032/П.1: метка формирования — пара (базис, слепок) контекста экрана.
+    #: Опциональна (пачки до 032 без метки), только парой; сервер проверяет
+    #: существование ссылок (422). Scoped-выдача снимка режет входы по метке.
+    basis_batch_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Базис формирования (выбранный план, load_batch) в момент записи",
+    )
+    capture_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Слепок экрана (capture_id snapshot) в момент записи",
+    )
     rows: list[DeclaredRowPayload]
 
 

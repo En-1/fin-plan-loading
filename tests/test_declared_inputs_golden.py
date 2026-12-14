@@ -16,8 +16,13 @@ from app.declared_inputs.writer import build_declared_payload, payload_to_jsonab
 
 GOLDEN_DIR = Path(__file__).parent / "golden"
 
+# 032/П.1: тела несут метку формирования (базис 12, слепок 43) — контекст экрана
+# в момент записи; у TRANSFER_BODY метка осознанно от ПЕРВОЙ строки (строки несут
+# свои Р-3-ссылки, метка — контекст сессии, расхождение легально контрактом).
 CORRECTION_BODY = {
     "client_ref": "golden-correction",
+    "basis_batch_id": 12,
+    "capture_id": 43,
     "rows": [
         {
             "period": "2026-12-01",
@@ -38,6 +43,8 @@ CORRECTION_BODY = {
 TRANSFER_BODY = {
     "client_ref": "golden-transfer",
     "reverts_batch_id": 3,
+    "basis_batch_id": 12,
+    "capture_id": 43,
     "rows": [
         {
             "period": "2026-12-01",
@@ -69,6 +76,8 @@ TRANSFER_BODY = {
 # с базовой пачкой нет, old = NULL (первая правка этого ключа в пачке).
 NEGATIVE_CORRECTION_BODY = {
     "client_ref": "golden-negative-correction",
+    "basis_batch_id": 12,
+    "capture_id": 43,
     "rows": [
         {
             "period": "2026-12-01",

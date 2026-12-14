@@ -120,6 +120,13 @@ class DeclaredBody:
     client_ref: str
     rows: tuple[DeclaredRowIn, ...]
     reverts_batch_id: int | None = None
+    #: 032/П.1: метка формирования — пара (базис, слепок) контекста ЭКРАНА в
+    #: момент записи. Опциональна (NULL у пачек до 032), но только ПАРОЙ:
+    #: полуметка (одна ссылка без другой) — дефект формы, 422. Строки несут свои
+    #: ссылки Р-3 и от метки не зависят: экранная пачка шлёт те же значения, что
+    #: строкам, но контракт допускает и расхождение (метка — контекст сессии).
+    basis_batch_id: int | None = None
+    capture_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +233,21 @@ def parse_declared_body(document: Any) -> DeclaredBody:
     if document.get("reverts_batch_id") is not None:
         reverts_batch_id = _parse_id(document.get("reverts_batch_id"), "reverts_batch_id")
 
+    # 032/П.1: метка формирования — пара (базис, слепок), обе или ни одной:
+    # полуметка не имеет смысла (формирование = пара) и отвергается здесь,
+    # существование ссылок проверит writer по БД (422 поимённо).
+    basis_batch_id: int | None = None
+    if document.get("basis_batch_id") is not None:
+        basis_batch_id = _parse_id(document.get("basis_batch_id"), "basis_batch_id")
+    capture_id: int | None = None
+    if document.get("capture_id") is not None:
+        capture_id = _parse_id(document.get("capture_id"), "capture_id")
+    if (basis_batch_id is None) != (capture_id is None):
+        raise _reject(
+            "метка формирования — пара (basis_batch_id, capture_id):"
+            " пришли обе ссылки или ни одной"
+        )
+
     raw_rows = document.get("rows")
     if not isinstance(raw_rows, list):
         raise _reject(f"rows: ожидается массив, получено {shortened(str(raw_rows))!r}")
@@ -275,4 +297,10 @@ def parse_declared_body(document: Any) -> DeclaredBody:
         seen_keys[row.full_key] = index
         rows.append(row)
 
-    return DeclaredBody(client_ref=client_ref, rows=tuple(rows), reverts_batch_id=reverts_batch_id)
+    return DeclaredBody(
+        client_ref=client_ref,
+        rows=tuple(rows),
+        reverts_batch_id=reverts_batch_id,
+        basis_batch_id=basis_batch_id,
+        capture_id=capture_id,
+    )

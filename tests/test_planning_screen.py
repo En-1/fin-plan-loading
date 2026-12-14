@@ -4,6 +4,10 @@
 слепок-основа (последний принятый `summary`), факты по видам ФД §2 с PQ-маппингом
 каналов, действующие declared-входы, базис/годовой планы и справочники групп.
 
+032/П.2: входы — ТОЛЬКО текущего формирования (пара базис × слепок): пачки метки
+плюс, в коррекции, набор входов экранной записи версии; пачки без метки — аудит.
+`unsaved_formations` — пары с правками «между планами» (индикатор 032/П.3).
+
 Проверяется NULL-политика (отсутствие операнда — отсутствие записи, не «0.000»),
 состав фактов (`Коррект` и виды вне ФД §2 не входят; окно режет и факты, и входы),
 селект базиса (вычищенные версии не предлагаются), детерминизм повторного запроса и
@@ -162,10 +166,19 @@ async def _publish(
     return response.json()["capture_id"]
 
 
-async def _declare(client, headers, client_ref: str, rows: list[dict]) -> int:
-    response = await client.post(
-        DECLARED_LOAD_URL, headers=headers, json={"client_ref": client_ref, "rows": rows}
-    )
+async def _declare(
+    client,
+    headers,
+    client_ref: str,
+    rows: list[dict],
+    formation: tuple[int, int] | None = None,
+) -> int:
+    """Записать пачку; `formation` — метка (базис, слепок) формирования (032/П.1);
+    None — пачка БЕЗ метки (до-032, 032/П.5 — только аудит)."""
+    document: dict = {"client_ref": client_ref, "rows": rows}
+    if formation is not None:
+        document["basis_batch_id"], document["capture_id"] = formation
+    response = await client.post(DECLARED_LOAD_URL, headers=headers, json=document)
     assert response.status_code == 200, response.text
     return response.json()["batch_id"]
 
@@ -215,14 +228,17 @@ async def screen(planning_client, auth_headers, planning_sessionmaker):
     # Входы: корректировка → перекрывающая; перенос в окне; перенос и корректировка
     # вне окна. Референс — свежайшая оперативная версия 102 (проверка свежести 019
     # требует последней успешной той же оси; вычищенность ей не помеха — вычистили
-    # ПОСЛЕ записи входов).
-    await _declare(planning_client, auth_headers, "scr-1", [_declared_row(new_id, mass_g="12.000")])
-    await _declare(planning_client, auth_headers, "scr-2", [_declared_row(new_id, mass_g="34.000")])
+    # ПОСЛЕ записи входов). 032/П.1: пачки несут метку формирования (101, new) —
+    # дефолтная пара снимка (selected 101, слепок new); scr-6 — БЕЗ метки (П.5).
+    pair = (101, new_id)
+    await _declare(planning_client, auth_headers, "scr-1", [_declared_row(new_id, mass_g="12.000")], formation=pair)
+    await _declare(planning_client, auth_headers, "scr-2", [_declared_row(new_id, mass_g="34.000")], formation=pair)
     await _declare(
         planning_client,
         auth_headers,
         "scr-3",
         [_declared_row(new_id, request_period="2027-01-01", mass_g="40.000")],
+        formation=pair,
     )
     await _declare(
         planning_client,
@@ -238,15 +254,38 @@ async def screen(planning_client, auth_headers, planning_sessionmaker):
                 mass_g="55.000",
             )
         ],
+        formation=pair,
     )
     await _declare(
         planning_client,
         auth_headers,
         "scr-5",
         [_declared_row(new_id, period="2026-08-01", request_period="2026-08-01", mass_g="66.000")],
+        formation=pair,
+    )
+    # 032/П.5: пачка БЕЗ метки (как действующие входы приёмки 027) — не видна
+    # ни в одной паре, живёт только в аудите; ключ СВОЙ (Е-ком × 00002), чтобы
+    # «невидимость» не путалась с перекрытием значений чужой пачки того же ключа
+    # (max(batch_id) брал бы безметочную строку и гасил scoped-ключ целиком).
+    unmarked_batch = await _declare(
+        planning_client,
+        auth_headers,
+        "scr-6",
+        [
+            _declared_row(
+                new_id,
+                direction_code="Е-ком",
+                analytic_group_code="00002",
+                mass_g="77.000",
+            )
+        ],
     )
 
-    return {"old_capture_id": old_id, "new_capture_id": new_id}
+    return {
+        "old_capture_id": old_id,
+        "new_capture_id": new_id,
+        "unmarked_batch": unmarked_batch,
+    }
 
 
 async def _get(client, headers, **params) -> dict:
@@ -594,3 +633,84 @@ async def test_get_is_read_only(
     await _get(planning_client, auth_headers, horizon=1)
     after = await _register_counts(planning_sessionmaker)
     assert before == after
+
+
+# --- 032/П.2/П.3/П.5: scoped-выдача входов формирования --------------------------------------
+
+async def test_scoped_declared_hidden_in_other_formation(
+    screen, planning_client, auth_headers
+) -> None:
+    """Входы принадлежат формированию (пара базис × слепок): пачки пары (101,
+    new) видны только в ней; смена базиса или слепка — чистый старт (пусто),
+    возврат к паре — правки на месте. П.5: пачка БЕЗ метки не видна ни в одной
+    паре (ключ свой — не перекрытие, а scoped-фильтр)."""
+    # Дефолтная пара снимка: selected 101, слепок new — входы пары на месте.
+    body = await _get(planning_client, auth_headers)
+    assert [row["mass_g"] for row in body["declared_current"]] == ["34.000"]
+    assert [row["mass_g"] for row in body["transfers"]] == ["40.000"]
+
+    # Другой базис (пара 100 × new): пачек этой пары нет — входы пустые.
+    other_basis = await _get(planning_client, auth_headers, basis_batch_id=100)
+    assert other_basis["declared_current"] == []
+    assert other_basis["transfers"] == []
+
+    # Другой слепок (пара 101 × old): «новый план» от того же базиса — чисто.
+    other_capture = await _get(
+        planning_client, auth_headers, capture_id=screen["old_capture_id"]
+    )
+    assert other_capture["declared_current"] == []
+    assert other_capture["transfers"] == []
+
+    # Возврат к исходной паре — правки на месте (воспроизводимость пары).
+    back = await _get(planning_client, auth_headers)
+    assert [row["mass_g"] for row in back["declared_current"]] == ["34.000"]
+    assert [row["mass_g"] for row in back["transfers"]] == ["40.000"]
+
+
+async def test_unmarked_declared_nowhere_in_screen_only_audit(
+    screen, planning_client, auth_headers
+) -> None:
+    """032/П.5: пачки БЕЗ метки (действующие входы приёмки 027) — не показываются
+    НИГДЕ в снимке (ни в одной паре), но доступны в аудите: /batches несёт метку
+    NULL, /audit отдаёт строки."""
+    for params in (
+        {},  # пара по умолчанию (101, new)
+        {"basis_batch_id": 100},
+        {"capture_id": screen["old_capture_id"]},
+    ):
+        body = await _get(planning_client, auth_headers, **params)
+        keys = {
+            (row["direction_code"], row["analytic_group_code"], row["period"])
+            for row in body["declared_current"] + body["transfers"]
+        }
+        assert ("Е-ком", "00002", "2026-12-01") not in keys, params
+
+    batches = await planning_client.get(
+        "/api/v1/fin-plan/declared-inputs/batches", headers=auth_headers, params={"limit": 50}
+    )
+    unmarked = next(
+        item for item in batches.json()["items"] if item["client_ref"] == "scr-6"
+    )
+    assert unmarked["basis_batch_id"] is None and unmarked["capture_id"] is None
+    assert unmarked["row_count"] == 1
+
+    audit = await planning_client.get(
+        "/api/v1/fin-plan/declared-inputs/audit",
+        headers=auth_headers,
+        params={"direction_code": "Е-ком", "limit": 10},
+    )
+    assert audit.status_code == 200
+    assert [item["new_mass_g"] for item in audit.json()["items"]] == ["77.000"]
+
+
+async def test_unsaved_formations_list_unfixed_pairs(
+    screen, planning_client, auth_headers
+) -> None:
+    """032/П.3: unsaved_formations — пары пачек с меткой, не вошедших ни в один
+    набор версий («правки между планами»). Пачки без метки в индикатор не
+    попадают (пары нет); зафиксированные версией — исчезнут (проверяется в
+    test_plan_versions: запись версии гасит индикатор)."""
+    body = await _get(planning_client, auth_headers)
+    assert body["unsaved_formations"] == [
+        {"basis_batch_id": 101, "capture_id": screen["new_capture_id"]}
+    ]

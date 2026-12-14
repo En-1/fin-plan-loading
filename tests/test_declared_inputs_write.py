@@ -761,3 +761,90 @@ async def test_non_finite_mass_rejected(
         _body("qs-s1", [_row(mass_g=bad_mass)]),
         fragment="конечное число",
     )
+
+
+# --- 032/П.1: метка формирования на пачке (REQ-1) -------------------------------------------
+
+
+async def test_formation_mark_is_written_on_batch(
+    planning_client, auth_headers, seeded
+) -> None:
+    """Пачка несёт метку (базис, слепок) — контекст экрана записи; строки
+    независимы (Р-3 — свои ссылки), метка дублируется на заголовке для
+    scoped-выдачи снимка (032/П.2)."""
+    document = _body(
+        "fm-001", [_row()], basis_batch_id=12, capture_id=43
+    )
+    response = await planning_client.post(LOAD_URL, headers=auth_headers, json=document)
+    assert response.status_code == 200, response.text
+
+    async with seeded() as session:
+        batch = (await session.execute(select(DeclaredInputBatch))).scalar_one()
+        assert batch.basis_batch_id == 12
+        assert batch.capture_id == 43
+        row = (await session.execute(select(DeclaredInputRow))).scalar_one()
+        assert row.capture_id == 43 and row.load_batch_id == 12  # строки Р-3 как были
+
+
+async def test_no_mark_writes_null_not_zero(planning_client, auth_headers, seeded) -> None:
+    """Без метки колонки NULL (совместимость 019: пачки до 032, 032/П.5 — только
+    аудит). NULL ≠ 0: «контекст не фиксировался», не «формирование без базиса»."""
+    response = await planning_client.post(
+        LOAD_URL, headers=auth_headers, json=_body("fm-002", [_row()])
+    )
+    assert response.status_code == 200, response.text
+    async with seeded() as session:
+        batch = (await session.execute(select(DeclaredInputBatch))).scalar_one()
+        assert batch.basis_batch_id is None
+        assert batch.capture_id is None
+
+
+async def test_half_mark_is_rejected(planning_client, auth_headers, seeded) -> None:
+    """Метка — ПАРА: полуметка (одна ссылка без другой) не имеет смысла и
+    отвергается на приёме (422), регистр не тронут."""
+    for extra in ({"basis_batch_id": 12}, {"capture_id": 43}):
+        document = _body("fm-003", [_row()], **extra)
+        await _assert_rejected(
+            planning_client, auth_headers, seeded, document, fragment="обе ссылки или ни одной"
+        )
+
+
+async def test_mark_with_unknown_operand_is_rejected(
+    planning_client, auth_headers, seeded
+) -> None:
+    """Ссылки метки обязаны существовать: 422 поимённо (как у строк Р-3)."""
+    for extra in (
+        {"basis_batch_id": 999, "capture_id": 43},
+        {"basis_batch_id": 12, "capture_id": 999},
+    ):
+        document = _body("fm-004", [_row()], **extra)
+        await _assert_rejected(
+            planning_client, auth_headers, seeded, document, fragment="не существует"
+        )
+
+
+async def test_mark_with_hidden_capture_is_rejected(
+    planning_client, auth_headers, seeded
+) -> None:
+    """Метка на вычищенный слепок — 422 (load_capture: операнд мёртв); метка не
+    может вести в формирование от скрытых строк."""
+    await _add_capture(
+        seeded, 46, grain="detail", as_of=datetime(2026, 11, 18, 6, 0, 0),
+        rows_purged_at=datetime(2026, 11, 19, 3, 0, 0),
+    )
+    document = _body("fm-005", [_row()], basis_batch_id=12, capture_id=46)
+    await _assert_rejected(
+        planning_client, auth_headers, seeded, document, fragment="скрыты очисткой"
+    )
+
+
+async def test_idempotent_repeat_with_mark(planning_client, auth_headers, seeded) -> None:
+    """Повтор той же пачки (тот же client_ref, тело и метка) — идемпотентный
+    ответ записанной пачкой: метка не ломает контракт 019/027."""
+    document = _body("fm-006", [_row()], basis_batch_id=12, capture_id=43)
+    first = await planning_client.post(LOAD_URL, headers=auth_headers, json=document)
+    assert first.status_code == 200 and first.json()["created"] is True
+    second = await planning_client.post(LOAD_URL, headers=auth_headers, json=document)
+    assert second.status_code == 200 and second.json()["created"] is False
+    assert second.json()["batch_id"] == first.json()["batch_id"]
+    assert await _register_counts(seeded) == (1, 1, 1)

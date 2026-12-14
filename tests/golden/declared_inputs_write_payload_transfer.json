@@ -3,7 +3,9 @@
     "client_ref": "golden-transfer",
     "row_count": 2,
     "status": "accepted",
-    "loaded_by": "op@karatov.co"
+    "loaded_by": "op@karatov.co",
+    "basis_batch_id": 12,
+    "capture_id": 43
   },
   "rows": [
     {

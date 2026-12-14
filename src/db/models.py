@@ -965,6 +965,23 @@ class DeclaredInputBatch(Base):
     )
     loaded_by: Mapped[str] = mapped_column(Unicode(255), nullable=False)
 
+    # 032/П.1: метка формирования — пара (базис, слепок). Обе колонки nullable:
+    # NULL = «контекст не фиксировался» (пачки до 032), не «формирование без
+    # базиса»; такие пачки не показываются в scoped-выдаче снимка — только аудит
+    # (032/П.5). Запись меток — только ПАРОЙ (обе или ни одной, проверка на
+    # приёме); существование ссылок проверяет write-путь (load_load_batch/
+    # load_capture → 422), FK в миграции не заводился ради переносимости ALTER
+    # (SQLite не умеет ADD CONSTRAINT) — проверка дублирует БД только на приёме.
+    #: Выбранный план-базис (единая ссылка на load_batch; у экранной записи
+    #: версии — её же load_batch).
+    basis_batch_id: Mapped[int | None] = mapped_column(
+        _bigint_identity(), nullable=True
+    )
+    #: Слепок экрана в момент записи (capture_id snapshot).
+    capture_id: Mapped[int | None] = mapped_column(
+        _bigint_identity(), nullable=True
+    )
+
     __table_args__ = (
         UniqueConstraint("client_ref", name="uq_declared_input_batch_client_ref"),
         Index("ix_declared_input_batch_loaded_at", "loaded_at"),

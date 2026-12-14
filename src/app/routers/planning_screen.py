@@ -37,6 +37,17 @@ request_period`) и переносы (оси различны). Каждая с�
 направлениям витрины — предмет владельца, GET коды проходит как есть и не изобретает
 отображение.
 
+**Scoped-выдача входов (032/П.2, решение владельца 14.12):** входы принадлежат
+ФОРМИРОВАНИЮ — паре (выбранный базис, слепок экрана). Снимок отдаёт declared ТОЛЬКО
+текущего формирования: пачки с меткой пары (032/П.1) плюс, в режиме «корректировка
+плана №X» (слепок = capture_id-основе выбранной экранной записи), набор входов ЭТОЙ
+записи версии — воспроизведение показанного базиса. «Новый план» (слепок ≠ основе,
+файловый базис, базиса нет) — только пачки пары, набора нет: чистый старт от базиса,
+корректировки чужих формирований НЕ тянутся (дефект живой приёмки Э2-1). Пачки БЕЗ
+метки (до 032) не совпадают ни с одной парой — только аудит (032/П.5). Фронт не
+фильтрует сам: семантика серверная. `unsaved_formations` — пары с входами, не
+вошедшими ни в один набор версий («правки между планами», индикатор П.3).
+
 **Базис** — «оперативный» план, привязанный к батчу выгрузки (`load_batch.capture_id`
 заполнен, F18): последний по умолчанию, явный `basis_batch_id` — выбор версии из списка.
 Список версий — для селекта экрана: 5 последних (окно 027, П.2), записи несут поля
@@ -79,10 +90,12 @@ from db.models import (
     AnalyticGroup,
     CaptureBatch,
     CaptureRow,
+    DeclaredInputBatch,
     DeclaredInputRow,
     LoadBatch,
     PlanOutputFact,
     PlanVersion,
+    PlanVersionInput,
 )
 from db.session import get_session
 
@@ -300,14 +313,18 @@ async def _fact_sums(
 
 
 async def _declared_current(
-    session: AsyncSession, window: list[date]
+    session: AsyncSession, window: list[date], batch_ids: set[int]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Действующие входы окна: корректировки и переносы (последняя строка ключа).
+    """Действующие входы ФОРМИРОВАНИЯ окна: корректировки и переносы (032/П.2).
 
-    Правило «последняя» — max(batch_id) по полному ключу, канон
-    `declared_inputs.queries.current_value`; здесь одним запросом, чтобы страница и
-    total жили одним снимком (тот же приём, что `fetch_current`).
+    Кандидаты — батчи scoped-выдачи (`_formation_batch_ids`: метка пары ∪ набор
+    записи версии в коррекции); правило «последняя» — max(batch_id) по полному
+    ключу, канон `declared_inputs.queries.current_value`, одним запросом, чтобы
+    страница и total жили одним снимком (тот же приём, что `fetch_current`).
+    Пустые кандидаты — пустые списки: чистый старт формирования.
     """
+    if not batch_ids:
+        return [], []
     latest = (
         select(
             DeclaredInputRow.period,
@@ -340,7 +357,8 @@ async def _declared_current(
             )
             .where(
                 DeclaredInputRow.period.in_(window)
-                | DeclaredInputRow.request_period.in_(window)
+                | DeclaredInputRow.request_period.in_(window),
+                DeclaredInputRow.batch_id.in_(batch_ids),
             )
         )
     ).scalars()
@@ -385,6 +403,90 @@ async def _declared_current(
         )
     )
     return corrections, transfers
+
+
+async def _formation_batch_ids(
+    session: AsyncSession,
+    selected: LoadBatch | None,
+    snapshot: CaptureBatch | None,
+) -> set[int]:
+    """Батчи-кандидаты scoped-выдачи входов формирования (032/П.2, REQ-2).
+
+    Формирование = пара (выбранный базис, слепок экрана):
+
+    - пачки с меткой пары — правки ЭТОГО формирования (в т.ч. «между планами»,
+      записанные после последнего «Сохранить»: они живы в паре и видны при
+      возврате к ней);
+    - «корректировка плана №X» — слепок совпадает с capture_id-основой выбранной
+      ЭКРАННОЙ записи версии: + набор входов ЭТОЙ записи («входы последней
+      версии X»: выбранная запись в рабочем флоу и есть последняя версия плана —
+      селект по умолчанию свежая; выбор старой записи цепочки несёт её же набор,
+      чтобы воспроизведение соответствовало ПОКАЗАННОМУ базису, а не свежей
+      чужой версии поверх него).
+
+    «Новый план» (слепок ≠ основе, файловый базис без записи, базиса/слепка нет)
+    — только пачки пары: набора версии нет, чистый старт от базиса. Пачки БЕЗ
+    метки (до 032) не совпадают ни с одной парой — только аудит (032/П.5).
+    """
+    if selected is None or snapshot is None:
+        return set()
+    ids = set(
+        (
+            await session.execute(
+                select(DeclaredInputBatch.id).where(
+                    DeclaredInputBatch.basis_batch_id == selected.id,
+                    DeclaredInputBatch.capture_id == snapshot.capture_id,
+                )
+            )
+        ).scalars()
+    )
+    version = await session.scalar(
+        select(PlanVersion).where(PlanVersion.load_batch_id == selected.id)
+    )
+    if version is not None and version.capture_id == snapshot.capture_id:
+        ids |= set(
+            (
+                await session.execute(
+                    select(PlanVersionInput.declared_batch_id).where(
+                        PlanVersionInput.version_id == version.id
+                    )
+                )
+            ).scalars()
+        )
+    return ids
+
+
+async def _unsaved_formations(session: AsyncSession) -> list[dict[str, Any]]:
+    """Пары с несохранёнными входами (032/П.3): индикатор экрана.
+
+    Пачка с меткой, не вошедшая НИ В ОДИН набор версий (`plan_version_input`) —
+    «правки между планами»: записаны после последнего «Сохранить» и не
+    зафиксированы версией. Пары свежими первыми (max(batch_id) DESC): индикатор
+    ведёт к самой свежей паре одним кликом.
+    """
+    in_versions = select(PlanVersionInput.declared_batch_id).distinct()
+    rows = (
+        await session.execute(
+            select(
+                DeclaredInputBatch.basis_batch_id,
+                DeclaredInputBatch.capture_id,
+                func.max(DeclaredInputBatch.id),
+            )
+            .where(
+                DeclaredInputBatch.basis_batch_id.is_not(None),
+                DeclaredInputBatch.capture_id.is_not(None),
+                DeclaredInputBatch.id.not_in(in_versions),
+            )
+            .group_by(
+                DeclaredInputBatch.basis_batch_id,
+                DeclaredInputBatch.capture_id,
+            )
+            .order_by(func.max(DeclaredInputBatch.id).desc())
+        )
+    ).all()
+    return [
+        {"basis_batch_id": basis, "capture_id": capture} for basis, capture, _ in rows
+    ]
 
 
 async def _plan_sums(
@@ -562,8 +664,6 @@ async def release_plan(
     if snapshot is not None and not rows_are_hidden(snapshot):
         facts = await _fact_sums(session, snapshot.capture_id, window)
 
-    corrections, transfers = await _declared_current(session, window)
-
     versions = await _basis_versions(session)
     selected: LoadBatch | None = versions[0][0] if versions else None
     if basis_batch_id is not None:
@@ -588,6 +688,12 @@ async def release_plan(
                 f" «{PLAN_KIND_OPERATIONAL}», получен «{found.param_plan_kind}»",
             )
         selected = found
+
+    # 032/П.2: входы — ТОЛЬКО текущего формирования (пара базис × слепок):
+    # семантика серверная, фронт не фильтрует. Кандидаты определяются от
+    # ВЫБРАННОГО базиса (валидация выше), поэтому входы читаются после него.
+    formation_ids = await _formation_batch_ids(session, selected, snapshot)
+    corrections, transfers = await _declared_current(session, window, formation_ids)
 
     # Канон planning.queries: вычищенная версия НЕПОЛНА — строки не отдаются, план пуст
     # («—» на экране), метаданные версии остаются в ответе.
@@ -628,6 +734,7 @@ async def release_plan(
     )
 
     captures = await _capture_list(session)
+    unsaved_formations = await _unsaved_formations(session)
 
     return {
         "snapshot": (
@@ -654,6 +761,7 @@ async def release_plan(
         "facts": facts,
         "declared_current": corrections,
         "transfers": transfers,
+        "unsaved_formations": unsaved_formations,
         "basis_plan": basis_plan,
         "annual_plan": annual_plan,
     }

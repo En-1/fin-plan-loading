@@ -85,4 +85,49 @@ SKIP: 0; deselect 11 — маркер slow, состав неизменен с 0
   нечувствителен к регистру: поиск «unsaved_formations» матчит и
   pickUnsavedFormation — по файлам можно решить, что поле объявлено, когда его
   нет (проверять точным совпадением или -CaseSensitive).
+ВОЛНА по вердиктам круга 1 — verify 315dbea FAIL (docs/gates/032-verify.md),
+review fd47a1f FAIL (docs/gates/032-review.md): код волны — SHA 19f87c6 (диф
+  гейтов круга 2 — 86dfeb9..19f87c6 минус docs-коммиты: a266bd4 посторонний,
+  1feeb6e заморозка, 315dbea/fd47a1f вердикты — история). Закрыто по находкам:
+  must (review) — scoped-фильтр внутрь подзапроса latest (_declared_current:
+  .where(batch_id.in_) до group_by, «последняя» в ПРЕДЕЛАХ формирования —
+  чужая пачка с более свежей строкой того же ключа не гасит ключ своей пары) +
+  регресс-тест test_foreign_fresh_row_does_not_quash_scoped_key (два
+  формирования с общим ключом: своя пара 34.000, чужая 99.000, возврат —
+  34.000 на месте); must (verify) — tests/test_migration_0020_declared_
+  formation.py ×7 (имя 0020 ≤ 32; upgrade-структура: nullable, без FK; цикл
+  upgrade→downgrade→upgrade на живом регистре без метки; guard отката
+  отказывает ДО DDL при живых пачках с меткой; откат чист при только-без-метки;
+  сведение литералов models↔миграция компиляцией BIGINT/INTEGER по диалектам);
+  must (verify) — test_version_basis_carries_its_recorded_inputs: набор записи
+  версии (plan_version_input) воспроизводится в корректировке №X до правок
+  пары, свежая правка пары перекрывает запись (max(batch_id) в объединении),
+  смена слепка не тянет набор версии за батчем базиса, запись версии гасит
+  unsaved_formations; should (review) — кликовая обвязка П.3/П.4 в ui-check.js
+  (+3 шага: индикатор ведёт к чужой паре; клик — переход одним кликом: селекты
+  v2/#407, входы пары 9 000,00, индикатор погас; после «Обновить и
+  переподтвердить» — слепок #413 применён, повторное подтверждение без 409),
+  блок stale/конфликт перенесён после тултипов стр. 2 (входы парные —
+  сид-правки видны только на своей паре, регрессия итерации 7 на бут-паре),
+  smoke.js +scopeInputs (scoped по паре; чужая свежая строка не гасит ключ;
+  unsaved — живые чужие, fixed/своя — гаснут), prototype.html: бут-сид правки
+  fixed (вошли в запись версии v3 — при уходе с пары не «несохранённые»,
+  канон plan_version_input); should (verify) — докстринг
+  test_unsaved_formations_list_unfixed_pairs: неточная ссылка «проверяется в
+  test_plan_versions» (grep пуст) заменена именем
+  test_version_basis_carries_its_recorded_inputs; nit ×3 — newline в конце
+  toolbarOptions.test.ts, док-блок ReleasePlanSnapshot (api.ts) возвращён к
+  своему интерфейсу, декор .fp-capnew/.fp-unsaved объединён общим селектором
+  (screen.css, различия — отдельным блоком). Прогон волны — 19f87c6: вход
+  гейтов круга 2 — ЭТА заморозка (поля выше описывают состояние до волны на
+  57042e6 и не перезаписывались — история).
+ЧИСЛА ПОСЛЕ ВОЛНЫ (прогон на 19f87c6, до коммита): .venv/Scripts/python -m
+  pytest -q -> 1068 passed / 0 failed / 0 skipped / 11 deselected (1059 + 9
+  волны: 2 test_planning_screen.py + 7 миграция 0020; slow-состав неизменен);
+  ruff check src tests -> чист; cd web; npm test -> 116 pass / 0 fail (волна
+  веб-тестов не добавляла — правки: newline, док-блок, css); npm run build ->
+  чист; node smoke.js -> ok 697 / fail 0 + 2 строки scopeInputs (PASS);
+  node ui-check.js -> 51 steps / fails 0 (48 + 3 шага П.3/П.4; перенос блока
+  stale — шаги те же). Боевая БД, контракт 019/027, plan_versions.py — не
+  тронуты; вердиктов не писали (гейты — следующее окно).
 ```

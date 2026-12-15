@@ -55,6 +55,14 @@ body.rail .app-main{margin-left:56px}
 .tsep{width:1px;align-self:stretch;background:var(--fp-line);flex:none}
 .tselects{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .tselects select{padding:5px 6px;border:1px solid var(--fp-line);border-radius:6px;background:#fff;font-size:12.5px;max-width:230px}
+/* 034: тройка «Базис / Версия / Слепок» — подпись-серым значение-основным;
+   статусы — точками ⬤/⬡ в пунктах списков; маркер несохранённого — точка. */
+.tfield{display:flex;gap:4px;align-items:center;flex:none}
+.flabel{color:var(--fp-null);font-size:11px;white-space:nowrap}
+.tfield select{padding:5px 6px;border:1px solid var(--fp-line);border-radius:6px;background:#fff;font-size:12.5px}
+.newopt{color:var(--fp-null)}
+.usdot{border:none;background:transparent;cursor:pointer;padding:3px;line-height:0;display:inline-flex;margin-left:2px}
+.usdot .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--fp-warn)}
 .mchips{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
 .mc2{display:inline-flex;align-items:stretch;border:1px solid var(--fp-line);border-radius:7px;overflow:hidden;background:#fff;flex:none}
 .mc2>button{border:none;background:none;padding:5px 9px;cursor:pointer;font-size:12.5px;color:var(--fp-null)}
@@ -764,10 +772,26 @@ function scopeInputs(inputs, pair){
   return { scoped: scoped, unsaved: unsaved };
 }
 
+/* 034 (окно fin-plan, тулбар «Базис / Версия / Слепок»): версии ПОД базисом —
+   список селекта «Версия» (basis записи = эталону); stale-409 «свежая версия
+   оси» переключает ВЕРСИЮ (родитель записи) и слепок, Базис (эталон
+   сравнения) не трогает — его в выборе НЕТ вовсе (структурная гарантия,
+   web-аналог: ScreenSelection без поля эталона, saveflow.applyFreshOperands). */
+function versionsUnderBasis(versions, basisId){
+  return versions.filter(function(v){ return v.basis === basisId; });
+}
+function applyFreshVersion(sel, fresh){
+  var out = { version: sel.version, snap: sel.snap };
+  if (!fresh || typeof fresh !== 'object') return out;   // нет/чужеродный ответ — выбор прежний (как web applyFreshOperands)
+  if (fresh.version) out.version = fresh.version;
+  if (fresh.snap) out.snap = fresh.snap;
+  return out;
+}
+
 var FPDATA = { MONTHS: MONTHS, DEF_LOCKS: DEF_LOCKS, GROUPS_B: GROUPS_B, GOLD: GOLD, DIR_META: DIR_META, MAG: MAG,
   buildFixture: buildFixture, seedManual: seedManual, computeAll: computeAll,
   ezAt: ezAt, ppAt: ppAt, firstOpenIdx: firstOpenIdx, transferCell: transferCell, selfTest: selfTest, r2: r2,
-  kgC: kgC, cmpTipData: cmpTipData, scopeInputs: scopeInputs };
+  kgC: kgC, cmpTipData: cmpTipData, scopeInputs: scopeInputs, versionsUnderBasis: versionsUnderBasis, applyFreshVersion: applyFreshVersion };
 if (typeof globalThis !== 'undefined') globalThis.FPDATA = FPDATA;
 /*@@DATA_END@@*/
 </script>
@@ -797,9 +821,22 @@ var state = {
   drafts: { corrections: [], transfers: [] },
   manual: null, fixture: null, V: null,
   snapshot: { id: 412, at: '17.11.2026 09:40' }, today: '19.11',
-  version: 'v3', saved: null, staleArmed: false, conflictArmed: false,
+  version: 'v4', versionNew: false, saved: null, staleArmed: false, conflictArmed: false,
   overlay: null, inline: null, qopen: null, toast: null, stress: false
 };
+
+/* 034: демо-данные версий ОСИ планов: v4 — экранная запись (черновик ⬡) под
+   эталоном v3 на паре (v3 × #412) — сид-правки бут-состояния её входы; v3/v2 —
+   файловые (заголовка нет, точки статуса нет). Чужая запись (демо-409) и
+   собственные сохранения дописываются сверху — версии не исчезают. */
+var AXIS_VERSIONS = [
+  { v: 'v4', basis: 'v3', status: 'draft', when: '17.11', snap: 412 },
+  { v: 'v3', basis: null, status: null, when: '17.11', snap: 412 },
+  { v: 'v2', basis: null, status: null, when: '03.11', snap: 407 }
+];
+/* 034/П.2: свежая версия оси из 409 (чужая запись поверх v4 от слепка #413,
+   под ЧУЖИМ эталоном v2 — случай синтеза действующей вне списка базиса). */
+var FRESH409 = { version: 'v5', snap: 413, when: '19.11', at: '08:15' };
 
 function boot(){
   state.fixture = D.buildFixture(1);
@@ -808,13 +845,15 @@ function boot(){
      где их записали; фикстура сида — пара бут-состояния (v3 × #412). */
   state.manual.corrections.concat(state.manual.transfers).forEach(function(x){
     x.pair = { basis: state.basis, snap: state.snapshot.id };
-    /* fixed: сид-правки вошли в запись версии v3 (бут-версия плана) — пара не
-       «несохранённое формирование» при уходе с неё (канон сервера: набор
-       plan_version_input версии гасит индикатор П.3; web-мок — []). */
+    /* fixed: сид-правки вошли в запись версии v4 (бут-версия плана, экранная
+       запись под эталоном v3 — пара не «несохранённое формирование» при уходе
+       с неё (канон сервера: набор plan_version_input версии гасит индикатор
+       П.3; web-мок — [])). */
     x.fixed = true;
   });
   state.sel = [2, 3]; state.locks = D.DEF_LOCKS.slice(); state.ostCut = 1;
   state.fPod = false; state.fSilver = false;
+  state.versionNew = false; /* 034: «— новая» — выбор сессии, сброс к дефолту (v4 — последняя сохранённая) */
   recompute();
   state.loading = true; render();
   setTimeout(function(){ state.loading = false; render(); }, 450);
@@ -903,7 +942,7 @@ function pageHtml(){
     ? '<span class="chip warn"><span class="dot"></span>слепок: —</span>'
     : '<span class="chip ok" data-tip="Момент фиксации слепка регистра захвата (все виды source_code)"><span class="dot"></span>слепок #' + state.snapshot.id + ' от ' + state.snapshot.at + '</span>';
   h += '<div class="pg-head"><div class="pg-sub">' + snapChip +
-    ' <span class="chip">версия плана: ' + state.version + '</span>' +
+    ' <span class="chip" data-tip="Базис — эталон сравнения: выбранная версия прошлого плана (в тулбаре — селект с тройкой «Базис / Версия / Слепок»)">базис: ' + state.basis + '</span>' +
     (state.staleArmed ? ' <span class="chip bad"><span class="dot"></span>слепок обновился</span>' : '') +
     '</div></div>';
   if (state.scenario === 'error'){
@@ -938,16 +977,25 @@ function toolbarHtml(){
     '<select data-chg="start" aria-label="Месяц начала окна" data-tip="Месяц начала окна планирования">' + startOpts() + '</select>' +
     '<select data-chg="horizon" aria-label="Горизонт" data-tip="Горизонт окна, месяцев">' +
     '<option value="3"' + (state.horizon === 3 ? ' selected' : '') + '>3 мес.</option><option value="4"' + (state.horizon === 4 ? ' selected' : '') + '>4 мес.</option></select>' +
-    '<select data-chg="basis" aria-label="Базис — план по прошлому ФП" data-tip="Базис: оперативный план, последний у батча выгрузки (с выбором версии)">' +
-    '<option value="v3"' + (state.basis === 'v3' ? ' selected' : '') + '>базис v3 · 17.11</option>' +
-    '<option value="v2"' + (state.basis === 'v2' ? ' selected' : '') + '>базис v2 · 03.11</option></select>' +
-    /* 032/П.3: индикатор несохранённого формирования — кнопка-переход к паре
-       (базис × слепок) с живыми входами вне записи версии. */
+    /* 034/П.1: тройка «Базис / Версия / Слепок» одним рядом — подпись-серым
+       (.flabel), значение-основным; пункты списков — ОДНОЙ строкой; статусы
+       версий — точками ⬤ согласован / ⬡ черновик (тултип — на селекте). */
+    '<span class="tfield"><span class="flabel">Базис</span>' +
+    '<select data-chg="basis" aria-label="Базис — эталон сравнения: версия прошлого плана" data-tip="Базис — эталон сравнения (выбранная версия прошлого плана, по умолчанию последний согласованный). Выбирается ТОЛЬКО руками: «Сохранить» и stale-409 его не меняют">' +
+    '<option value="v3"' + (state.basis === 'v3' ? ' selected' : '') + '>v3 · 17.11</option>' +
+    '<option value="v2"' + (state.basis === 'v2' ? ' selected' : '') + '>v2 · 03.11</option></select></span>' +
+    '<span class="tfield"><span class="flabel">Версия</span>' +
+    '<select data-chg="version" aria-label="Версия — рабочая версия под базисом (родитель записи)" data-tip="Версия — рабочая версия под выбранным базисом (родитель записи: «поверх чего пишем»). Сюда переключает stale-409, «Согласовать» действует на неё">' + versionOpts() + '</select>' +
+    /* 034/П.4: маркер несохранённых правок — точка у поля «Версия»: клик
+       выставляет пару формирования (переезд индикатора 032/П.3). */
     (function(){
       var uns = unsavedFormations();
       if (!uns.length) return '';
-      return ' <button class="chip warn" style="cursor:pointer" data-act="jump" data-tip="Есть несохранённое формирование: правки записаны, но не вошли ни в один план. Щелчок — переключить базис и слепок на это формирование (одним кликом)">несохранённое: ' + uns[0].basis + ' · сл.' + uns[0].snap + '</button>';
-    })() + '</div>';
+      return '<button class="usdot" data-act="jump" data-tip="Есть несохранённое формирование (базис ' + uns[0].basis + ', слепок #' + uns[0].snap + '). Щелчок — выставить эту пару (базис + слепок)" aria-label="Несохранённое формирование: базис ' + uns[0].basis + ', слепок #' + uns[0].snap + '. Перейти"><span class="dot"></span></button>';
+    })() + '</span>' +
+    '<span class="tfield"><span class="flabel">Слепок</span>' +
+    '<select data-chg="snap" aria-label="Слепок — срез факта формирования" data-tip="Слепок — версия факта формирования (дата и время); ● — по этому слепку уже есть план">' + snapOpts() + '</select></span>' +
+    '</div>';
   h += '<div class="tsep"></div>';
   h += '<div class="mchips" role="group" aria-label="Месяцы: щелчок по имени — показать/скрыть колонки; замок — открыт/закрыт для ввода">';
   windowMonths().forEach(function(i){
@@ -970,6 +1018,33 @@ function startOpts(){
   [0, 1].forEach(function(i){
     h += '<option value="' + i + '"' + (state.startMonth === i ? ' selected' : '') + '>с ' + D.MONTHS[i].short + '</option>';
   });
+  return h;
+}
+
+/* 034/П.1: список «Версии» — «— новая (чистый лист)» ПЕРВОЙ строкой, далее
+   рабочие версии выбранного эталона (versionsUnderBasis, новые сверху);
+   действующая вне списка (stale-переключение на свежую версию ОСИ — чужая
+   запись под другим базисом) синтезируется из списка оси, иначе селект
+   показал бы пусто. Пункты — одной строкой, статус — точкой. */
+function versionOpts(){
+  var under = D.versionsUnderBasis(AXIS_VERSIONS, state.basis).slice();
+  if (!state.versionNew && state.version && !under.some(function(x){ return x.v === state.version; })){
+    var cur = AXIS_VERSIONS.filter(function(x){ return x.v === state.version; })[0];
+    if (cur) under.push(cur);
+  }
+  var h = '<option value="new" class="newopt"' + (state.versionNew ? ' selected' : '') + '>— новая (чистый лист)</option>';
+  under.forEach(function(x){
+    var dot = x.status === 'draft' ? ' ⬡' : (x.status === 'agreed' ? ' ⬤' : '');
+    h += '<option value="' + x.v + '"' + (!state.versionNew && state.version === x.v ? ' selected' : '') + '>' + x.v + ' · ' + x.when + (x.snap ? ' · сл.' + x.snap : '') + dot + '</option>';
+  });
+  return h;
+}
+/* 034/П.5: список «Слепок» — действующий + свежий, дата и ВРЕМЯ (счётчика
+   строк нет); ● — «по этому слепку уже есть план» (экранная v4 от #412). */
+function snapShort(at){ return at.length > 12 ? at.slice(0, 5) + ' ' + at.slice(11) : at; }
+function snapOpts(){
+  var h = '<option value="' + state.snapshot.id + '" selected>#' + state.snapshot.id + ' · ' + snapShort(state.snapshot.at) + (state.snapshot.id === 412 ? ' ●' : '') + '</option>';
+  if (state.snapshot.id !== 413) h += '<option value="413">#413 · 19.11 08:15</option>';
   return h;
 }
 
@@ -1631,14 +1706,14 @@ function resetDlgHtml(o){
     '<div class="dlg-f"><button class="btn" data-act="oclose">Оставить</button><button class="btn btn-danger" data-act="reset-yes">Сбросить ' + draftCount() + '</button></div></div></div>';
 }
 function staleDlgHtml(o){
-  return '<div class="ovl" data-ovl="stale"><div class="dlg-s" role="dialog" aria-modal="true"><div class="dlg-h"><h3>409 · базис устарел</h3><button class="ibtn" data-act="oclose">✕</button></div>' +
+  return '<div class="ovl" data-ovl="stale"><div class="dlg-s" role="dialog" aria-modal="true"><div class="dlg-h"><h3>409 · свежая версия оси</h3><button class="ibtn" data-act="oclose">✕</button></div>' +
     '<div class="dlg-b"><p style="margin:0 0 8px">Сохранение отклонено: слепок-основа обновился под тобой.</p>' +
     '<table class="mini"><thead><tr><th></th><th>Твоя витрина</th><th>Свежий ответ</th></tr></thead><tbody>' +
-    '<tr><td>Слепок</td><td>#' + state.snapshot.id + ' (' + state.snapshot.at + ')</td><td><b>#413 (19.11 08:15)</b></td></tr>' +
-    '<tr><td>Версия корректировок</td><td>' + state.version + '</td><td><b>v3.1</b> (чужая правка 19.11 08:40)</td></tr>' +
+    '<tr><td>Слепок</td><td>#' + state.snapshot.id + ' (' + state.snapshot.at + ')</td><td><b>#' + FRESH409.snap + ' (' + FRESH409.when + ' ' + FRESH409.at + ')</b></td></tr>' +
+    '<tr><td>Версия</td><td>' + state.version + '</td><td><b>' + FRESH409.version + '</b> (чужая запись 19.11 08:40)</td></tr>' +
     '</tbody></table>' +
-    '<p style="margin:10px 0 0;font-size:12.5px;color:var(--fp-null)">«Обновить и переподтвердить»: черновики сохранятся, факт пересчитается от #413, предпросмотр откроется заново.</p></div>' +
-    '<div class="dlg-f"><button class="btn" data-act="oclose">Отмена</button><button class="btn btn-pri" data-act="stale-refresh">Обновить и переподтвердить</button></div></div></div>';
+    '<p style="margin:10px 0 0;font-size:12.5px;color:var(--fp-null)">«Обновить Версию и переподтвердить»: черновики сохранятся, витрина пересчитается от свежего снимка (Версия и слепок переключатся, Базис — эталон сравнения — останется), предпросмотр откроется заново.</p></div>' +
+    '<div class="dlg-f"><button class="btn" data-act="oclose">Отмена</button><button class="btn btn-pri" data-act="stale-refresh">Обновить Версию и переподтвердить</button></div></div></div>';
 }
 function conflictDlgHtml(o){
   return '<div class="ovl" data-ovl="conflict"><div class="dlg-s" role="dialog" aria-modal="true"><div class="dlg-h"><h3>409 · конфликт пачки</h3><button class="ibtn" data-act="oclose">✕</button></div>' +
@@ -1738,6 +1813,11 @@ function applySave(){
     if (x.pair && x.pair.basis === state.basis && x.pair.snap === state.snapshot.id) x.fixed = true;
   });
   state.version = nextVersion();
+  /* 034: записанная версия — новая «последняя сохранённая» под эталоном
+     (экранная запись, черновик): селект «Версия» покажет её сверху. */
+  if (!AXIS_VERSIONS.some(function(x){ return x.v === state.version; }))
+    AXIS_VERSIONS.unshift({ v: state.version, basis: state.basis, status: 'draft', when: state.today, snap: state.snapshot.id });
+  state.versionNew = false;
   recompute();
   state.saved = { title: 'План сохранён: версия ' + state.version + '.', sub: 'Записаны правки пачкой, снимок сверки балансов зафиксирован (месяц × группа). Идемпотентность: ' + state.version + ' поверх (слепок #' + state.snapshot.id + ', версия корректировок).', when: when };
   state.toast = '<b>✓ Сохранено</b> — версия ' + state.version + ', снимок сверки записан';
@@ -1855,7 +1935,7 @@ document.addEventListener('click', function(e){
     if (state.conflictArmed){ state.overlay = { type: 'conflict' }; render(); return; }
     applySave(); state.overlay = null; render(); return;
   }
-  if (act === 'stale-refresh'){ refreshSnapshot(); state.overlay = { type: 'save', step: 1 }; render(); return; }
+  if (act === 'stale-refresh'){ applyFresh409(); state.overlay = { type: 'save', step: 1 }; render(); return; }
   if (act === 'conflict-retry'){ state.conflictArmed = false; applySave(); state.overlay = null; render(); return; }
   /* 032/П.3: переход к несохранённому формированию одним кликом — селекты
      базиса/слепка переключаются на пару, витрина перечитывается (здесь —
@@ -1866,6 +1946,9 @@ document.addEventListener('click', function(e){
       var p = ups[0];
       state.basis = p.basis;
       state.snapshot = { id: p.snap, at: '07.11 18:20' };
+      /* 034/П.1: пара сменилась — «Версия» к дефолту под новым эталоном
+         (последняя сохранённая; нет сохранённых — «— новая»). */
+      state.versionNew = !D.versionsUnderBasis(AXIS_VERSIONS, p.basis).length;
       recompute();
       state.toast = 'Формирование открыто: базис ' + p.basis + ' × слепок #' + p.snap + ' — входы пары на месте (переход одним кликом)';
     }
@@ -1875,7 +1958,7 @@ document.addEventListener('click', function(e){
   if (act === 'reset-yes'){ state.drafts = { corrections: [], transfers: [] }; recompute(); state.overlay = null; state.toast = 'Черновики сброшены'; render(); return; }
   if (act === 'repeatdemo'){ state.overlay = { type: 'repeat' }; render(); return; }
   if (act === 'closesaved'){ state.saved = null; render(); return; }
-  if (act === 'refresh'){ refreshSnapshot(); render(); return; }
+  if (act === 'refresh'){ applyFresh409(); render(); return; }
   if (act === 'retry'){ state.scenario = 'ready'; state.loading = true; render(); setTimeout(function(){ state.loading = false; render(); }, 450); return; }
   if (act === 'audit-corr'){
     state.overlay = { type: 'audit', kind: 'corr', dir: b.getAttribute('data-d'), group: b.getAttribute('data-g'), mkey: b.getAttribute('data-m') };
@@ -1951,8 +2034,30 @@ document.addEventListener('change', function(e){
   if (t.getAttribute && t.getAttribute('data-chg') === 'horizon'){ state.horizon = +t.value; resetSelToOpen(); render(); }
   if (t.getAttribute && t.getAttribute('data-chg') === 'basis'){
     state.basis = t.value; recompute();
+    /* 034/П.1: смена эталона — «Версия» к дефолту: последняя сохранённая под
+       НОВЫМ эталоном (нет сохранённых — «— новая», чистый лист). */
+    state.versionNew = !D.versionsUnderBasis(AXIS_VERSIONS, t.value).length;
     state.toast = 'Базис переключён на ' + (t.value === 'v2' ? 'v2 (батч 03.11): открытое формирование — чистый старт, входы своей пары' : 'v3 (батч 17.11, последний)');
     render();
+  }
+  if (t.getAttribute && t.getAttribute('data-chg') === 'version'){
+    /* 034/П.1: «Версия» — ручной выбор (родитель записи); Базис — эталон
+       сравнения — не трогается. */
+    if (t.value === 'new'){
+      state.versionNew = true;
+      state.toast = 'Новая (чистый лист): запись поверх последней версии оси; базис сравнения — ' + state.basis;
+    } else {
+      state.versionNew = false;
+      state.version = t.value;
+      state.toast = 'Версия переключена на ' + t.value + ' (родитель записи; базис сравнения — ' + state.basis + ' — не меняется)';
+    }
+    render();
+  }
+  if (t.getAttribute && t.getAttribute('data-chg') === 'snap'){
+    /* 034/П.5: слепок — ручной выбор среза факта: свежий #413 пересчитает
+       витрину (тот же операнд, что у «Обновить» стале-баннера). */
+    if (+t.value !== state.snapshot.id) refreshSnapshot();
+    else render();
   }
   if (t.getAttribute && t.getAttribute('data-chg') === 'ostcut'){ state.ostCut = +t.value; render(); }
 }, false);
@@ -2037,7 +2142,7 @@ function scenario(sc){
   }
   if (sc === 'empty'){ state.scenario = 'empty'; render(); return; }
   if (sc === 'error'){ state.scenario = 'error'; render(); return; }
-  if (sc === 'stale'){ state.staleArmed = true; state.toast = 'Смоделировано обновление слепка: #413'; render(); return; }
+  if (sc === 'stale'){ state.staleArmed = true; state.toast = 'Смоделирована чужая запись: версия ' + FRESH409.version + ' от слепка #' + FRESH409.snap + ' — сохранение получит 409 «свежая версия оси»'; render(); return; }
   if (sc === 'conflict'){ state.conflictArmed = true; state.toast = 'Конфликт armed: сохранение вернёт 409 client_ref_conflict'; render(); return; }
   /* 032/П.3: несохранённое формирование — сохранённая правка ЧУЖОЙ пары
      (базис v2 × слепок #407): в витрине своей пары её не видно, индикатор
@@ -2059,6 +2164,25 @@ function refreshSnapshot(){
   });});
   recompute();
   state.toast = 'Витрина пересчитана от слепка #413; черновики сохранены';
+}
+
+/* 034/П.2: применить свежие операнды из 409 (кнопка диалога «Обновить Версию
+   и переподтвердить» и «Обновить» стале-баннера): ВЕРСИЯ (родитель записи) и
+   слепок переключаются на значения ответа, Базис (эталон сравнения) остаётся
+   — его в выборе НЕТ вовсе (applyFreshVersion), автоподмены эталона не может
+   быть (живой дефект 15.12: «создалась версия базиса»). Операнды применены —
+   повторное подтверждение уйдёт без 409 (цикл разомкнут). */
+function applyFresh409(){
+  var fr = D.applyFreshVersion({ version: state.version, snap: state.snapshot.id }, { version: FRESH409.version, snap: FRESH409.snap });
+  if (fr.version !== state.version){
+    if (!AXIS_VERSIONS.some(function(x){ return x.v === fr.version; }))
+      AXIS_VERSIONS.unshift({ v: fr.version, basis: 'v2', status: 'draft', when: FRESH409.when, snap: FRESH409.snap });
+    state.version = fr.version;
+    state.versionNew = false;
+  }
+  state.staleArmed = false;
+  if (fr.snap !== state.snapshot.id) refreshSnapshot();
+  else { recompute(); state.toast = 'Свежие операнды применены: Версия ' + state.version + ', слепок #' + fr.snap + '; Базис — ' + state.basis + ' — не менялся'; }
 }
 
 boot();

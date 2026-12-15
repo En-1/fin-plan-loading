@@ -53,6 +53,14 @@ function fireKey(attrs, key) {
   inp.closest = function () { return null; };
   handlers.keydown.forEach(fn => fn(ev));
 }
+/* 034: смена значения селекта тулбара (data-chg) — событие change. */
+function fireChange(attrs, value) {
+  const sel = fakeEl('select');
+  Object.assign(sel.attrs, attrs);
+  sel.value = value;
+  const ev = { target: sel, preventDefault() {} };
+  handlers.change.forEach(fn => fn(ev));
+}
 let steps = 0, fails = 0;
 function step(name, fn) { try { fn(); steps++; console.log('ok:', name); } catch (e) { fails++; console.log('FAIL:', name, '→', e.message); process.exitCode = 1; } }
 
@@ -436,6 +444,59 @@ setTimeout(() => {
     if (tip2.indexOf('−40кг Перенос (тест)') < 0) throw new Error('ИТОГО: строки не попали в тултип');
     if (tip2.indexOf('jt-h') >= 0 || tip2.indexOf('jt-o') >= 0) throw new Error('ИТОГО: в тултипе осталась подпись/заголовок');
   });
+  /* --- 034: тройка «Базис / Версия / Слепок» + stale-переключение «Версии»
+     (до блока 032: бут-состояние детерминировано — v4 под эталоном v3,
+     слепок #412; блок 032 после него повторяет цикл 409 на применённых
+     операндах — applyFresh409 идемпотентен). --- */
+  step('034/П.1: тулбар — тройка полей «Базис/Версия/Слепок»: подписи-серым, однострочные пункты, точки-статусы, «— новая»', () => {
+    const h = pageHtml();
+    if (h.indexOf('flabel">Базис') < 0) throw new Error('нет поля «Базис» (подпись-серым)');
+    if (h.indexOf('flabel">Версия') < 0) throw new Error('нет поля «Версия»');
+    if (h.indexOf('flabel">Слепок') < 0) throw new Error('нет поля «Слепок»');
+    if (h.indexOf('data-chg="version"') < 0) throw new Error('нет селекта «Версия»');
+    if (h.indexOf('data-chg="snap"') < 0) throw new Error('нет селекта «Слепок»');
+    if (h.indexOf('— новая (чистый лист)') < 0) throw new Error('нет строки «— новая (чистый лист)» первой');
+    if (h.indexOf('v4 · 17.11 · сл.412 ⬡') < 0) throw new Error('нет версии под базисом с точкой черновика (v4 ⬡)');
+    if (h.indexOf('#412 · 17.11 09:40 ●') < 0) throw new Error('слепок без даты+времени или точки «есть план» ●');
+    if (h.indexOf('базис: v3') < 0) throw new Error('чип шапки не «базис: v3» (терминология 034)');
+  });
+  step('034/П.1: смена базиса v2 — «Версия» без сохранённых (только «— новая»); возврат v3 — v4', () => {
+    fireChange({ 'data-chg': 'basis' }, 'v2');
+    let h = pageHtml();
+    if (h.indexOf('<option value="v2" selected>') < 0) throw new Error('селект базиса не на v2');
+    if (h.indexOf('v4 · 17.11 · сл.412') >= 0) throw new Error('под эталоном v2 версии v4 быть не должно');
+    if (h.indexOf('<option value="new" class="newopt" selected') < 0) throw new Error('«— новая» не выбрана по дефолту под v2');
+    fireChange({ 'data-chg': 'basis' }, 'v3');
+    h = pageHtml();
+    if (h.indexOf('v4 · 17.11 · сл.412 ⬡') < 0) throw new Error('после возврата v3 версии v4 нет в списке');
+  });
+  step('034/П.3: stale-409 — заголовок «свежая версия оси», строка «Версия», кнопка «Обновить Версию и переподтвердить»', () => {
+    fire({ 'data-act': 'sc', 'data-sc': 'stale' });
+    fire({ 'data-act': 'corr-form', 'data-d': 'Клиенты ОСП', 'data-g': 'Массовка', 'data-m': '2' });
+    els['#corr-v'] = Object.assign(fakeEl('input'), { id: 'corr-v', value: '7000' });
+    els['#corr-b'] = Object.assign(fakeEl('textarea'), { id: 'corr-b', value: 'Основание 034' });
+    fire({ 'data-act': 'corr-save' });
+    fire({ 'data-act': 'save' }); fire({ 'data-act': 'save-go2' });
+    fire({ 'data-act': 'save-go' });
+    const dlg = els['#overlays'].innerHTML;
+    if (dlg.indexOf('409 · свежая версия оси') < 0) throw new Error('заголовок 409 не «свежая версия оси»');
+    if (dlg.indexOf('<td>Версия</td>') < 0) throw new Error('нет строки «Версия» (слово «базис» — только про эталон)');
+    if (dlg.indexOf('Обновить Версию и переподтвердить') < 0) throw new Error('кнопка не «Обновить Версию и переподтвердить»');
+    if (dlg.indexOf('v5') < 0) throw new Error('свежая версия v5 не названа');
+  });
+  step('034/П.2: «Обновить Версию и переподтвердить» — Версия → v5, Базис остаётся v3, слепок #413; запись без повторного 409', () => {
+    fire({ 'data-act': 'stale-refresh' });
+    let h = pageHtml();
+    if (h.indexOf('<option value="v3" selected>') < 0) throw new Error('Базис (эталон) переключился — должен остаться v3');
+    if (h.indexOf('value="v5" selected') < 0) throw new Error('«Версия» не переключена на v5 из ответа');
+    if (h.indexOf('слепок #413') < 0) throw new Error('слепок не переключён на #413');
+    if (h.indexOf('слепок обновился') >= 0) throw new Error('стале-баннер не погас (операнды применены)');
+    fire({ 'data-act': 'save' }); fire({ 'data-act': 'save-go2' }); fire({ 'data-act': 'save-go' });
+    h = pageHtml();
+    if (h.indexOf('План сохранён') < 0) throw new Error('повторное подтверждение не прошло (нет «План сохранён»)');
+    if (els['#overlays'].innerHTML.indexOf('409') >= 0) throw new Error('повторный 409 — цикл не разомкнут');
+    fire({ 'data-act': 'closesaved' });
+  });
   /* --- 032: stale/конфликт — ПОСЛЕ тултипов стр. 2: входы парные (П.2), блок
      stale уводит слепок на #413 — сид-правки пары (v3 × #412) уходят из
      витрины (канон сервера: смена слепка — чистый старт), регрессия тултипов
@@ -488,7 +549,9 @@ setTimeout(() => {
     fire({ 'data-act': 'sc', 'data-sc': 'unsaved' });
     const h = pageHtml();
     if (h.indexOf('data-act="jump"') < 0) throw new Error('нет кнопки-индикатора (data-act="jump") в тулбаре');
-    if (h.indexOf('несохранённое: v2 · сл.407') < 0) throw new Error('индикатор не называет чужую пару (v2 × #407)');
+    /* 034/П.4: маркер — точка у поля «Версия» (usdot), пара названа в тултипе. */
+    if (h.indexOf('class="usdot"') < 0) throw new Error('маркер — не точка у «Версии» (usdot, 034/П.4)');
+    if (h.indexOf('несохранённое формирование (базис v2, слепок #407)') < 0) throw new Error('тултип не называет чужую пару (v2 × #407)');
     const km = 'Корректировка объёма заказов · Розница × Цепи · Декабрь 2026 · ';
     if (h.indexOf(km + 'не задано') < 0) throw new Error('клетка правки чужой пары не пуста в витрине своей (scoped-выдача П.2)');
   });

@@ -307,23 +307,38 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
         loaded_at: "2026-11-17T10:00:00",
         param_year: 2027,
         param_plan_kind: "Оперативный",
-        as_of: "2026-11-17",
+        as_of: "2026-11-05",
         source_file: "operational-103.xlsx",
         capture_id: 412,
       },
       versions: [
         {
+          load_batch_id: 104,
+          loaded_at: "2026-11-17T11:00:00",
+          param_year: 2027,
+          param_plan_kind: "Оперативный",
+          as_of: "2026-11-17",
+          source_file: "screen",
+          capture_id: 412,
+          plan_version_id: 14,
+          plan_status: "draft",
+          plan_identity: "plan-demo-104",
+          plan_comment: "Версия из экрана после входов",
+          basis_batch_id: 103,
+        },
+        {
           load_batch_id: 103,
           loaded_at: "2026-11-17T10:00:00",
           param_year: 2027,
           param_plan_kind: "Оперативный",
-          as_of: "2026-11-17",
+          as_of: "2026-11-05",
           source_file: "operational-103.xlsx",
           capture_id: 412,
           plan_version_id: null,
           plan_status: null,
           plan_identity: null,
           plan_comment: null,
+          basis_batch_id: null,
         },
         {
           load_batch_id: 102,
@@ -337,6 +352,25 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
           plan_status: null,
           plan_identity: null,
           plan_comment: null,
+          basis_batch_id: null,
+        },
+      ],
+      // 034/П.2: рабочие версии ПОД эталоном 103 — список селекта «Версия»
+      // (v104 — экранная запись: черновик с identity на паре (103 × 412)).
+      versions_under: [
+        {
+          load_batch_id: 104,
+          loaded_at: "2026-11-17T11:00:00",
+          param_year: 2027,
+          param_plan_kind: "Оперативный",
+          as_of: "2026-11-17",
+          source_file: "screen",
+          capture_id: 412,
+          plan_version_id: 14,
+          plan_status: "draft",
+          plan_identity: "plan-demo-104",
+          plan_comment: "Версия из экрана после входов",
+          basis_batch_id: 103,
         },
       ],
     },
@@ -366,7 +400,12 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
   // Демо-вариация v2 (id 102): −3 % на открытых месяцах (как в прототипе).
   if (params.basis_batch_id === 102) {
     const monthsIdx = (period: string) => months.indexOf(period);
-    snapshot.basis = { selected: snapshot.basis.versions[1], versions: snapshot.basis.versions };
+    snapshot.basis = {
+      selected: snapshot.basis.versions[1],
+      versions: snapshot.basis.versions,
+      // 034: под эталоном 102 экранных записей нет — «Версия» покажет «новая».
+      versions_under: [],
+    };
     snapshot.basis_plan = snapshot.basis_plan.map((r) => ({
       ...r,
       mass_g: (Number(r.mass_g) * (monthsIdx(r.period) >= 2 ? 0.97 : 1)).toFixed(2),
@@ -375,7 +414,7 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
   // В6/П.5: демо-режим «нет базисной версии» (как в бою 26.11 — базисных версий 0):
   // localStorage «fp_mock_no_basis=1» — «План прошлый» = ГФП с подсветкой.
   if (typeof localStorage !== "undefined" && localStorage.getItem("fp_mock_no_basis") === "1") {
-    snapshot.basis = { selected: null, versions: [] };
+    snapshot.basis = { selected: null, versions: [], versions_under: [] };
     snapshot.basis_plan = [];
   }
   return snapshot;

@@ -22,12 +22,13 @@ import {
   applyFreshOperands,
   buildDeclaredBatch,
   buildPlanVersionPayload,
+  deterministicClientRef,
   fmtMassG,
   mapSaveOutcome,
-  newClientRef,
   ruPlural,
   TRANSFER_DIRECTION_CODE,
   versionBanner,
+  VERSION_COMMENT,
 } from "./saveflow.ts";
 
 const M = ["2026-11-01", "2026-12-01", "2027-01-01"] as const;
@@ -47,6 +48,7 @@ function snap(overrides?: Partial<ReleasePlanSnapshot>): ReleasePlanSnapshot {
         capture_id: 412,
       },
       versions: [],
+      versions_under: [],
     },
     captures: [],
     annual_batches: [],
@@ -67,6 +69,8 @@ function build(drafts: Drafts, extra?: {
   savedManual?: ManualInputs;
   basisById?: Record<string, string>;
   clientRef?: string;
+  parentBatchId?: number;
+  refNonce?: number;
 }) {
   const s = extra?.snapshot ?? snap();
   return buildDeclaredBatch({
@@ -75,7 +79,10 @@ function build(drafts: Drafts, extra?: {
     savedManual: extra?.savedManual ?? { corrections: [], transfers: [] },
     directionCodeOf: vitrineDirectionCode,
     basisById: extra?.basisById ?? {},
-    clientRef: extra?.clientRef ?? "ref-1",
+    clientRef: extra?.clientRef === undefined ? "ref-1" : extra.clientRef,
+    // 034/П.2: родитель (27) ≠ эталон (103) — развод понятий виден в тестах.
+    parentBatchId: extra?.parentBatchId ?? 27,
+    refNonce: extra?.refNonce,
   });
 }
 
@@ -89,13 +96,110 @@ function draftTrf(d: Drafts, group: string, from: string, to: string, mass: numb
 
 // ─── client_ref и масса ─────────────────────────────────────────────────────
 
-test("newClientRef: uuid v4, две генерации различаются", () => {
-  const re = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-  const a = newClientRef();
-  const b = newClientRef();
-  assert.match(a, re);
-  assert.match(b, re);
-  assert.notEqual(a, b);
+// ─── 034/П.6 (REQ-6): детерминированный client_ref ──────────────────────────
+
+test("034/П.6: те же составляющие — ТОТ ЖЕ ключ (повтор «Сохранить» без изменений)", () => {
+  const rows = [
+    {
+      period: "2026-12-01",
+      request_period: "2026-12-01",
+      direction_code: "Розница",
+      analytic_group_code: "00005",
+      mass_g: "8500.000",
+      capture_id: 412,
+      load_batch_id: 27,
+      origin: "manual",
+      external_ref: "осн",
+    },
+  ];
+  const a = deterministicClientRef({ basisBatchId: 103, captureId: 412, parentBatchId: 27, rows, comment: VERSION_COMMENT });
+  const b = deterministicClientRef({ basisBatchId: 103, captureId: 412, parentBatchId: 27, rows, comment: VERSION_COMMENT });
+  assert.equal(a, b, "идемпотентный повтор — тот же ключ, сервер вернёт 200 существующей");
+  assert.match(a, /^scr-[0-9a-f]{32}$/);
+});
+
+test("034/П.6: смена любой составляющей — НОВЫЙ ключ (эталон/слепок/родитель/строки/комментарий)", () => {
+  const mk = (over: { basis?: number; cap?: number; parent?: number | null; mass?: string; comment?: string }) =>
+    deterministicClientRef({
+      basisBatchId: over.basis ?? 103,
+      captureId: over.cap ?? 412,
+      parentBatchId: over.parent === undefined ? 27 : over.parent,
+      comment: over.comment ?? VERSION_COMMENT,
+      rows: [
+        {
+          period: "2026-12-01",
+          request_period: "2026-12-01",
+          direction_code: "Розница",
+          analytic_group_code: "00005",
+          mass_g: over.mass ?? "8500.000",
+          capture_id: 412,
+          load_batch_id: 27,
+          origin: "manual",
+          external_ref: "осн",
+        },
+      ],
+    });
+  const base = mk({});
+  assert.notEqual(mk({ basis: 104 }), base, "другой эталон — новая запись");
+  assert.notEqual(mk({ cap: 413 }), base, "другой слепок — новая запись");
+  assert.notEqual(mk({ parent: 28 }), base, "stale-переключение родителя — новая запись (цикл 409)");
+  assert.notEqual(mk({ parent: null }), base, "родитель NULL — другая запись");
+  assert.notEqual(mk({ mass: "8500.001" }), base, "другая масса строки — новая запись");
+  assert.notEqual(mk({ comment: "другой" }), base, "другой комментарий — новая запись");
+});
+
+test("034/П.6: порядок строк пачки ключ НЕ меняет (сортировка по полному ключу)", () => {
+  const row = (period: string, group: string) => ({
+    period,
+    request_period: period,
+    direction_code: "Розница",
+    analytic_group_code: group,
+    mass_g: "1.000",
+    capture_id: 412,
+    load_batch_id: 27,
+    origin: "manual",
+    external_ref: "",
+  });
+  const a = deterministicClientRef({
+    basisBatchId: 103,
+    captureId: 412,
+    parentBatchId: 27,
+    rows: [row("2026-11-01", "00002"), row("2026-12-01", "00005")],
+    comment: VERSION_COMMENT,
+  });
+  const b = deterministicClientRef({
+    basisBatchId: 103,
+    captureId: 412,
+    parentBatchId: 27,
+    rows: [row("2026-12-01", "00005"), row("2026-11-01", "00002")],
+    comment: VERSION_COMMENT,
+  });
+  assert.equal(a, b, "сборка в другом порядке — тот же ключ");
+});
+
+test("034/П.6: buildDeclaredBatch с clientRef=null несёт детерминированный ключ пачки", () => {
+  const d = draftCorr(EMPTY_DRAFTS, "Розница", "00005", M[2], 8500, "осн");
+  const a = build(d, { clientRef: null });
+  const b = build(d, { clientRef: null });
+  assert.ok(a.ok && b.ok);
+  if (!a.ok || !b.ok) return;
+  assert.equal(a.payload.client_ref, b.payload.client_ref, "повтор сборки — тот же ключ");
+  assert.match(a.payload.client_ref, /^scr-[0-9a-f]{32}$/);
+  // смена родителя (stale-переключение) — новый ключ при том же теле черновиков
+  const c = build(d, { clientRef: null, parentBatchId: 28 });
+  assert.ok(c.ok);
+  if (!c.ok) return;
+  assert.notEqual(c.payload.client_ref, a.payload.client_ref);
+});
+
+test("034/П.6: refNonce — конфликт-разворот: та же пачка, НОВЫЙ ключ", () => {
+  const d = draftCorr(EMPTY_DRAFTS, "Розница", "00005", M[2], 8500, "осн");
+  const a = build(d, { clientRef: null });
+  const b = build(d, { clientRef: null, refNonce: 1 });
+  assert.ok(a.ok && b.ok);
+  if (!a.ok || !b.ok) return;
+  assert.notEqual(a.payload.client_ref, b.payload.client_ref, "«Начать новую пачку» — новый client_ref");
+  assert.ok(b.payload.client_ref.endsWith("-n1"), "nonce суффиксуется");
 });
 
 test("fmtMassG: три знака всегда, знак честно", () => {
@@ -122,7 +226,7 @@ test("корректировка = строка с РАВНЫМИ периода
   assert.equal(row.mass_g, "8500.000");
   assert.equal(row.origin, "manual");
   assert.equal(row.capture_id, 412);
-  assert.equal(row.load_batch_id, 103);
+  assert.equal(row.load_batch_id, 27, "034/П.2: строки Р-3 несут РОДИТЕЛЯ (27), не эталон (103)");
   assert.equal(row.external_ref, "Дозаявка по акции, Ткачук 17.11");
   // предпросмотр: «было→станет»
   assert.equal(r.rows[0].oldMass, null);
@@ -510,12 +614,14 @@ test("buildPlanVersionPayload: операнды-ссылки, набор вхо�
     locks: [false, true, true],
     ostAssign: M[2],
     clientRef: "ui-42",
+    parentBatchId: 27,
   });
   assert.ok(r.ok);
   if (!r.ok) return;
   assert.equal(r.payload.client_ref, "ui-42"); // тот же ключ, что у пачки
   assert.equal(r.payload.capture_id, 412); // слепок-основа снимка
-  assert.equal(r.payload.basis_batch_id, 103); // выбранный базис
+  assert.equal(r.payload.basis_batch_id, 103); // ЭТАЛОН сравнения (не меняется stale-диалогом)
+  assert.equal(r.payload.parent_batch_id, 27); // 034/П.2: РОДИТЕЛЬ записи — «Версия»
   // Набор входов: батчи действующих строк + новая пачка, отсортирован, без дублей
   assert.deepEqual(r.payload.declared_batch_ids, [71, 72, 615]);
   assert.deepEqual(r.payload.months, [...M]);
@@ -524,7 +630,7 @@ test("buildPlanVersionPayload: операнды-ссылки, набор вхо�
   // Чисел плана НЕТ — итог считает сервер; identity null — «новый план»
   // (028/П.5: корректировка передаёт identity — тест ниже)
   assert.equal(r.payload.plan_identity, null);
-  assert.match(r.payload.comment ?? "", /пачка #615/);
+  assert.match(r.payload.comment ?? "", /Версия из экрана после входов/, "034/П.6: комментарий стабилен (без #пачки) — часть ключа");
 });
 
 test("buildPlanVersionPayload: без слепка и рассинхрон замков — отказ сборки", () => {
@@ -534,6 +640,7 @@ test("buildPlanVersionPayload: без слепка и рассинхрон за�
     locks: [false, true, true],
     ostAssign: null,
     clientRef: "ui-42",
+    parentBatchId: 27,
   });
   assert.ok(!noCap.ok);
   if (!noCap.ok) assert.match(noCap.error, /слепок-основа/);
@@ -544,6 +651,7 @@ test("buildPlanVersionPayload: без слепка и рассинхрон за�
     locks: [true],
     ostAssign: null,
     clientRef: "ui-42",
+    parentBatchId: 27,
   });
   assert.ok(!badLocks.ok);
   if (!badLocks.ok) assert.match(badLocks.error, /замки/);
@@ -571,6 +679,7 @@ test("028/П.5: buildPlanVersionPayload несёт plan_identity в режиме
     locks: [false, true, true],
     ostAssign: null,
     clientRef: "ref-028",
+    parentBatchId: 27,
     planIdentity: "plan-2c9f-028",
   });
   assert.ok(r.ok);
@@ -587,6 +696,7 @@ test("028/П.5: без identity — NULL (новый план), не undefined",
     locks: [false, true, true],
     ostAssign: null,
     clientRef: "ref-028",
+    parentBatchId: 27,
   });
   assert.ok(r.ok);
   assert.strictEqual(r.payload.plan_identity, null, "NULL — identity сгенерирует сервер");
@@ -599,6 +709,7 @@ test("028/П.5: пустая строка identity — NULL (undefined ?? null, 
     locks: [false, true, true],
     ostAssign: null,
     clientRef: "ref-028",
+    parentBatchId: 27,
     planIdentity: "",
   });
   assert.ok(r.ok);
@@ -607,19 +718,22 @@ test("028/П.5: пустая строка identity — NULL (undefined ?? null, 
 
 // ─── 032/П.1 (REQ-1): метка формирования на пачке ────────────────────────────
 
-test("032/П.1: пачка несёт метку формирования — пару (базис, слепок) операндов записи", () => {
+test("034/П.2: метка пачки — пара (ЭТАЛОН, слепок); строки Р-3 несут РОДИТЕЛЯ (разведение)", () => {
   const d = draftCorr(EMPTY_DRAFTS, "Розница", "00005", M[2], 8500, "Дозаявка");
   const r = build(d);
   assert.ok(r.ok);
   if (!r.ok) return;
-  assert.strictEqual(r.payload.basis_batch_id, 103, "базис — выбранный план снимка");
-  assert.strictEqual(r.payload.capture_id, 412, "слепок — основа витрины снимка");
-  // метка = операнды строк Р-3 той же сессии: контекст пары совпадает со строками
-  assert.strictEqual(r.payload.basis_batch_id, r.payload.rows[0]!.load_batch_id);
-  assert.strictEqual(r.payload.capture_id, r.payload.rows[0]!.capture_id);
+  // 032/П.1 (наследие): метка формирования — пара (эталон, слепок) экрана —
+  // scoped-выдача 032 не меняется.
+  assert.strictEqual(r.payload.basis_batch_id, 103, "метка — ЭТАЛОН сравнения (выбранный план)");
+  assert.strictEqual(r.payload.capture_id, 412, "метка — слепок-основа витрины");
+  // 034/П.2: строки Р-3 несут РОДИТЕЛЯ записи — основу оси (stale-409 по ней),
+  // НЕ эталон: живой дефект 15.12 — v28 понёс basis 27 при выбранном v26.
+  assert.strictEqual(r.payload.rows[0]!.load_batch_id, 27, "строки — родитель записи");
+  assert.strictEqual(r.payload.rows[0]!.capture_id, 412, "строки — слепок той же сессии");
 });
 
-test("032/П.1: метка — всегда ПОЛНАЯ пара (полуметка с экрана невозможна: сборка требует и базис, и слепок)", () => {
+test("032/П.1 (наследие): метка — всегда ПОЛНАЯ пара (полуметка с экрана невозможна)", () => {
   // без базиса/слепка buildDeclaredBatch отказывает (блокировки сборки — тест
   // «без базиса / без слепка»), значит поле пары либо оба, либо пачки нет вовсе.
   const d = draftTrf(EMPTY_DRAFTS, "00002", M[0], M[1], 500);
@@ -630,11 +744,11 @@ test("032/П.1: метка — всегда ПОЛНАЯ пара (полуме�
   assert.ok(marked.every((v) => typeof v === "number"), "оба поля пары — числа");
 });
 
-// ─── 032/П.4 (REQ-4): применение fresh_operands из 409 stale_basis ──────────
+// ─── 034/П.2 (REQ-2): применение fresh_operands из 409 stale_basis ──────────
 
-test("032/П.4: свежий базис из 409 — селект базиса на значение ответа, слепок не трогается", () => {
+test("034/П.2: свежая версия оси из 409 — «Версия» (родитель) на значение ответа, слепок не трогается", () => {
   const sel = applyFreshOperands(
-    { basisId: 26, captureId: 412 },
+    { versionId: 28, captureId: 412 },
     {
       load_batch: {
         id: 27,
@@ -644,14 +758,15 @@ test("032/П.4: свежий базис из 409 — селект базиса �
       },
     },
   );
-  assert.deepStrictEqual(sel, { basisId: 27, captureId: 412 });
+  assert.deepStrictEqual(sel, { versionId: 27, captureId: 412 });
 });
 
-test("032/П.4: кейс «базис v26/v27 одной оси» — применяем v27, повторный 409 НЕ приходит (цикла нет)", () => {
-  // экран на v26; сосед загрузил v27 той же оси (2026/Оперативный): первый POST
-  // → 409 fresh_operands.load_batch.id=27; применяем — селект на v27; повтор
-  // шага 2 собирает строки от v27 (v27 — последняя версия оси: свежесть
-  // проходит), следующего 409 нет — fresh null, выбор стабилен.
+test("034/П.2: кейс «базис v26/v27 одной оси» — Версия переключается на v27, повторного 409 НЕТ (цикла нет)", () => {
+  // Базис (эталон) v26 выбран руками; сосед записал v27 той же оси: первый POST
+  // → 409 fresh_operands.load_batch.id=27; применяем — «Версия» (родитель) на
+  // v27, БАЗИС ОСТАЁТСЯ v26 (не в выборе); повтор шага 2 собирает строки от
+  // v27 (последняя версия оси: свежесть проходит) с новым client_ref (состав
+  // ключа 034/П.6) — следующего 409 нет, fresh null, выбор стабилен.
   const stale = {
     load_batch: {
       id: 27,
@@ -660,23 +775,33 @@ test("032/П.4: кейс «базис v26/v27 одной оси» — приме
       param_plan_kind: "Оперативный",
     },
   };
-  const applied = applyFreshOperands({ basisId: 26, captureId: 54 }, stale);
-  assert.strictEqual(applied.basisId, 27, "селект переключён на свежий v27 из ответа");
+  const applied = applyFreshOperands({ versionId: 26, captureId: 54 }, stale);
+  assert.strictEqual(applied.versionId, 27, "«Версия» переключена на свежий v27 из ответа");
   assert.strictEqual(applied.captureId, 54, "слепок был свежим — не менялся");
   const retried = applyFreshOperands(applied, null);
   assert.deepStrictEqual(retried, applied, "повторного 409 нет — применять нечего");
 });
 
-test("032/П.4: свежий слепок из 409 — селект слепка на значение ответа, базис не трогается", () => {
+test("034/П.2: свежий слепок из 409 — слепок на значение ответа, «Версия» не трогается", () => {
   const sel = applyFreshOperands(
-    { basisId: 26, captureId: 54 },
+    { versionId: 26, captureId: 54 },
     { capture: { capture_id: 55, as_of: "2026-12-14T08:00:00", grain: "summary" } },
   );
-  assert.deepStrictEqual(sel, { basisId: 26, captureId: 55 });
+  assert.deepStrictEqual(sel, { versionId: 26, captureId: 55 });
 });
 
-test("032/П.4: null / пустой / чужеродный ответ — выбор НЕ меняется (как до 032)", () => {
-  const cur = { basisId: 26, captureId: 54 };
+test("034/П.2: «Базис» (эталон) в выборе ОТСУТСТВУЕТ — stale не может подменить эталон (дефект 15.12)", () => {
+  // структура — гарантия: селекция не несёт поля эталона, применить его
+  // физически нельзя (stale-409 обновляет Версию и слепок, не Базис).
+  const applied = applyFreshOperands({ versionId: 26, captureId: 54 }, {
+    load_batch: { id: 27, loaded_at: "2026-12-14T09:00:00", param_year: 2026, param_plan_kind: "Оперативный" },
+  });
+  assert.ok(!("basisId" in applied), "поля basisId в выборе нет");
+  assert.ok(!("basis" in applied), "поля basis в выборе нет");
+});
+
+test("034/П.2: null / пустой / чужеродный ответ — выбор НЕ меняется (как до 034)", () => {
+  const cur = { versionId: 26, captureId: 54 };
   assert.deepStrictEqual(applyFreshOperands(cur, null), cur, "fresh null");
   assert.deepStrictEqual(applyFreshOperands(cur, {}), cur, "пустой объект — оба операнда отсутствуют");
   // e.freshOperands приходит как unknown: чужеродная форма не ломает экран

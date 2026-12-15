@@ -4,11 +4,12 @@
 // «Сбросить черновики» / «Сохранить (N)». Перенос при <1280 — flex-wrap; строка
 // пояснений и отдельная легенда ОТСУТСТВУЮТ (происхождение — ⓘ и «?» блоков).
 
-import { Button, SegmentedControl, Select } from "@mantine/core";
+import { Button, SegmentedControl, Select, type ComboboxItem } from "@mantine/core";
 import { IconDownload } from "@tabler/icons-react";
+import type { ReactNode } from "react";
 
 import { addMonths, currentMonthKey, defaultWindowStart, monthMeta } from "./months";
-import { captureIsStale, type CaptureOption } from "./toolbarOptions";
+import { captureIsStale, type CaptureOption, NEW_VERSION_VALUE, STATUS_WORD, statusDot, type VersionOption } from "./toolbarOptions";
 
 export interface ToolbarProps {
   tab: "plan" | "cmp";
@@ -22,8 +23,16 @@ export interface ToolbarProps {
   captureId: number | null; // действующий слепок (snapshot.snapshot.capture_id)
   onCaptureChange: (id: number) => void;
   basisId: number | null;
-  basisVersions: { value: string; label: string }[];
+  /** 034/П.1: опции «Базиса» — версии планов оси (вкл. черновики), формат
+   *  vNN · дд.мм [+точка статуса] (свёрнуто) / полная строка в renderOption. */
+  basisOptions: VersionOption[];
   onBasisChange: (id: number | null) => void;
+  /** 034/П.1: значение селекта «Версия» — "new" («— новая») либо vNN
+   *  (действующая рабочая версия под базисом: родитель записи). */
+  versionValue: string;
+  /** «— новая (чистый лист)» первой строкой + версии под эталоном (П.1). */
+  versionOptions: VersionOption[];
+  onVersionChange: (id: number | null) => void;
   /** 032/П.3: несохранённое формирование (пара базис × слепок с входами вне
    *  наборов версий) — индикатор с переходом одним кликом; null — скрыт. */
   unsavedFormation: { basis_batch_id: number; capture_id: number } | null;
@@ -96,6 +105,32 @@ export function MonthChips({
   );
 }
 
+/** 034/П.1 (REQ-1): пункт списков «Базис»/«Версии» — ОДНОЙ строкой:
+ *  «vNN · дд.мм.гг · сл.NN» + точка статуса (⬤ согласован / ⬡ черновик) с
+ *  тултипом-словом; «— новая (чистый лист)» — приглушённо. Свёрнутая метка
+ *  (option.label) — компактный формат «vNN · дд.мм ⬤» (бриф П.1). */
+function renderVersionOption({ option }: { option: ComboboxItem }): ReactNode {
+  const o = option as unknown as VersionOption;
+  if (o.isNew) {
+    return <div className="fp-capopt fp-newopt">— новая (чистый лист)</div>;
+  }
+  const word = o.status != null ? STATUS_WORD[o.status] : undefined;
+  return (
+    <div className="fp-capopt">
+      <span>
+        v{o.load_batch_id} · {o.when}
+        {o.capture_id != null ? ` · сл.${o.capture_id}` : ""}
+      </span>
+      {word != null && (
+        <span className={`fp-dot-s ${o.status ?? ""}`} data-tip={word}>
+          {" "}
+          {statusDot(o.status)}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function PlanToolbar(props: ToolbarProps) {
   // Старт окна (В1): по умолчанию — прошлый месяц (окно данных = прошлый + 3 = тек + 2);
   // селекты показывают действующие значения, не пусто.
@@ -139,60 +174,99 @@ export function PlanToolbar(props: ToolbarProps) {
         aria-label="Горизонт"
         allowDeselect={false}
       />
-      <Select
-        size="xs"
-        w={210}
-        value={props.basisId == null ? "" : String(props.basisId)}
-        onChange={(v) => props.onBasisChange(v ? Number(v) : null)}
-        data={props.basisVersions}
-        placeholder="базис: нет версий"
-        aria-label="Базис — план по прошлому ФП"
-        allowDeselect={false}
-        disabled={props.basisVersions.length === 0}
-      />
+      {/* 034/П.1 (REQ-1): тройка «Базис / Версия / Слепок» одним рядом — единый
+          формат подпись-серым/значение-основным (.fp-tfield/.fp-flabel), узкие
+          ширины; пункты списков — ОДНОЙ строкой (renderOption, .fp-capopt);
+          статус — точкой ⬤ согласован / ⬡ черновик (tooltip со словом). */}
+      <div className="fp-tfield">
+        <span className="fp-flabel">Базис</span>
+        <Select
+          size="xs"
+          w={170}
+          value={props.basisId == null ? "" : String(props.basisId)}
+          onChange={(v) => props.onBasisChange(v ? Number(v) : null)}
+          data={props.basisOptions}
+          placeholder="нет версий"
+          aria-label="Базис — эталон сравнения: версия прошлого плана (по умолчанию последний согласованный)"
+          allowDeselect={false}
+          disabled={props.basisOptions.length === 0}
+          renderOption={renderVersionOption}
+        />
+      </div>
+      <div className="fp-tfield">
+        <span className="fp-flabel">Версия</span>
+        <Select
+          size="xs"
+          w={175}
+          value={props.versionValue}
+          onChange={(v) => props.onVersionChange(v === NEW_VERSION_VALUE ? null : Number(v ?? 0) || null)}
+          data={props.versionOptions}
+          placeholder="новая"
+          aria-label="Версия — рабочая версия под базисом (родитель записи; сюда переключает stale-диалог)"
+          allowDeselect={false}
+          styles={props.versionValue === NEW_VERSION_VALUE ? { input: { color: "var(--fp-null)" } } : undefined}
+          renderOption={renderVersionOption}
+        />
+        {/* 034/П.4 (REQ-4): маркер несохранённых правок — точка у поля «Версия»
+            (переезд индикатора 032/П.3): клик выставляет пару формирования. */}
+        {props.unsavedFormation && (
+          <button
+            type="button"
+            className="fp-unsaved-dot"
+            data-tip={`Есть несохранённое формирование (базис v${props.unsavedFormation.basis_batch_id}, слепок ${props.unsavedFormation.capture_id}). Щелчок — выставить эту пару (базис + слепок)`}
+            aria-label={`Несохранённое формирование: базис v${props.unsavedFormation.basis_batch_id}, слепок ${props.unsavedFormation.capture_id}. Перейти`}
+            onClick={() => props.onJumpToFormation(props.unsavedFormation!)}
+          >
+            <span className="dot" />
+          </button>
+        )}
+      </div>
+      <div className="fp-tfield">
+        <span className="fp-flabel">Слепок</span>
+        {/* 034/П.5: без счётчика строк, дата+время; «есть план» (plan_count > 0) —
+            точкой ● (подсветка 028 сохранена). */}
+        <Select
+          size="xs"
+          w={165}
+          value={props.captureId == null ? "" : String(props.captureId)}
+          onChange={(v) => v && props.onCaptureChange(Number(v))}
+          data={props.captures}
+          placeholder="нет"
+          aria-label="Слепок — срез факта формирования"
+          allowDeselect={false}
+          disabled={props.captures.length === 0}
+          renderOption={(info) => (
+            <div
+              className="fp-capopt"
+              style={
+                (info.option as CaptureOption).plan_count > 0
+                  ? { background: "var(--fp-m-blue-bg)" }
+                  : undefined
+              }
+            >
+              {info.option.label}
+              {(info.option as CaptureOption).plan_count > 0 && (
+                <span className="fp-dot-p" data-tip="по этому слепку уже есть план">
+                  {" "}
+                  ●
+                </span>
+              )}
+            </div>
+          )}
+        />
+      </div>
       {/* 028/П.5: индикатор режима записи — «Корректировка» (запись создаст новую
           версию того же плана) либо «Новый план»; слепок — текущий срез витрины. */}
       <div
         className={`fp-mode${props.modeIsCorrection ? " corr" : ""}`}
         data-tip={
           props.modeIsCorrection
-            ? "Выбранный слепок = основе выбранного базиса: «Сохранить» запишет НОВУЮ ВЕРСИЮ того же плана (plan_identity)"
-            : "Слепок не совпадает с основой выбранного плана: «Сохранить» создаст новый план (identity сгенерирует сервер)"
+            ? "Выбранный слепок = основе выбранной версии: «Сохранить» запишет НОВУЮ ВЕРСИЮ того же плана (plan_identity)"
+            : "Слепок не совпадает с основой выбранной версии: «Сохранить» создаст новый план (identity сгенерирует сервер)"
         }
       >
         {props.modeText}
       </div>
-      {/* 028/П.3: селект слепка — последние 5 grain=summary; подсветка слепков
-          с планами (plan_count); не-последний слепок — мягкий индикатор. */}
-      <Select
-        size="xs"
-        w={150}
-        value={props.captureId == null ? "" : String(props.captureId)}
-        onChange={(v) => v && props.onCaptureChange(Number(v))}
-        data={props.captures}
-        placeholder="слепок: нет"
-        aria-label="Слепок-основа витрины"
-        allowDeselect={false}
-        disabled={props.captures.length === 0}
-        renderOption={(info) => (
-          <div
-            className="fp-capopt"
-            style={
-              (info.option as CaptureOption).plan_count > 0
-                ? { background: "var(--fp-m-blue-bg)" }
-                : undefined
-            }
-          >
-            {info.option.label}
-            {(info.option as CaptureOption).plan_count > 0 && (
-              <span className="fp-cappn">
-                {" "}
-                · план {(info.option as CaptureOption).plan_count}
-              </span>
-            )}
-          </div>
-        )}
-      />
       {captureIsStale(props.captures, props.captureId) && (
         <span
           className="fp-capnew"
@@ -200,20 +274,6 @@ export function PlanToolbar(props: ToolbarProps) {
         >
           есть свежее
         </span>
-      )}
-      {/* 032/П.3: несохранённое формирование — кнопка-переход: правки записаны,
-          но не вошли ни в один план; клик переключает селекты базиса/слепка на
-          пару (витрина перечитается, scoped-выдача покажет входы пары). */}
-      {props.unsavedFormation && (
-        <button
-          type="button"
-          className="fp-unsaved"
-          data-tip="Есть несохранённое формирование: правки записаны, но не вошли ни в один план. Щелчок — переключить базис и слепок на это формирование (одним кликом)"
-          onClick={() => props.onJumpToFormation(props.unsavedFormation!)}
-        >
-          несохранённое: v{props.unsavedFormation.basis_batch_id} · сл.
-          {props.unsavedFormation.capture_id}
-        </button>
       )}
       <div className="fp-tsep" />
       <MonthChips
@@ -273,4 +333,4 @@ export function PlanToolbar(props: ToolbarProps) {
   );
 }
 
-export { captureSelectOptions, basisSelectOptions } from "./toolbarOptions";
+export { captureSelectOptions, versionSelectOptions } from "./toolbarOptions";

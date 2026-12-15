@@ -67,6 +67,8 @@ export interface SaveModalProps {
   balances: { before: BalanceMonth[]; after: BalanceMonth[] };
   captureId: number;
   basisLabel: string;
+  /** 034/П.3: родитель записи — «Версия» (vNN), поверх которой пишем. */
+  parentLabel: string;
   groupNameOf: (code: string) => string;
   basisById: Record<string, string>;
   onBasisChange: (draftId: string, value: string) => void;
@@ -93,9 +95,13 @@ export function SaveModal(props: SaveModalProps) {
       <div className="fp-screen">
         <Stack gap="sm">
           <Text size="sm" c="dimmed">
-            Пачка declared-входов поверх слепка #{props.captureId} и базиса {props.basisLabel},
-            затем запись версии плана (черновик) от тех же операндов. Идемпотентность —
-            client_ref отправки: повтор той же кнопки не плодит дублей.
+            {/* 034/П.3 (REQ-3): терминология — «базис» только про эталон сравнения;
+                «поверх чего пишем» — родитель записи (Версия), слово «базис» у
+                основы записи из диалога убрано (живой дефект 15.12). */}
+            Запись поверх слепка #{props.captureId} и версии {props.parentLabel} (родитель
+            записи); создаётся новая версия плана — черновик; базис сравнения не меняется
+            ({props.basisLabel}). Идемпотентность — client_ref отправки: повтор той же
+            кнопки не плодит дублей.
           </Text>
 
           {props.step === 1 && <SavePreviewBody {...props} />}
@@ -297,14 +303,15 @@ export interface StaleDialogProps {
   onConfirm: () => void;
   message: string;
   fresh: FreshOperands | null;
-  current: { captureId: number; basisLabel: string };
+  /** 034/П.3: строка «Версия» (родитель записи) — Базис из диалога убран. */
+  current: { captureId: number; versionLabel: string };
 }
 
 export function StaleDialog(props: StaleDialogProps) {
   const freshCapture = props.fresh?.capture ?? null;
   const freshBatch = props.fresh?.load_batch ?? null;
   return (
-    <Modal opened={props.opened} onClose={props.onClose} title="409 · базис устарел" {...MODAL_A11Y} size={480}>
+    <Modal opened={props.opened} onClose={props.onClose} title="409 · свежая версия оси" {...MODAL_A11Y} size={480}>
       <div className="fp-screen">
         <Stack gap="sm">
           <Text size="sm">{props.message}</Text>
@@ -329,8 +336,8 @@ export function StaleDialog(props: StaleDialogProps) {
                 </td>
               </tr>
               <tr>
-                <td>Базис</td>
-                <td>{props.current.basisLabel}</td>
+                <td>Версия</td>
+                <td>{props.current.versionLabel}</td>
                 <td>
                   <b>{freshBatch ? `v${freshBatch.id}` : "—"}</b>
                 </td>
@@ -338,14 +345,18 @@ export function StaleDialog(props: StaleDialogProps) {
             </tbody>
           </table>
           <Text size="xs" c="dimmed">
-            «Обновить и переподтвердить»: черновики сохранятся, витрина пересчитается от
-            свежего снимка, подтверждение (шаг 2) откроется заново.
+            {/* 034/П.3: кнопка называет, ЧТО обновится: «Версия» (родитель) и
+                слепок; Базис — эталон сравнения — выбирается руками и не
+                переключается (живой дефект 15.12: «создалась версия базиса»). */}
+            «Обновить Версию и переподтвердить»: черновики сохранятся, витрина
+            пересчитается от свежего снимка (Версия и слепок переключатся, Базис —
+            эталон сравнения — останется), подтверждение (шаг 2) откроется заново.
           </Text>
           <Group justify="flex-end" gap="sm">
             <Button variant="default" onClick={props.onClose}>
               Отмена
             </Button>
-            <Button onClick={props.onConfirm}>Обновить и переподтвердить</Button>
+            <Button onClick={props.onConfirm}>Обновить Версию и переподтвердить</Button>
           </Group>
         </Stack>
       </div>

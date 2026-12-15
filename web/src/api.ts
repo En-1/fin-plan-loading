@@ -546,6 +546,9 @@ export interface BasisVersionItem extends PlanBatchInfo {
   plan_status: string | null;
   plan_identity: string | null;
   plan_comment: string | null;
+  /** 034/П.2: эталон версии — «версии под базисом» строятся по нему
+   *  (null у файловых: заголовка экранной записи нет). */
+  basis_batch_id: number | null;
 }
 
 /** 032/П.3: несохранённое формирование — пара (базис, слепок) с живыми
@@ -561,7 +564,14 @@ export interface ReleasePlanSnapshot {
   snapshot: SnapshotInfo | null;
   captures: CaptureListItem[];
   window: string[];
-  basis: { selected: PlanBatchInfo | null; versions: BasisVersionItem[] };
+  basis: {
+    selected: PlanBatchInfo | null;
+    versions: BasisVersionItem[];
+    /** 034/П.2: рабочие версии ПОД выбранным эталоном (basis_batch_id = ему) —
+     *  список селекта «Версия» (плюс строка «— новая» на фронте); дефолт —
+     *  последняя сохранённая, сюда переключает stale-диалог. */
+    versions_under: BasisVersionItem[];
+  };
   /** 031/П.2: годовые ПО ГОДАМ окна (переходящее окно несёт оба своих года);
    *  список по году, каждый — последняя версия года с «План выпуска». */
   annual_batches: PlanBatchInfo[];
@@ -727,6 +737,9 @@ export interface PlanVersionIn {
   client_ref: string;
   capture_id: number;
   basis_batch_id: number | null;
+  /** 034/П.2: родитель записи — версия оси, поверх которой пишем (основа
+   *  stale-409); экранные записи несут всегда, null — без защиты оси. */
+  parent_batch_id: number | null;
   /** Набор входов версии: батчи, чьи строки — операнды корректировок/переносов. */
   declared_batch_ids: number[];
   months: string[];

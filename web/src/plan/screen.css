@@ -91,6 +91,89 @@
   flex: 1;
 }
 
+/* 034/П.1: тройка «Базис / Версия / Слепок» — подпись-серым значение-основным:
+   .fp-tfield (flex, flex:none) + .fp-flabel (--fp-null #5c5f66 на #fff — 5,9:1
+   ≥ 4,5:1). Ширины селектов узкие (w-пропы в Toolbar.tsx). */
+.fp-tfield {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.fp-flabel {
+  color: var(--fp-null);
+  font-size: 11px;
+  white-space: nowrap;
+}
+/* 034/П.1: точка статуса в пунктах списков (renderOption): ⬤ согласован
+   (--fp-ok #257a35 на #fff — 4,9:1 ≥ 3:1) / ⬡ черновик (--fp-null — 5,9:1);
+   форма точки различает статус и без цвета (a11y), тултип — со словом.
+   .fp-capopt[data-tip] — тултип пунктов в портальном дропдауне (вне .fp-screen
+   общие правила [data-tip] не достают — дубль блока, см. 671). */
+.fp-dot-s.draft,
+.fp-dot-s.agreed {
+  font-size: 13px;
+  line-height: 1;
+}
+.fp-dot-s.agreed {
+  color: var(--fp-ok);
+}
+.fp-dot-s.draft {
+  color: var(--fp-null);
+}
+.fp-capopt[data-tip] {
+  position: relative;
+}
+.fp-capopt[data-tip]:hover::after,
+.fp-capopt[data-tip]:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #212529;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 400;
+  padding: 6px 10px;
+  border-radius: 6px;
+  white-space: pre-line;
+  width: max-content;
+  max-width: 340px;
+  z-index: 60;
+  pointer-events: none;
+  text-transform: none;
+  letter-spacing: normal;
+}
+/* 034/П.5: «есть план» — точка ● в пункте слепка (#1864ab — 5,5:1 на подсветке
+   --fp-m-blue-bg, 6,1:1 на белом; прецедент .fp-cappn). */
+.fp-dot-p {
+  color: #1864ab;
+  font-size: 12px;
+}
+/* 034/П.1: строка «— новая (чистый лист)» в списке «Версии» — приглушённо. */
+.fp-newopt {
+  color: var(--fp-null);
+}
+/* 034/П.4: маркер несохранённых правок — точка у поля «Версия» (переезд
+   032/П.3): та же предупреждающая геометрия, что .fp-unsaved, но точка без
+   текста (--fp-warn #bf4a08 на #fff — 5,0:1 ≥ 3:1). */
+.fp-unsaved-dot {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 3px;
+  display: inline-flex;
+  line-height: 0;
+}
+.fp-unsaved-dot .dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--fp-warn);
+}
+
 /* 028/П.5: индикатор режима записи — «Корректировка: план №X (слепок N)» /
    «Новый план (слепок N)». Контраст ≥ 4,5:1 (класс граблей 023/024/025):
    текст --fp-ink на светлых фонах (--fp-svc-bg / --fp-calc-bg). */

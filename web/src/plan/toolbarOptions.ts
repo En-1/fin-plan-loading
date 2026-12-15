@@ -24,18 +24,49 @@ export interface CaptureListEntry {
   plan_count: number;
 }
 
-/** «сл.54 · 08.12 · 12 345 стр» — id, дата as_of, число строк (П.3, чек-лист 33). */
+/** «сл.54 · 08.12 · 06:03» — id, дата и ВРЕМЯ as_of (034/П.5: счётчик строк
+ *  из метки убран — «есть план» маркерится точкой в renderOption). */
 export function captureSelectOptions(captures: CaptureListEntry[]): CaptureOption[] {
   return captures.map((c) => {
     const when = `${c.as_of.slice(8, 10)}.${c.as_of.slice(5, 7)}`;
-    const rows = String(c.row_count).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+    const time = c.as_of.length > 10 ? ` · ${c.as_of.slice(11, 16)}` : "";
     return {
       value: String(c.capture_id),
-      label: `сл.${c.capture_id} · ${when} · ${rows} стр`,
+      label: `сл.${c.capture_id} · ${when}${time}`,
       capture_id: c.capture_id,
       plan_count: c.plan_count,
     };
   });
+}
+
+/** 034/П.5 (REQ-5): состав слепок-списка — последний + слепок выбранной
+ *  «Версии» + ЕЩЁ с датой слепка позже даты базиса, итого ≤5. Сервер отдаёт
+ *  5 последних принятых summary: правило вырезает из них исторические (факт
+ *  старше эталона сравнения — «среза факта под этот план уже нет»); последний
+ *  и слепок выбранной версии входят ВСЕГДА (текущий срез витрины обязан быть
+ *  выбираем), фильтр — на кандидатах «ещё»; сравнение — ПО ДАТЕ (дд.мм.гггг),
+ *  время слепка того же дня не отсекается. Слепок версии вне серверной
+ *  пятёрки не показывается (за пределами выдачи — грань записана в заморозке). */
+export function snapshotCaptureList(
+  captures: CaptureListEntry[],
+  opts: { basisAsOf: string | null; versionCaptureId: number | null },
+): CaptureListEntry[] {
+  if (captures.length === 0) return [];
+  const picked: CaptureListEntry[] = [];
+  const has = (c: CaptureListEntry) => picked.some((p) => p.capture_id === c.capture_id);
+  picked.push(captures[0]);
+  const fromVersion =
+    opts.versionCaptureId != null
+      ? captures.find((c) => c.capture_id === opts.versionCaptureId)
+      : undefined;
+  if (fromVersion && !has(fromVersion)) picked.push(fromVersion);
+  for (const c of captures) {
+    if (picked.length >= 5) break;
+    if (has(c)) continue;
+    if (opts.basisAsOf != null && c.as_of.slice(0, 10) <= opts.basisAsOf.slice(0, 10)) continue;
+    picked.push(c);
+  }
+  return picked.slice(0, 5);
 }
 
 /** 028/П.3: мягкий индикатор «есть свежее» — показан НЕпоследний слепок.
@@ -66,23 +97,93 @@ export interface BasisVersionEntry {
   plan_status: string | null;
 }
 
-/** «базис v101 · 20.11 · сл.54 · черновик» (П.4, чек-лист 34): метка
- *  слепка-основы, дата, статус. Статус — только у экранных версий: черновик
- *  (draft) / согласован (agreed); файловые версии заголовка не имеют —
- *  статус не пишется. Дата — as_of ?? loaded_at (файловые as_of несут не все). */
-export function basisSelectOptions(
-  versions: BasisVersionEntry[],
-): { value: string; label: string }[] {
+/** 034/П.1 (REQ-1): точка статуса версии — ⬤ согласован / ⬡ черновик;
+ *  файловые версии (заголовка экранной записи нет) — без точки. ФОРМА точки
+ *  различает статус без опоры на цвет (a11y); контраст точки ≥ 3:1,
+ *  текста ≥ 4,5:1 (токены --fp-*, проверено в screen.css). */
+export const STATUS_DOT = { agreed: "⬤", draft: "⬡" } as const;
+
+/** Слово статуса для тултипа пункта списка (П.1: «tooltip со словом»). */
+export const STATUS_WORD: Record<string, string> = {
+  [PLAN_STATUS_AGREED]: "согласован",
+  [PLAN_STATUS_DRAFT]: "черновик",
+};
+
+export function statusDot(planStatus: string | null): string {
+  if (planStatus === PLAN_STATUS_AGREED) return STATUS_DOT.agreed;
+  if (planStatus === PLAN_STATUS_DRAFT) return STATUS_DOT.draft;
+  return "";
+}
+
+const ddmm = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
+const ddmmyy = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(2, 4)}`;
+
+/** Опция селекта «Базис»/«Версия» (034/П.1, REQ-1): label — СВЁРНУТЫЙ формат
+ *  «vNN · дд.мм ⬤» (точка статуса видна и в свёрнутой метке — бриф); полную
+ *  однострочную строку «vNN · дд.мм.гг · сл.NN» рисует renderOption из
+ *  остальных полей (как слепок .fp-capopt). Дата — as_of ?? loaded_at
+ *  (файловые as_of несут не все). */
+export interface VersionOption {
+  value: string;
+  label: string;
+  load_batch_id: number;
+  when: string;
+  capture_id: number | null;
+  status: string | null;
+  /** «— новая (чистый лист)» (только список «Версии»). */
+  isNew?: boolean;
+}
+
+export function versionSelectOptions(versions: BasisVersionEntry[]): VersionOption[] {
   return versions.map((v) => {
-    const when = (v.as_of ?? v.loaded_at.slice(0, 10)).slice(2, 10).split("-").reverse().join(".");
-    const cap = v.capture_id != null ? ` · сл.${v.capture_id}` : "";
-    const status =
-      v.plan_status === PLAN_STATUS_DRAFT ? " · черновик" : v.plan_status === PLAN_STATUS_AGREED ? " · согласован" : "";
+    const date = v.as_of ?? v.loaded_at.slice(0, 10);
+    const dot = statusDot(v.plan_status);
     return {
       value: String(v.load_batch_id),
-      label: `базис v${v.load_batch_id} · ${when}${cap}${status}`,
+      label: `v${v.load_batch_id} · ${ddmm(date)}${dot ? ` ${dot}` : ""}`,
+      load_batch_id: v.load_batch_id,
+      when: ddmmyy(date),
+      capture_id: v.capture_id,
+      status: v.plan_status,
     };
   });
+}
+
+/** Значение строки «— новая (чистый лист)» (список «Версии», 034/П.1). */
+export const NEW_VERSION_VALUE = "new";
+
+/** Список «Версии» (034/П.1/П.2, REQ-1): «— новая (чистый лист)» ПЕРВОЙ
+ *  строкой, далее рабочие версии выбранного эталона (новые сверху — серверский
+ *  порядок versions_under); если действующая «Версия» НЕ под эталоном
+ *  (stale-переключение на свежую версию ОСИ — она может быть записана под
+ *  чужим эталоном), её опция синтезируется из списка оси, иначе селект
+ *  показал бы пусто. Свёрнутая метка «новой» — «новая» (приглушённо, бриф);
+ *  renderOption развернёт «— новая (чистый лист)». */
+export function versionListOptions(
+  under: BasisVersionEntry[],
+  currentId: number | null,
+  axis: BasisVersionEntry[],
+): VersionOption[] {
+  const options = versionSelectOptions(under);
+  if (
+    currentId != null &&
+    !options.some((o) => o.value === String(currentId)) &&
+    axis.some((v) => v.load_batch_id === currentId)
+  ) {
+    options.push(versionSelectOptions([axis.find((v) => v.load_batch_id === currentId)!])[0]);
+  }
+  return [
+    {
+      value: NEW_VERSION_VALUE,
+      label: "новая",
+      load_batch_id: 0,
+      when: "",
+      capture_id: null,
+      status: null,
+      isNew: true,
+    },
+    ...options,
+  ];
 }
 
 /** Экранная запись выбранной версии (поля BasisVersionItem, нужные кнопке). */

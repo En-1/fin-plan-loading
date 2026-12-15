@@ -40,11 +40,14 @@ import { OrdersTable } from "../plan/OrdersTable";
 import { OutputTable } from "../plan/OutputTable";
 import { PlanToolbar } from "../plan/Toolbar";
 import {
-  basisSelectOptions,
   canApproveDraft,
   captureSelectOptions,
+  NEW_VERSION_VALUE,
   pickUnsavedFormation,
   PLAN_STATUS_AGREED,
+  snapshotCaptureList,
+  versionListOptions,
+  versionSelectOptions,
 } from "../plan/toolbarOptions";
 import type { EditingCell } from "../plan/InputCells";
 import {
@@ -74,7 +77,6 @@ import {
   buildPlanVersionPayload,
   mapSaveOutcome,
   versionBanner,
-  newClientRef,
   applyFreshOperands,
   type FreshOperands,
   type SaveOutcome,
@@ -132,7 +134,7 @@ function SaveFlowBanner({
     return (
       <div className="fp-banner stale">
         <span>
-          ⚠ {message ?? "Слепок-основа или базис сменились: подтверди правки на свежем снимке (черновики живы)."}
+          ⚠ {message ?? "Слепок-основа или версия оси сменились: подтверди правки на свежем снимке (черновики живы)."}
         </span>
         <span className="grow" />
         <Button size="xs" variant="light" onClick={onRefresh}>
@@ -209,8 +211,16 @@ export default function PlanOutputPage() {
   // ── запись входов (П.4, REQ-5): двухшаговый «Сохранить» → POST /declared-inputs/load ──
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveStep, setSaveStep] = useState<1 | 2>(1);
-  /** client_ref пачки: один на попытку записи; повтор POST той же пачки — тем же ключом. */
-  const [clientRef, setClientRef] = useState("");
+  /** 034/П.6: конфликт-nonce — суффикс детерминированного client_ref при
+   *  «Начать новую пачку» (та же пачка, НОВЫЙ ключ); 0 — базовый ключ. */
+  const [refNonce, setRefNonce] = useState(0);
+  /** 034/П.1: «Версия» — рабочая версия под эталоном (родитель записи):
+   *  null — «— новая (чистый лист)». Выбор ручной; дефолт — последняя
+   *  сохранённая под эталоном (см. effectiveVersionId). */
+  const [versionId, setVersionId] = useState<number | null>(null);
+  /** Пользователь трогал селект «Версия» (или stale-ответ его переключил) —
+   *  автодефолт «последняя сохранённая» больше не включается. */
+  const [userPickedVersion, setUserPickedVersion] = useState(false);
   /** Основания шага 2 по id черновика (draft.basis сильнее — заполнен формой ввода). */
   const [basisById, setBasisById] = useState<Record<string, string>>({});
   /** 422 {detail} / сеть — показывается в модали подтверждения. */
@@ -224,7 +234,30 @@ export default function PlanOutputPage() {
   const handleBasisChange = useCallback((id: number | null) => {
     setUserPickedBasis(true); // 028/П.4: ручной выбор приоритетнее автодефолта
     setBasisId(id);
+    // 034/П.1: смена эталона меняет список «Версии» (versions_under нового
+    // базиса) — выбор сбрасывается к дефолту «последняя сохранённая».
+    setUserPickedVersion(false);
+    setVersionId(null);
   }, []);
+
+  /** 034/П.1: выбор «Версии» — ручной; слепок СЛЕДУЕТ за версией («выбор
+   *  версии воспроизводит её входы» — scoped 032: входы читаются парой
+   *  (эталон, слепок), слепок версии и есть её пара). «— новая» слепок не
+   *  трогает (чистый лист — про версию, не про срез факта). */
+  const handleVersionChange = useCallback(
+    (id: number | null) => {
+      setUserPickedVersion(true);
+      setVersionId(id);
+      if (id != null) {
+        const cap =
+          snapshot?.basis.versions_under.find((v) => v.load_batch_id === id)?.capture_id ??
+          snapshot?.basis.versions.find((v) => v.load_batch_id === id)?.capture_id ??
+          null;
+        if (cap != null) setCaptureId(cap);
+      }
+    },
+    [snapshot],
+  );
 
   /** 032/П.3 (REQ-3): переход к несохранённому формированию ОДНИМ кликом —
    *  селекты базиса/слепка на пару индикатора; витрина перечитается (deps
@@ -235,6 +268,10 @@ export default function PlanOutputPage() {
       setUserPickedBasis(true); // явный выбор — автодефолт «последний согласованный» не включается
       setBasisId(f.basis_batch_id);
       setCaptureId(f.capture_id);
+      // 034/П.1: эталон сменился — «Версия» к дефолту (последняя сохранённая
+      // под новым эталоном; несохранённая пара — про выбор, не про версию).
+      setUserPickedVersion(false);
+      setVersionId(null);
       setReloadTick((t) => t + 1); // пара может совпадать с текущими значениями стейта — перечитать принудительно
     },
     [],
@@ -344,6 +381,22 @@ export default function PlanOutputPage() {
     () => (savedWithBasis ? effectiveManual(savedWithBasis, drafts) : null),
     [savedWithBasis, drafts],
   );
+  /** 034/П.1: действующая «Версия» — ручной выбор (versionId) либо дефолт
+   *  «последняя сохранённая» под эталоном (versions_under[0]; нет сохранённых —
+   *  «— новая»). После записи дефолт подхватывает НОВУЮ последнюю (сброс в
+   *  submitSave), после stale — значение ответа (userPickedVersion=true). */
+  const effectiveVersionId = useMemo(() => {
+    if (userPickedVersion) return versionId;
+    return snapshot?.basis.versions_under[0]?.load_batch_id ?? null;
+  }, [userPickedVersion, versionId, snapshot]);
+  /** 034/П.2: родитель записи («поверх чего пишем») — выбранная «Версия»; у
+   *  «— новой» — последняя версия ОСИ (versions[0]): экранная запись несёт
+   *  родителя ВСЕГДА (бриф П.2), stale-409 охраняет именно его. Эталон при
+   *  этом может быть старым согласованным (живой кейс v26/v27 15.12). */
+  const parentForWrite = useMemo(() => {
+    if (effectiveVersionId != null) return effectiveVersionId;
+    return snapshot?.basis.versions[0]?.load_batch_id ?? null;
+  }, [effectiveVersionId, snapshot]);
   /** Витрина БЕЗ черновиков — «до» предпросмотра «Сохранить» (итоги до/после). */
   const vitrineSaved = useMemo(
     () => (model ? computeVitrine(model, EMPTY_DRAFTS, locks, months[ostCut] ?? null) : null),
@@ -359,31 +412,41 @@ export default function PlanOutputPage() {
       savedManual: model.savedManual,
       directionCodeOf: vitrineDirectionCode,
       basisById,
-      clientRef,
+      // 034/П.6: null — ключ ДЕТЕРМИНИРОВАН от операндов и строк пачки: повтор
+      // «Сохранить» без изменений — тот же ключ (200 существующей, дублей
+      // нет); refNonce — конфликт-разворот («Начать новую пачку»).
+      clientRef: null,
+      refNonce,
+      // 034/П.2: строки Р-3 несут родителя записи — основу оси (stale-409).
+      parentBatchId: parentForWrite ?? 0,
     });
-  }, [saveOpen, model, snapshot, drafts, basisById, clientRef]);
+  }, [saveOpen, model, snapshot, drafts, basisById, refNonce, parentForWrite]);
 
   const todayShort = snapshot?.snapshot ? dateShort(snapshot.snapshot.as_of).slice(0, 5) : "";
   const basisLabel = snapshot?.basis.selected ? `v${snapshot.basis.selected.load_batch_id}` : "—";
+  // 034/П.3: родитель записи для диалогов — «Версия» (vNN), поверх которой пишем.
+  const parentLabel = parentForWrite != null ? `v${parentForWrite}` : "—";
   // В8/П.7: дата «Изм от …» стр. 2 — as_of базисной версии; базиса нет — пусто.
   const basisAsOfShort = snapshot?.basis.selected?.as_of
     ? dateShort(snapshot.basis.selected.as_of).slice(0, 5)
     : "";
-  // 028/П.4/П.6: экранная запись выбранной базисной версии (статус/identity/№).
-  const selVersion = useMemo(
-    () =>
-      snapshot?.basis.selected
-        ? snapshot.basis.versions.find(
-            (v) => v.load_batch_id === snapshot.basis.selected?.load_batch_id,
-          ) ?? null
-        : null,
-    [snapshot],
-  );
-  // 028/П.5 (REQ-5, чек-лист 35): режим записи. «Корректировка» — выбранный
-  // слепок совпадает с capture_id-основой выбранного базиса с identity:
+  // 028/П.4/П.6 → 034: экранная запись выбранной «ВЕРСИИ» (статус/identity/№)
+  // — «Согласовать» действует на неё; ищется под эталоном, а после
+  // stale-переключения — как свежая версия оси (выдача versions).
+  const selVersion = useMemo(() => {
+    if (effectiveVersionId == null || !snapshot) return null;
+    return (
+      snapshot.basis.versions_under.find((v) => v.load_batch_id === effectiveVersionId) ??
+      snapshot.basis.versions.find((v) => v.load_batch_id === effectiveVersionId) ??
+      null
+    );
+  }, [snapshot, effectiveVersionId]);
+  // 028/П.5 (REQ-5, чек-лист 35) → 034: режим записи. «Корректировка» —
+  // выбранный слепок совпадает с capture_id-основой выбранной ВЕРСИИ с
+  // identity (строгость v8: слепок ≠ основе выбранной версии → «новый план»):
   // «Сохранить» запишет НОВУЮ ВЕРСИЮ того же плана (plan_identity); иначе —
-  // «Новый план» (identity сгенерирует сервер). Файловый базис без identity —
-  // всегда «новый план».
+  // «Новый план» (identity сгенерирует сервер). «— новая» и файловая версия
+  // (без identity) — всегда «новый план».
   const modeInfo = useMemo(() => {
     const cap = snapshot?.snapshot?.capture_id ?? null;
     if (cap == null) {
@@ -398,10 +461,42 @@ export default function PlanOutputPage() {
     }
     return { isCorrection: false, text: `Новый план (слепок ${cap})`, identity: null };
   }, [snapshot, selVersion]);
-  const captureOptions = useMemo(
-    () => (snapshot ? captureSelectOptions(snapshot.captures) : []),
+  // 034/П.5 (REQ-5): состав слепок-списка — последний + слепок выбранной
+  // «Версии» + ещё (итого ≤5) с датой слепка позже даты базиса (эталона);
+  // дата эталона — as_of ?? loaded_at (файловые as_of несут не все).
+  const captureList = useMemo(
+    () =>
+      snapshot
+        ? snapshotCaptureList(snapshot.captures, {
+            basisAsOf: snapshot.basis.selected
+              ? snapshot.basis.selected.as_of ?? snapshot.basis.selected.loaded_at.slice(0, 10)
+              : null,
+            versionCaptureId: selVersion?.capture_id ?? null,
+          })
+        : [],
+    [snapshot, selVersion],
+  );
+  const captureOptions = useMemo(() => captureSelectOptions(captureList), [captureList]);
+  // 034/П.1: опции «Базиса» — версии планов оси (вкл. черновики).
+  const basisOptions = useMemo(
+    () => (snapshot ? versionSelectOptions(snapshot.basis.versions) : []),
     [snapshot],
   );
+  // 034/П.1: опции «Версии» — «— новая» + версии под эталоном (+действующая
+  // после stale-переключения, синтез из выдачи оси — см. versionListOptions).
+  const versionOptions = useMemo(
+    () =>
+      snapshot
+        ? versionListOptions(
+            snapshot.basis.versions_under,
+            effectiveVersionId,
+            snapshot.basis.versions,
+          )
+        : [],
+    [snapshot, effectiveVersionId],
+  );
+  const versionValue =
+    effectiveVersionId == null ? NEW_VERSION_VALUE : String(effectiveVersionId);
   /** 032/П.3 (REQ-3): несохранённое формирование — ДРУГОЕ, не текущее: на своём
    *  стоим (scoped-выдача 032/П.2 уже показывает его входы), индикатор ведёт к
    *  чужой паре с правками «между планами». Текущее — по факту снимка, не по
@@ -601,7 +696,10 @@ export default function PlanOutputPage() {
 
   const handleSave = useCallback(() => {
     if (draftsN === 0) return;
-    setClientRef(newClientRef()); // uuid на пачку: повтор той же пачки — тем же ключом
+    // 034/П.6: ключ не генерируется — он детерминирован от операндов и строк
+    // (сборка built): повтор той же пачки без изменений — ТОТ ЖЕ ключ
+    // (идемпотентность, 200 существующей записи; дублей нет).
+    setRefNonce(0); // новая попытка — от базового детерминированного ключа
     setSaveStep(1);
     setSaveError(null);
     setSaveOpen(true);
@@ -632,7 +730,11 @@ export default function PlanOutputPage() {
         acceptedBatchId: accepted.batch_id,
         locks,
         ostAssign: months[ostCut] ?? null,
-        clientRef,
+        // 034/П.6: тот же детерминированный ключ, что у пачки — одна отправка,
+        // один client_ref (повтор — 200 обеих записей, дублей нет).
+        clientRef: built.payload.client_ref,
+        // 034/П.2: родитель записи — «Версия» (основа stale-409), не эталон.
+        parentBatchId: parentForWrite,
         // 028/П.5: в режиме корректировки — новая версия ТОГО ЖЕ плана.
         planIdentity: modeInfo.identity,
       });
@@ -666,6 +768,11 @@ export default function PlanOutputPage() {
       setSaveOpen(false);
       setBasisById({});
       setDrafts(EMPTY_DRAFTS);
+      // 034/П.1: записанная версия — новая «последняя сохранённая» под
+      // эталоном: «Версия» возвращается к дефолту (не держится на прежнем
+      // ручном выборе), parentForWrite подхватит её со свежего снимка.
+      setUserPickedVersion(false);
+      setVersionId(null);
       setReloadTick((t) => t + 1);
       return;
     }
@@ -695,11 +802,18 @@ export default function PlanOutputPage() {
    *  (client_ref жив): 409 ничего не записал — повтора с другим телом нет, это
    *  первая запись под этим ключом. */
   const handleStaleConfirm = useCallback(() => {
-    const sel = applyFreshOperands({ basisId, captureId }, staleFresh);
-    if (sel.basisId !== basisId) {
-      setUserPickedBasis(true); // операнд из ответа — явный выбор, автодефолт не мешает
+    // 034/П.2 (REQ-2): применяем fresh_operands — переключаются «ВЕРСИЯ»
+    // (родитель записи: load_batch.id ответа) и слепок; «Базис» (эталон)
+    // НЕ трогается — выбирается руками и навсегда до смены (живой дефект
+    // 15.12: stale молча подменил эталон). Пачка пересоберётся от свежего
+    // снимка: строки Р-3 несут нового родителя, client_ref сменится сам
+    // (состав ключа 034/П.6) — повтор шага 2 уйдёт по свежим операндам без
+    // повторного 409 (цикл разомкнут: Базис v26 остаётся, Версия = v27).
+    const sel = applyFreshOperands({ versionId: effectiveVersionId, captureId }, staleFresh);
+    if (sel.versionId !== effectiveVersionId) {
+      setUserPickedVersion(true); // операнд из ответа — явный выбор, автодефолт не мешает
     }
-    setBasisId(sel.basisId);
+    setVersionId(sel.versionId);
     setCaptureId(sel.captureId);
     setStaleFresh(null); // применено; следующий 409 запишет свои операнды
     setStaleOpen(false);
@@ -708,14 +822,16 @@ export default function PlanOutputPage() {
     setReloadTick((t) => t + 1);
     setSaveStep(2);
     setSaveOpen(true);
-  }, [basisId, captureId, staleFresh]);
+  }, [effectiveVersionId, captureId, staleFresh]);
 
   /** 409 conflict: новая пачка — новый client_ref, шаг 1 заново (черновики живы). */
   const handleConflictRestart = useCallback(() => {
+    // 034/П.6: детерминированный ключ у той же пачки — тот же; конфликт-разворот
+    // суффиксует nonce (НОВЫЙ ключ той же пачки, шаг 1 заново).
     setConflictOpen(false);
     setSaveFlow("idle");
     setSaveMsg(null);
-    setClientRef(newClientRef());
+    setRefNonce((n) => n + 1);
     setSaveError(null);
     setSaveStep(1);
     setSaveOpen(true);
@@ -738,19 +854,20 @@ export default function PlanOutputPage() {
     }
   };
 
-  /** 028/П.6 (REQ-6, чек-лист 36): «Согласовать» — переводит выбранный живой
-   *  черновик в согласованный (после еженедельного совещания). Сервер —
-   *  POST /planning/versions/{id}/approve (идемпотентен, вычищенная — 422);
-   *  строки версии не меняются. После согласования снимок перечитывается:
-   *  статус виден в селекте базиса, дефолт базиса — последний согласованный
-   *  (автовыбор выше — если пользователь не трогал селект). */
+  /** 028/П.6 (REQ-6, чек-лист 36) → 034: «Согласовать» действует на выбранную
+   *  «ВЕРСИЮ» — переводит живой черновик в согласованный (после еженедельного
+   *  совещания). Сервер — POST /planning/versions/{id}/approve (идемпотентен,
+   *  вычищенная — 422); строки версии не меняются. После согласования снимок
+   *  перечитывается: статус виден точкой в селекте «Версии» (и в списке
+   *  «Базиса»), дефолт эталона — последний согласованный (автовыбор выше —
+   *  если пользователь не трогал селект «Базиса»). */
   const handleApprove = useCallback(async () => {
     if (selVersion?.plan_version_id == null) return;
     setApproving(true);
     try {
       const approved = await postPlanVersionApprove(selVersion.plan_version_id);
       notifications.show({
-        message: `План №${approved.version_id} согласован — статус обновится в селекте базиса`,
+        message: `План №${approved.version_id} согласован — статус обновится в селекте «Версии»`,
         color: "gray",
         autoClose: 3000,
       });
@@ -898,8 +1015,11 @@ export default function PlanOutputPage() {
           !loading && <span className="fp-chip">слепок: —</span>
         )}
         {snapshot?.basis.selected && (
-          <span className="fp-chip" data-tip="Базис: оперативный план, последний у батча выгрузки (с выбором версии)">
-            версия плана: {basisLabel}
+          <span
+            className="fp-chip"
+            data-tip="Базис — эталон сравнения: выбранная версия прошлого плана (по умолчанию последний согласованный)"
+          >
+            базис: {basisLabel}
           </span>
         )}
       </Group>
@@ -974,8 +1094,8 @@ export default function PlanOutputPage() {
     );
   }
 
-  const basisOptions = basisSelectOptions(snapshot.basis.versions);
   // Показ селекта — действующая версия из снимка (basisId=null = «последняя»),
+
   // а не пусто: срез честно отражает то, что отрисовано.
   const effectiveBasisId =
     basisId ??
@@ -1016,8 +1136,11 @@ export default function PlanOutputPage() {
           horizon={horizon}
           onHorizonChange={setHorizon}
           basisId={effectiveBasisId}
-          basisVersions={basisOptions}
+          basisOptions={basisOptions}
           onBasisChange={handleBasisChange}
+          versionValue={versionValue}
+          versionOptions={versionOptions}
+          onVersionChange={handleVersionChange}
           unsavedFormation={unsavedFormation}
           onJumpToFormation={handleJumpToFormation}
           captures={captureOptions}
@@ -1122,6 +1245,7 @@ export default function PlanOutputPage() {
           }}
           captureId={snapshot.snapshot.capture_id}
           basisLabel={basisLabel}
+          parentLabel={parentLabel}
           groupNameOf={(code) => model.groupName.get(code) ?? code}
           basisById={basisById}
           onBasisChange={(draftId, value) =>
@@ -1137,9 +1261,9 @@ export default function PlanOutputPage() {
         opened={staleOpen}
         onClose={() => setStaleOpen(false)}
         onConfirm={handleStaleConfirm}
-        message={saveMsg ?? "Базис записи устарел."}
+        message={saveMsg ?? "Версия записи устарела."}
         fresh={staleFresh}
-        current={{ captureId: snapshot.snapshot.capture_id, basisLabel }}
+        current={{ captureId: snapshot.snapshot.capture_id, versionLabel: parentLabel }}
       />
 
       <ConflictDialog

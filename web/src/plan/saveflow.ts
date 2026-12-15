@@ -44,18 +44,23 @@ export interface FreshOperands {
   load_batch?: { id: number; loaded_at: string; param_year: number; param_plan_kind: string } | null;
 }
 
-/** Выбор экрана операндов (селекты базиса/слепка) — вход/выход П.4. */
+/** Выбор экрана операндов (селекты «Версия»/«Слепок») — вход/выход stale-ветки.
+ *  034/П.2: «Базис» (эталон) в выборе НЕ участвует — руками и навсегда до
+ *  смены: stale-диалог не может молча подменить выбранную сущность (живой
+ *  дефект 15.12: запись v28 понесла basis 27 при выбранном v26). */
 export interface ScreenSelection {
-  basisId: number | null;
+  versionId: number | null;
   captureId: number | null;
 }
 
-/** 032/П.4 (REQ-4): применить fresh_operands из 409 к выбору экрана — селекты
- *  базиса/слепка переключаются на ЗНАЧЕНИЯ ОТВЕТА (не на «последнюю»): пачка
- *  пересоберётся от свежего снимка (строки Р-3 и метка пары берутся из него),
- *  повтор шага 2 уйдёт по свежим операндам — цикл 409 разомкнут (кейс
- *  «базис v26/v27 одной оси»: сосед загрузил v27, экран на v26 — 409 свежим
- *  v27, применяем, строки несут v27, запись проходит).
+/** 034/П.2 (наследие 032/П.4): применить fresh_operands из 409 — «ВЕРСИЯ»
+ *  (родитель записи: load_batch.id ответа) и слепок переключаются на
+ *  ЗНАЧЕНИЯ ОТВЕТА; «Базис» (эталон) НЕ трогается — выбирается руками и не
+ *  автопереключается (живой дефект 15.12: stale молча подменил эталон).
+ *  Пачка пересоберётся от свежего снимка: строки Р-3 несут РОДИТЕЛЯ,
+ *  метка пары — эталон; повтор шага 2 уйдёт по свежим операндам — цикл 409
+ *  разомкнут (кейс «базис v26/v27 одной оси»: Базис остаётся v26, Версия
+ *  переключается на v27 — запись проходит без повторного 409).
  *  Чужеродная форма ответа (числа нет) НЕ применяется: витрина перечитается с
  *  прежним выбором — как до 032; сервер при повторе честно вернёт 409 снова. */
 export function applyFreshOperands(
@@ -63,12 +68,12 @@ export function applyFreshOperands(
   fresh: FreshOperands | null,
 ): ScreenSelection {
   if (!fresh || typeof fresh !== "object") return selection;
-  const basis = typeof fresh.load_batch?.id === "number" ? fresh.load_batch.id : null;
+  const version = typeof fresh.load_batch?.id === "number" ? fresh.load_batch.id : null;
   const capture =
     typeof fresh.capture?.capture_id === "number" ? fresh.capture.capture_id : null;
-  if (basis == null && capture == null) return selection;
+  if (version == null && capture == null) return selection;
   return {
-    basisId: basis ?? selection.basisId,
+    versionId: version ?? selection.versionId,
     captureId: capture ?? selection.captureId,
   };
 }
@@ -81,17 +86,72 @@ export function fmtMassG(v: number): string {
   return v.toFixed(3);
 }
 
-/** client_ref пачки — uuid v4. crypto.randomUUID есть только в secure context
- *  (http-инстрасеть — нет): сборка через getRandomValues работает везде. */
-export function newClientRef(): string {
-  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
-  const b = crypto.getRandomValues(new Uint8Array(16));
-  b[6] = (b[6] & 0x0f) | 0x40;
-  b[8] = (b[8] & 0x3f) | 0x80;
-  const hex = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+
+/** Составляющие детерминированного client_ref (034/П.6, backlog 09.12):
+ *  эталон, слепок, РОДИТЕЛЬ, состав строк пачки, комментарий версии. */
+export interface ClientRefComponents {
+  basisBatchId: number;
+  captureId: number;
+  parentBatchId: number | null;
+  rows: DeclaredRowIn[];
+  comment: string | null;
 }
 
+/** 128-битный дедуп-хеш (FNV-1a 64 ×2): синхронный и доступен вне secure
+ *  context — crypto.subtle на http-интрасети нет (как randomUUID у uuid-ключа).
+ *  Двух независимых 64-битных хешей достаточно: объём отправок мал, коллизия
+ *  означала бы ложный «идемпотентный повтор» ЧУЖОГО тела (теоретически). */
+function fnv1a64(parts: string[]): bigint {
+  let h = 0xcbf29ce484222325n;
+  for (const part of parts) {
+    for (let i = 0; i < part.length; i++) {
+      h ^= BigInt(part.charCodeAt(i));
+      h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+    }
+    h ^= 0x1fn;
+    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return h;
+}
+
+/** Детерминированный client_ref (034/П.6): «Сохранить» без изменений —
+ *  ТОТ ЖЕ ключ → сервер _resolve_existing отдаёт существующие записи (200,
+ *  дублей нет, живой дефект 09.12 v1/v2 за 24 сек); изменение любой
+ *  составляющей → новый ключ → новая запись. Строки сортируются по полному
+ *  ключу: порядок сборки пачки не меняет ключа (детерминизм). */
+export function deterministicClientRef(c: ClientRefComponents): string {
+  const rows = [...c.rows].sort((a, b) =>
+    [a.period, a.request_period, a.direction_code, a.analytic_group_code].join("|") <
+    [b.period, b.request_period, b.direction_code, b.analytic_group_code].join("|")
+      ? -1
+      : 1,
+  );
+  const parts = [
+    "scr",
+    String(c.basisBatchId),
+    String(c.captureId),
+    c.parentBatchId == null ? "-" : String(c.parentBatchId),
+    c.comment ?? "-",
+    ...rows.map((r) =>
+      [
+        r.period,
+        r.request_period,
+        r.direction_code,
+        r.analytic_group_code,
+        r.mass_g,
+        r.external_ref,
+      ].join("|"),
+    ),
+  ];
+  const a = fnv1a64(parts).toString(16).padStart(16, "0");
+  const b = fnv1a64([...parts].reverse()).toString(16).padStart(16, "0");
+  return `scr-${a}${b}`.slice(0, 64);
+}
+
+/** 034/П.6: комментарий версии — СТАБИЛЕН: он в составе детерминированного
+ *  client_ref, а номер принятой пачки известен только после первой записи —
+ *  с номером повтор без изменений менял бы ключ и плодил бы дубли (09.12). */
+export const VERSION_COMMENT = "Версия из экрана после входов";
 /** Русская плюрализация числа строк баннера: 1 строка / 2 строки / 5 строк. */
 export function ruPlural(n: number, one: string, few: string, many: string): string {
   const mod10 = n % 10;
@@ -127,15 +187,27 @@ export interface SaveRowInfo {
 
 export interface BuildBatchArgs {
   drafts: Drafts;
-  /** Снимок операндов: capture_id, load_batch_id базиса и сохранённые переносы. */
+  /** Снимок операндов: capture_id, эталон (basis.selected) и сохранённые переносы. */
   snapshot: ReleasePlanSnapshot;
+  /** 034/П.2: родитель записи — версия оси, поверх которой пишем; строки Р-3
+   *  несут ЕГО (stale-проверка строк 019 — по основе записи; метка пары пачки
+   *  остаётся ЭТАЛОНОМ — scoped-семантика 032 не меняется). */
+  parentBatchId: number;
   /** Сохранённые declared-входы (снимок) — «было» предпросмотра. */
   savedManual: ManualInputs;
   /** Имя направления витрины → код dict_plan_direction (model.vitrineDirectionCode). */
   directionCodeOf: (vitrineName: string) => string | null;
   /** Основания шага 2 по id черновика (draft.basis сильнее). */
   basisById: Record<string, string>;
-  clientRef: string;
+  /** 034/П.6 (REQ-6): null — ключ ДЕТЕРМИНИРОВАН от операндов и строк пачки
+   *  (эталон, слепок, родитель, состав строк, комментарий версии): повторное
+   *  «Сохранить» без изменений даёт ТОТ ЖЕ ключ → сервер _resolve_existing
+   *  возвращает существующие записи (200, дублей нет — живой дефект 09.12).
+   *  Строка — явный ключ (тесты, не-экранные вызывающие). */
+  clientRef: string | null;
+  /** 034/П.6: конфликт-разворот («Начать новую пачку») — та же пачка с НОВЫМ
+   *  ключом: nonce суффиксуется к детерминированному ключу. */
+  refNonce?: number;
 }
 
 export type BuiltBatch =
@@ -153,8 +225,7 @@ const basisOf = (d: { id: string; basis?: string }, map: Record<string, string>)
 /** Собрать пачку DeclaredRowIn из черновиков: развязка дублей ключа — черновик
  *  замещает откат того же ключа; порядок строк: корректировки, откаты, переносы. */
 export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
-  const { drafts, snapshot, savedManual, directionCodeOf, basisById, clientRef } = args;
-  if (!clientRef) return { ok: false, error: "пачка без client_ref" };
+  const { drafts, snapshot, savedManual, directionCodeOf, basisById, clientRef, parentBatchId, refNonce = 0 } = args;
   const cap = snapshot.snapshot;
   if (!cap) return { ok: false, error: "слепок-основа не сформирован — запись входов невозможна" };
   const basisSel = snapshot.basis.selected;
@@ -166,6 +237,11 @@ export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
       error:
         "Базис не создан: скачайте шаблон с меткой текущего слепка и загрузите план — после этого правки можно сохранять",
     };
+  }
+  if (!parentBatchId) {
+    // 034/П.2: экранные записи несут родителя ВСЕГДА (бриф). Эталон приходит из
+    // выдачи версий оси — «оси нет» здесь невозможно, guard — защита типов.
+    return { ok: false, error: "нет версии-родителя — запись поверх оси невозможна" };
   }
 
   // Код направления и батч сохранённого переноса полного ключа: правка/откат
@@ -232,7 +308,7 @@ export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
         mass_g: fmtMassG(d.value),
         origin: "manual",
         capture_id: cap.capture_id,
-        load_batch_id: basisSel.load_batch_id,
+        load_batch_id: parentBatchId,
         external_ref: basis,
       },
     );
@@ -270,7 +346,7 @@ export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
         mass_g: "0.000",
         origin: "manual",
         capture_id: cap.capture_id,
-        load_batch_id: basisSel.load_batch_id,
+        load_batch_id: parentBatchId,
         external_ref: basis,
       },
     );
@@ -311,7 +387,7 @@ export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
         mass_g: fmtMassG(t.mass),
         origin: "manual",
         capture_id: cap.capture_id,
-        load_batch_id: basisSel.load_batch_id,
+        load_batch_id: parentBatchId,
         external_ref: external,
       },
     );
@@ -320,12 +396,29 @@ export function buildDeclaredBatch(args: BuildBatchArgs): BuiltBatch {
   if (payloadRows.length === 0) {
     return { ok: false, error: "пачка пуста — нечего записывать" };
   }
-  // 032/П.1 (REQ-1): метка формирования — пара (базис, слепок) операндов записи.
+  // 032/П.1 (REQ-1): метка формирования — пара (ЭТАЛОН, слепок) экрана.
   // cap/basisSel выше не-null (иначе сборка отказала) — пара всегда полная:
   // полуметка с экрана невозможна, серверное 422 «пришли обе или ни одной» —
-  // защита других клиентов. Значения те же, что строкам Р-3: контекст сессии.
+  // защита других клиентов. 034/П.2: метка остаётся ЭТАЛОНОМ (scoped-выдача
+  // 032 не меняется); строки Р-3 выше несут РОДИТЕЛЯ записи — основу оси
+  // (stale-проверка строк 019 охраняет «поверх чего пишем», не эталон).
+  // 034/П.6 (REQ-6): ключ отправки — детерминированный от (эталон, слепок,
+  // родитель, состав строк, комментарий версии): повторное «Сохранить» без
+  // изменений даёт ТОТ ЖЕ ключ → 200 существующей записи, дубля нет; смена
+  // любой составляющей (в т.ч. stale-переключение родителя из 409) — новый
+  // ключ (серверный цикл 034 ждёт именно новый ключ при новом родителе).
+  // refNonce — суффикс конфликт-разворота: та же пачка, новый ключ.
+  const ref =
+    (clientRef ??
+      deterministicClientRef({
+        basisBatchId: basisSel.load_batch_id,
+        captureId: cap.capture_id,
+        parentBatchId,
+        rows: payloadRows,
+        comment: VERSION_COMMENT,
+      })) + (refNonce > 0 ? `-n${refNonce}` : "");
   const payload: DeclaredLoadPayload = {
-    client_ref: clientRef,
+    client_ref: ref,
     rows: payloadRows,
     basis_batch_id: basisSel.load_batch_id,
     capture_id: cap.capture_id,
@@ -416,6 +509,9 @@ export interface BuildPlanVersionArgs {
   ostAssign: string | null;
   /** Ключ отправки — тот же, что у пачки: одна отправка, один client_ref. */
   clientRef: string;
+  /** 034/П.2: родитель записи — версия оси, поверх которой пишем (основа
+   *  stale-409); экранные записи несут всегда. */
+  parentBatchId: number | null;
   /** 028/П.5 (REQ-5): identity корректируемого плана — запись в режиме
    *  «Корректировка: план №X (слепок N)» создаёт НОВУЮ ВЕРСИЮ того же плана.
    *  null — «Новый план»: identity сгенерирует сервер (как до 028). Режим
@@ -436,7 +532,7 @@ export type BuiltPlanVersion =
  * ТОГО ЖЕ плана (слепок = основе выбранного базиса, статус роли не играет).
  */
 export function buildPlanVersionPayload(args: BuildPlanVersionArgs): BuiltPlanVersion {
-  const { snapshot, acceptedBatchId, locks, ostAssign, clientRef, planIdentity } = args;
+  const { snapshot, acceptedBatchId, locks, ostAssign, clientRef, planIdentity, parentBatchId } = args;
   if (!clientRef) return { ok: false, error: "версия без client_ref" };
   const cap = snapshot.snapshot;
   if (!cap) return { ok: false, error: "слепок-основа не сформирован — запись версии невозможна" };
@@ -458,6 +554,7 @@ export function buildPlanVersionPayload(args: BuildPlanVersionArgs): BuiltPlanVe
       client_ref: clientRef,
       capture_id: cap.capture_id,
       basis_batch_id: snapshot.basis.selected?.load_batch_id ?? null,
+      parent_batch_id: parentBatchId,
       declared_batch_ids: [...batchIds].sort((a, b) => a - b),
       months: [...months],
       locks: [...locks],
@@ -465,7 +562,10 @@ export function buildPlanVersionPayload(args: BuildPlanVersionArgs): BuiltPlanVe
       // 028/П.5: пустая строка — NULL, не «»: сервер ждёт identity либо NULL,
       // «» слала бы невалидный ключ (канон БД — NULL/строка).
       plan_identity: planIdentity || null,
-      comment: `Версия из экрана после входов: пачка #${acceptedBatchId}`,
+      // 034/П.6: комментарий СТАБИЛЕН (без #пачки): client_ref детерминирован от
+      // него, а номер пачки известен только после первой записи — с номером
+      // повтор без изменений менял бы ключ и плодил бы дубли (дефект 09.12).
+      comment: VERSION_COMMENT,
     },
   };
 }

@@ -205,20 +205,26 @@ async def check_fresh_capture(session: AsyncSession, capture: CaptureBatch) -> N
         )
 
 
-async def check_fresh_load_batch(session: AsyncSession, basis: LoadBatch) -> None:
+async def check_fresh_load_batch(session: AsyncSession, origin: LoadBatch) -> None:
     """Свежая успешная версия той же оси планирования → stale; планы другой оси
-    (годовой против оперативного) свежесть не меняют. Сам базис исключён из запроса
-    (id != basis.id): «свежая версия» — по определению ДРУГОЙ батч; на живом контуре
-    (приёмка 027, ось 2027/Оперативный, батч 19) хранимый loaded_at из-за округления
-    точности СУБД оказывался больше связываемого параметра, и базис конкурировал сам
-    с собой, навсегда блокируя запись («базис 19 устарел: свежая версия 19»)."""
+    (годовой против оперативного) свежесть не меняют. Сама основа исключена из
+    запроса (id != origin.id): «свежая версия» — по определению ДРУГОЙ батч; на
+    живом контуре (приёмка 027, ось 2027/Оперативный, батч 19) хранимый loaded_at
+    из-за округления точности СУБД оказывался больше связываемого параметра, и
+    основа конкурировала сама с собой, навсегда блокируя запись
+    («основа 19 устарела: свежая версия 19»).
+
+    034/П.2: callers этой проверки — ОСНОВА записи, не эталон сравнения:
+    у записи версии это родитель (`parent_batch_id`, «поверх чего пишем»), у
+    пачки declared — батчи-основы строк (Р-3). Терминология 034/П.3: слово
+    «базис» — только про эталон сравнения, которого тут нет."""
     fresher = await session.execute(
         select(LoadBatch)
         .where(
-            LoadBatch.param_year == basis.param_year,
-            LoadBatch.param_plan_kind == basis.param_plan_kind,
-            LoadBatch.id != basis.id,
-            LoadBatch.loaded_at > basis.loaded_at,
+            LoadBatch.param_year == origin.param_year,
+            LoadBatch.param_plan_kind == origin.param_plan_kind,
+            LoadBatch.id != origin.id,
+            LoadBatch.loaded_at > origin.loaded_at,
             LoadBatch.status == PLAN_STATUS_SUCCEEDED,
         )
         .order_by(LoadBatch.loaded_at.desc())
@@ -227,9 +233,9 @@ async def check_fresh_load_batch(session: AsyncSession, basis: LoadBatch) -> Non
     fresh = fresher.scalar_one_or_none()
     if fresh is not None:
         raise DeclaredStaleBasisError(
-            f"базис load_batch_id={basis.id} устарел: есть свежая версия"
-            f" load_batch.id={fresh.id} той же оси ({basis.param_year},"
-            f" {basis.param_plan_kind})",
+            f"версия-основа load_batch_id={origin.id} устарела: есть свежая версия"
+            f" load_batch.id={fresh.id} той же оси ({origin.param_year},"
+            f" {origin.param_plan_kind})",
             fresh_capture=None,
             fresh_load_batch={
                 "id": fresh.id,

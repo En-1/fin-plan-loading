@@ -53,6 +53,14 @@ class PlanVersionPayload(BaseModel):
     basis_batch_id: int | None = Field(
         default=None, ge=1, description="Базис версии; NULL — ГФП-фолбэк «План прошлый»"
     )
+    parent_batch_id: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Родитель записи (034): версия оси, поверх которой пишем — основа"
+            " stale-409; NULL — без stale-защиты оси"
+        ),
+    )
     declared_batch_ids: list[int] = Field(
         default_factory=list,
         description="Набор входов версии (батчи declared-регистра); может быть пуст",

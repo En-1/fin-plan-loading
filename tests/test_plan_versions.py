@@ -151,6 +151,7 @@ def _body(world: dict, **overrides) -> dict:
         "client_ref": "pv-1",
         "capture_id": world["capture_id"],
         "basis_batch_id": 100,
+        "parent_batch_id": 100,
         "declared_batch_ids": [world["corr_batch"], world["trf_batch"]],
         "months": ["2026-12-01", "2027-01-01", "2027-02-01"],
         "locks": [False, True, True],
@@ -479,7 +480,11 @@ async def test_stale_capture_409(
 async def test_stale_basis_409(
     world, planning_client, auth_headers, planning_sessionmaker
 ) -> None:
-    """Свежая успешная версия той же оси → 409 stale_basis с fresh_operands.load_batch."""
+    """Свежая успешная версия той же оси → 409 stale_basis с fresh_operands.load_batch.
+
+034/П.2: охраняется РОДИТЕЛЬ записи (основа «поверх чего пишем»), не эталон:
+эталон сравнения выбирается руками и может быть старым согласованным планом
+(кейс v26/v27). Родитель мира — 100; 101 — свежая версия той же оси."""
     async with planning_sessionmaker() as session:
         session.add(
             LoadBatch(
@@ -516,6 +521,113 @@ async def test_stale_basis_409(
     detail = response.json()["detail"]
     assert detail["code"] == "stale_basis"
     assert detail["fresh_operands"]["load_batch"]["id"] == 101
+
+
+async def test_old_basis_with_fresh_parent_writes(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """034/П.2: охраняется РОДИТЕЛЬ (основа записи), не эталон — выбранный
+    руками согласованный базис не обязан быть последней версией оси (живой кейс
+    15.12: эталон v26 при свежем v27). Эталон 100 + родитель 101 (свежий) —
+    запись проходит без 409: разведение понятий, stale-409 — только про основу."""
+    async with planning_sessionmaker() as session:
+        session.add(
+            LoadBatch(
+                id=101,
+                loaded_at=datetime(2026, 11, 25, 8, 0),
+                loaded_by="op@karatov.co",
+                source_file="parent.xlsx",
+                param_year=2027,
+                param_plan_kind="Оперативный",
+                as_of=date(2026, 11, 25),
+                row_count=1,
+                status="succeeded",
+                capture_id=world["capture_id"],
+            )
+        )
+        await session.commit()
+
+    response = await planning_client.post(
+        VERSIONS_URL,
+        headers=auth_headers,
+        json=_body(world, client_ref="pv-fresh-parent", parent_batch_id=101),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["created"] is True
+
+
+async def test_stale_cycle_fresh_parent_passes_without_second_409(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """Тест цикла 034/П.2 (обязателен брифом): родитель 100, свежая версия оси
+    101 → 409 с fresh_operands.load_batch=101 («Обновить Версию и
+    переподтвердить» применяет её как НОВОГО РОДИТЕЛЯ) → повтор с parent=101 и
+    НОВЫМ client_ref (тело изменилось — состав ключа 034/П.6) проходит без
+    повторного 409. Цикл разомкнут на стороне сервера."""
+    async with planning_sessionmaker() as session:
+        session.add(
+            LoadBatch(
+                id=101,
+                loaded_at=datetime(2026, 11, 25, 8, 0),
+                loaded_by="op@karatov.co",
+                source_file="fresh.xlsx",
+                param_year=2027,
+                param_plan_kind="Оперативный",
+                as_of=date(2026, 11, 25),
+                row_count=1,
+                status="succeeded",
+                capture_id=world["capture_id"],
+            )
+        )
+        await session.commit()
+
+    first = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world, client_ref="pv-cycle-1")
+    )
+    assert first.status_code == 409, first.text
+    fresh = first.json()["detail"]["fresh_operands"]
+    assert fresh["load_batch"]["id"] == 101
+
+    second = await planning_client.post(
+        VERSIONS_URL,
+        headers=auth_headers,
+        json=_body(
+            world,
+            client_ref="pv-cycle-2",
+            parent_batch_id=fresh["load_batch"]["id"],
+        ),
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["created"] is True
+
+
+async def test_rejects_missing_parent(world, planning_client, auth_headers) -> None:
+    """Родитель записи — существующая версия плана (валидация на приёме, 422)."""
+    response = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world, parent_batch_id=999999)
+    )
+    assert response.status_code == 422
+    assert "версии плана не существует" in response.json()["detail"]
+
+
+async def test_same_client_ref_different_parent_conflicts(
+    world, planning_client, auth_headers
+) -> None:
+    """Родитель — часть тела: тот же ключ отправки с ДРУГОЙ основой — 409
+    client_ref_conflict (не тихая подмена записи поверх другой версии оси)."""
+    first = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world, client_ref="pv-parent-1")
+    )
+    assert first.status_code == 200, first.text
+
+    second = await planning_client.post(
+        VERSIONS_URL,
+        headers=auth_headers,
+        json=_body(world, client_ref="pv-parent-1", parent_batch_id=None),
+    )
+    assert second.status_code == 409, second.text
+    detail = second.json()["detail"]
+    assert detail["code"] == "client_ref_conflict"
 
 
 # --- валидация формы и содержимого (422) -----------------------------------------------

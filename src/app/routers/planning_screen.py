@@ -75,6 +75,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import CurrentUser, RequiredUser
 from app.capture.models import GRAIN_SUMMARY, STATUS_ACCEPTED
 from app.capture.queries import rows_are_hidden
+from app.planning.screen_version import STATUS_AGREED as STATUS_PLAN_AGREED
 from app.planning.vitrine import (
     CHANNEL_TO_DIRECTION,
     DIRECTION_REFERENCE,
@@ -154,6 +155,9 @@ def _version_to_jsonable(
     entry["plan_status"] = version.status if version else None
     entry["plan_identity"] = version.plan_identity if version else None
     entry["plan_comment"] = version.comment if version else None
+    # 034/П.2: эталон версии — списки «версии под базисом» строятся по нему
+    # (фронт и сервер сходятся на одном поле; файловые версии — NULL).
+    entry["basis_batch_id"] = version.basis_batch_id if version else None
     return entry
 
 
@@ -619,6 +623,51 @@ async def _basis_versions(
     )
 
 
+async def _versions_under(
+    session: AsyncSession, selected: LoadBatch | None
+) -> list[tuple[LoadBatch, PlanVersion]]:
+    """Рабочие версии ПОД выбранным эталоном (034/П.2): `basis_batch_id` = ему.
+
+    Это список селекта «Версия» (плюс строка «— новая» на фронте): дефолт —
+    последняя сохранённая, сюда переключает stale-диалог. Заголовок обязателен
+    (только экранные записи несут эталон), строки живы (вычищенная версия
+    неполна — канон planning.queries). Свежие сверху, лимит паритетен
+    `BASIS_VERSIONS_LIMIT`.
+    """
+    if selected is None:
+        return []
+    return list(
+        (
+            await session.execute(
+                select(LoadBatch, PlanVersion)
+                .join(PlanVersion, PlanVersion.load_batch_id == LoadBatch.id)
+                .where(
+                    PlanVersion.basis_batch_id == selected.id,
+                    LoadBatch.rows_purged_at.is_(None),
+                )
+                .order_by(LoadBatch.loaded_at.desc(), LoadBatch.id.desc())
+                .limit(BASIS_VERSIONS_LIMIT)
+            )
+        )
+        .all()
+    )
+
+
+async def _latest_agreed(versions: list[tuple[LoadBatch, PlanVersion | None]]) -> LoadBatch | None:
+    """Дефолт эталона (034/П.1): последний СОГЛАСОВАННЫЙ из выдачи версий.
+
+    Эталон сравнения — согласованное прошлое: свежие черновики соседей его не
+    сдвигают. Ищем в пределах списка `versions` (топ-5 выдачи — за границей
+    списка эталон не показывался бы селекту; живой контур: v26 в пределах
+    топ-5, границы записаны в заморозке 034). Согласованных нет — свежая
+    версия (прежнее поведение: ранний контур без согласований).
+    """
+    for batch, version in versions:
+        if version is not None and version.status == STATUS_PLAN_AGREED:
+            return batch
+    return versions[0][0] if versions else None
+
+
 @router.get("/release-plan", response_model=None)
 async def release_plan(
     _user: CurrentUser = RequiredUser,
@@ -673,7 +722,9 @@ async def release_plan(
         facts = await _fact_sums(session, snapshot.capture_id, window)
 
     versions = await _basis_versions(session)
-    selected: LoadBatch | None = versions[0][0] if versions else None
+    # 034/П.1: дефолт эталона — последний согласованный (не просто свежий):
+    # сравнивают с утверждённым прошлым, черновики соседей его не сдвигают.
+    selected: LoadBatch | None = await _latest_agreed(versions)
     if basis_batch_id is not None:
         found = (
             (
@@ -743,6 +794,7 @@ async def release_plan(
 
     captures = await _capture_list(session)
     unsaved_formations = await _unsaved_formations(session)
+    versions_under = await _versions_under(session, selected)
 
     return {
         "snapshot": (
@@ -760,6 +812,11 @@ async def release_plan(
         "basis": {
             "selected": None if selected is None else _batch_to_jsonable(selected),
             "versions": [_version_to_jsonable(batch, version) for batch, version in versions],
+            # 034/П.2: рабочие версии под эталоном — список селекта «Версия».
+            "versions_under": [
+                _version_to_jsonable(batch, version)
+                for batch, version in versions_under
+            ],
         },
         "annual_batches": [
             _batch_to_jsonable(batch) for batch in annual_batches

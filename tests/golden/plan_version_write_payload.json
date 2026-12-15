@@ -96,6 +96,7 @@
     "client_ref": "golden-pv-1",
     "capture_id": 77,
     "basis_batch_id": 500,
+    "parent_batch_id": 499,
     "plan_identity": "identity-golden",
     "status": "draft",
     "comment": "эталон записи версии из экрана",

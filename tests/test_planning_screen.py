@@ -368,7 +368,7 @@ async def test_empty_state_is_absence_not_zeros(planning_client, auth_headers) -
     assert body["transfers"] == []
     assert body["basis_plan"] == []
     assert body["annual_plan"] == []
-    assert body["basis"] == {"selected": None, "versions": []}
+    assert body["basis"] == {"selected": None, "versions": [], "versions_under": []}
     assert body["annual_batches"] == []
     assert body["window"] == ["2026-12-01", "2027-01-01", "2027-02-01"]
     # Справочники живут и без данных: группы — весь словарь, металл — от имени.
@@ -521,6 +521,12 @@ async def test_basis_versions_and_default_selection(screen, planning_client, aut
     assert body["basis"]["selected"]["capture_id"] == screen["new_capture_id"]
     assert body["basis"]["selected"]["param_plan_kind"] == "Оперативный"
 
+    # 034/П.2: файловые версии заголовка не имеют — эталон NULL; версий с
+    # заголовком в мире нет → «версии под базисом» пусты (селект «Версия»
+    # покажет только «— новая (чистый лист)»).
+    assert all(item["basis_batch_id"] is None for item in body["basis"]["versions"])
+    assert body["basis"]["versions_under"] == []
+
     # План базиса: NULL-масса не операнд («План оборачиваемости»-строка), 2 знака.
     plans = _plan_index(body, "basis_plan")
     assert plans == {
@@ -537,6 +543,58 @@ async def test_explicit_basis_batch_selects_older_version(screen, planning_clien
         ("ВЭД", "00001", "2026-12-01"): "111.11",
         ("ВЭД", "00001", "2027-01-01"): "55.55",
     }
+
+
+async def test_default_basis_prefers_latest_agreed(
+    screen, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """034/П.1: дефолт эталона — последний СОГЛАСОВАННЫЙ, не свежая версия:
+    сравнивают с утверждённым прошлым; свежие черновики соседей (кейс живой
+    проверки 15.12: v27 поверх согласованного v26) дефолт не сдвигают.
+    Согласованных нет — прежнее поведение (свежая версия)."""
+    # 103 — свежий ЧЕРНОВИК поверх 101 (старше нет согласованных — дефолт 103?).
+    async with planning_sessionmaker() as session:
+        session.add_all(
+            [
+                _batch(
+                    103,
+                    kind="Оперативный",
+                    loaded_at=datetime(2026, 11, 27, 8, 0),
+                    capture_id=screen["new_capture_id"],
+                ),
+                PlanVersion(
+                    id=2,
+                    load_batch_id=103,
+                    client_ref="scr-draft-103",
+                    capture_id=screen["new_capture_id"],
+                    basis_batch_id=101,
+                    parent_batch_id=101,
+                    plan_identity="identity-103",
+                    status="draft",
+                    created_by="user@karatov.co",
+                    created_at=datetime(2026, 11, 27, 9, 0),
+                ),
+                PlanVersion(
+                    id=3,
+                    load_batch_id=101,
+                    client_ref="scr-agreed-101",
+                    capture_id=screen["new_capture_id"],
+                    basis_batch_id=100,
+                    parent_batch_id=100,
+                    plan_identity="identity-101",
+                    status="agreed",
+                    created_by="user@karatov.co",
+                    created_at=datetime(2026, 11, 20, 9, 0),
+                ),
+            ]
+        )
+        await session.commit()
+
+    body = await _get(planning_client, auth_headers)
+    # Свежий черновик 103 не сдвинул дефолт: эталон — согласованный 101.
+    assert body["basis"]["selected"]["load_batch_id"] == 101
+    # Рабочие версии под согласованным эталоном 101 — черновик 103.
+    assert [item["load_batch_id"] for item in body["basis"]["versions_under"]] == [103]
 
 
 async def test_explicit_purged_basis_keeps_metadata_but_no_rows(
@@ -847,6 +905,20 @@ async def test_version_basis_carries_its_recorded_inputs(
         "11.000",
         "22.000",
     ]
+    # 034/П.2: экранные версии несут эталон — версия 300 «под базисом 100»:
+    # список селекта «Версия» при ЭТАЛОНЕ 100 (свёртка «рабочих версий под
+    # базисом»); дефолт-эталон 300 (свежая, согласованных нет) — под ним пусто.
+    body = await _get(planning_client, auth_headers)
+    assert body["basis"]["versions_under"] == []
+    body = await _get(planning_client, auth_headers, basis_batch_id=100)
+    under = body["basis"]["versions_under"]
+    assert [item["load_batch_id"] for item in under] == [300]
+    assert under[0]["basis_batch_id"] == 100
+    assert under[0]["plan_status"] == "draft"
+    with_basis = [
+        item for item in body["basis"]["versions"] if item["load_batch_id"] == 300
+    ]
+    assert with_basis[0]["basis_batch_id"] == 100
     # Запись версии зафиксировала пачки пары — индикатор пары (100, new) погас.
     assert {"basis_batch_id": 100, "capture_id": new_id} not in (
         body["unsaved_formations"]

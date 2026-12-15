@@ -45,6 +45,7 @@ DOCUMENT = {
     "client_ref": "golden-pv-1",
     "capture_id": 77,
     "basis_batch_id": 500,
+    "parent_batch_id": 499,
     "declared_batch_ids": [9, 12],
     "months": ["2026-12-01", "2027-01-01", "2027-02-01"],
     "locks": [False, True, True],
@@ -192,7 +193,9 @@ def test_golden_payload_carries_hand_computed_screen() -> None:
         ("2027-01-01", "00002"): ("-20.00", "-10.00", "-10.00"),
         ("2027-02-01", "00002"): ("10.00", "10.00", "0.00"),
     }
-    # Заголовок: черновик, операнды-ссылки, набор входов.
+    # Заголовок: черновик, операнды-ссылки (эталон + родитель 034/П.2), набор входов.
+    # parent_batch_id в эталоне с 034: «поверх чего пишем» — NULL допустим,
+    # экранные записи несут всегда (здесь 499 — свежая версия оси).
     assert actual["version"]["status"] == "draft"
     assert actual["version"]["plan_identity"] == IDENTITY
     assert actual["inputs"] == [{"declared_batch_id": 9}, {"declared_batch_id": 12}]

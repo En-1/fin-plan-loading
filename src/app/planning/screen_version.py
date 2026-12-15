@@ -142,6 +142,9 @@ class PlanVersionBody:
     ost_assign: date | None
     plan_identity: str | None
     comment: str | None
+    #: Родитель записи (034/П.2): «поверх чего пишем» — основа stale-409 оси.
+    #: Экранные записи несут всегда; NULL — запись без stale-защиты оси.
+    parent_batch_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,6 +328,9 @@ def parse_plan_version_body(document: Any) -> PlanVersionBody:
         document.get("plan_identity"), "plan_identity", IDENTITY_MAX
     )
     comment = _parse_text(document.get("comment"), "comment", COMMENT_MAX)
+    parent_batch_id: int | None = None
+    if document.get("parent_batch_id") is not None:
+        parent_batch_id = _parse_id(document.get("parent_batch_id"), "parent_batch_id")
 
     return PlanVersionBody(
         client_ref=client_ref,
@@ -336,6 +342,7 @@ def parse_plan_version_body(document: Any) -> PlanVersionBody:
         ost_assign=ost_assign,
         plan_identity=plan_identity,
         comment=comment,
+        parent_batch_id=parent_batch_id,
     )
 
 
@@ -579,8 +586,13 @@ async def load_operands(
 
     if check_fresh:
         await check_fresh_capture(session, capture)
-        if basis is not None:
-            await check_fresh_load_batch(session, basis)
+        # 034/П.2: stale-защита оси — по РОДИТЕЛЮ записи («поверх чего пишем»),
+        # не по эталону: эталон сравнения выбирается руками и не обязан быть
+        # последней версией оси (кейс v26: согласованный эталон при свежем v27).
+        # NULL-родитель — без защиты оси (экранные записи несут всегда).
+        if body.parent_batch_id is not None:
+            parent = await load_load_batch(session, body.parent_batch_id)
+            await check_fresh_load_batch(session, parent)
 
     # Строки заказов: пары (направление × группа) из фактов ∪ плана ∪ входов — тот же
     # состав пар, что строит витрина (`model.ts`). Порядок пар сортирован: ответ и
@@ -757,6 +769,9 @@ def build_plan_version_payload(
             "client_ref": body.client_ref,
             "capture_id": body.capture_id,
             "basis_batch_id": body.basis_batch_id,
+            # 034/П.2: родитель записи — техническая основа (stale-оси);
+            # экранные записи несут всегда, NULL — «основа не фиксируется».
+            "parent_batch_id": body.parent_batch_id,
             "plan_identity": plan_identity,
             "status": STATUS_DRAFT,
             "comment": body.comment,
@@ -880,6 +895,9 @@ async def _resolve_existing(
     same_header = (
         version.capture_id == body.capture_id
         and version.basis_batch_id == body.basis_batch_id
+        # 034/П.2: родитель — часть заголовка: ключ отправки детерминирован от
+        # него (034/П.6), повтор обязан совпасть и по основе записи.
+        and version.parent_batch_id == body.parent_batch_id
         and (body.plan_identity is None or version.plan_identity == body.plan_identity)
         and version.comment == body.comment
     )

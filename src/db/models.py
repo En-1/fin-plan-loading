@@ -1203,10 +1203,20 @@ class PlanVersion(Base):
         ForeignKey("capture_batch.capture_id", name="fk_plan_version_capture"),
         nullable=False,
     )
-    #: Базис версии (NULL — «План прошлый» от годового фолбэка, В6).
+    #: Базис версии (NULL — «План прошлый» от годового фолбэка, В6) — ЭТАЛОН
+    #: сравнения (034: выбирается руками, «Изм от» — от него; НЕ основа записи).
     basis_batch_id: Mapped[int | None] = mapped_column(
         _bigint_identity(),
         ForeignKey("load_batch.id", name="fk_plan_version_basis"),
+        nullable=True,
+    )
+    #: Родитель записи (034, миграция 0021): «поверх чего пишем» — версия оси,
+    #: которую охраняет stale-409 (check_fresh_load_batch). Техническая ссылка,
+    #: в UI не показывается. Экранные записи несут всегда; NULL — запись без
+    #: stale-защиты оси (файловые версии заголовка не имеют). FK нет (канон
+    #: миграции 0020: валидация существования — на приёме, 422 поимённо).
+    parent_batch_id: Mapped[int | None] = mapped_column(
+        _bigint_identity(),
         nullable=True,
     )
     #: Цепочка версий одного плана; генерируется сервером, если не передана.

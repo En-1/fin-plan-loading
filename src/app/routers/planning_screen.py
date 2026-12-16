@@ -37,20 +37,26 @@ request_period`) и переносы (оси различны). Каждая с�
 направлениям витрины — предмет владельца, GET коды проходит как есть и не изобретает
 отображение.
 
-**Scoped-выдача входов (032/П.2, решение владельца 14.12):** входы принадлежат
-ФОРМИРОВАНИЮ — паре (выбранный базис, слепок экрана). Снимок отдаёт declared ТОЛЬКО
-текущего формирования: пачки с меткой пары (032/П.1) плюс, в режиме «корректировка
-плана №X» (слепок = capture_id-основе выбранной экранной записи), набор входов ЭТОЙ
-записи версии — воспроизведение показанного базиса. «Новый план» (слепок ≠ основе,
-файловый базис, базиса нет) — только пачки пары, набора нет: чистый старт от базиса,
-корректировки чужих формирований НЕ тянутся (дефект живой приёмки Э2-1). Пачки БЕЗ
-метки (до 032) не совпадают ни с одной парой — только аудит (032/П.5). Фронт не
-фильтрует сам: семантика серверная. `unsaved_formations` — пары с входами, не
-вошедшими ни в один набор версий («правки между планами», индикатор П.3).
+**Scoped-выдача входов (035/П.4, модель «эталон — цепочка — факт», решения
+владельца 16.12):** воспроизведение входов — от ЦЕПОЧКИ ВЕРСИЙ, не от пары. Селект
+«Версия» (параметр `version_batch_id`; его отсутствие — дефолт «последняя сохранённая
+под базисом», `version_is_new=true` — «— новая») определяет набор входов записи версии
+(`plan_version_input`) — входы её пачек с перекрытием по max(batch_id) ВНУТРИ набора,
+как в наборе записи; «— новая» → пусто (чистый лист). Пачки ТЕКУЩЕЙ пары (базис,
+слепок) поверх набора версии — «правки между планами», живы при возврате к паре
+(индикатор П.3, метка пары — аудит 032, семантика БД не меняется). Фронт не фильтрует
+сам: семантика серверная. `unsaved_formations` — пары с входами, не вошедшими ни в
+один набор версий.
 
 **Базис** — «оперативный» план, привязанный к батчу выгрузки (`load_batch.capture_id`
-заполнен, F18): последний по умолчанию, явный `basis_batch_id` — выбор версии из списка.
-Список версий — для селекта экрана: 5 последних (окно 027, П.2), записи несут поля
+заполнен, F18). **Список базисов (035/П.1) — только эталоны: согласованные экранные
+версии (⬤) и файловые Excel-планы (заголовка экранной записи нет — «эталоны по
+построению», пометка «файл»)**; черновики в списке НЕ показываются — доступны только как
+«Версия» под своим базисом. Дефолт — последний согласованный ПО ВСЕМУ СПИСКУ (не в
+пределах топ-5 — живой дефект 8 волны 035), согласованных нет — последний файловый;
+дефолт гарантированно входит в выдачу селекта (release_plan дописывает его при
+необходимости). Список — для селекта экрана: 5 последних (окно 027, П.2), записи несут
+поля
 экранной записи (`plan_status`/`plan_identity`/`plan_comment`, NULL у файловых). **Годовой** — последний план «Годовой» (стр. 2
 «Сравнение итогов»); 031/П.2 — по ГОДУ МЕСЯЦА окна (`annual_batches`, не один latest:
 переходящее окно читает годовые обоих своих годов); годовой файл несёт несколько
@@ -69,7 +75,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import CurrentUser, RequiredUser
@@ -421,24 +427,19 @@ async def _formation_batch_ids(
     session: AsyncSession,
     selected: LoadBatch | None,
     snapshot: CaptureBatch | None,
+    version_batch_id: int | None,
 ) -> set[int]:
-    """Батчи-кандидаты scoped-выдачи входов формирования (032/П.2, REQ-2).
+    """Батчи-кандидаты scoped-выдачи входов формирования (035/П.4, REQ-4).
 
-    Формирование = пара (выбранный базис, слепок экрана):
-
-    - пачки с меткой пары — правки ЭТОГО формирования (в т.ч. «между планами»,
-      записанные после последнего «Сохранить»: они живы в паре и видны при
-      возврате к ней);
-    - «корректировка плана №X» — слепок совпадает с capture_id-основой выбранной
-      ЭКРАННОЙ записи версии: + набор входов ЭТОЙ записи («входы последней
-      версии X»: выбранная запись в рабочем флоу и есть последняя версия плана —
-      селект по умолчанию свежая; выбор старой записи цепочки несёт её же набор,
-      чтобы воспроизведение соответствовало ПОКАЗАННОМУ базису, а не свежей
-      чужой версии поверх него).
-
-    «Новый план» (слепок ≠ основе, файловый базис без записи, базиса/слепка нет)
-    — только пачки пары: набора версии нет, чистый старт от базиса. Пачки БЕЗ
-    метки (до 032) не совпадают ни с одной парой — только аудит (032/П.5).
+    Воспроизведение — от ВЫБРАННОЙ ВЕРСИИ (`version_batch_id` — запись цепочки
+    под базисом): набор входов ЕЁ записи (`plan_version_input`), БЕЗ условия
+    «слепок = основе версии» — строгость v8 снята решением 16.12, смена слепка
+    НЕ меняет воспроизведение. Поверх набора — пачки ТЕКУЩЕЙ пары (базис,
+    слепок): метка 032 жива (аудит), «правки между планами» видны при возврате
+    к паре. Перекрытие ключей — max(batch_id) ВНУТРИ объединения
+    (`_declared_current`, как в наборе записи). `version_batch_id=None` —
+    только пачки пары (ранний контур без селекта «Версии»); «— новая» сюда не
+    доходит — пусто решается в `release_plan` (чистый лист).
     """
     if selected is None or snapshot is None:
         return set()
@@ -452,19 +453,20 @@ async def _formation_batch_ids(
             )
         ).scalars()
     )
-    version = await session.scalar(
-        select(PlanVersion).where(PlanVersion.load_batch_id == selected.id)
-    )
-    if version is not None and version.capture_id == snapshot.capture_id:
-        ids |= set(
-            (
-                await session.execute(
-                    select(PlanVersionInput.declared_batch_id).where(
-                        PlanVersionInput.version_id == version.id
-                    )
-                )
-            ).scalars()
+    if version_batch_id is not None:
+        version = await session.scalar(
+            select(PlanVersion).where(PlanVersion.load_batch_id == version_batch_id)
         )
+        if version is not None:
+            ids |= set(
+                (
+                    await session.execute(
+                        select(PlanVersionInput.declared_batch_id).where(
+                            PlanVersionInput.version_id == version.id
+                        )
+                    )
+                ).scalars()
+            )
     return ids
 
 
@@ -602,8 +604,14 @@ async def _basis_versions(
     версии, чьи строки читаются (канон planning.queries: «версия НЕПОЛНА — не отдавать»).
     Показатель не фильтруем: «Оперативный» объявлен только для «План выпуска» (FR-020).
     Заголовок `PlanVersion` — LEFT JOIN: файловые версии его не имеют (NULL-поля статуса/
-    identity/комментария), экранные (окно 027) — имеют. П.2: список несёт метку
-    слепка-основы, дату, статус, комментарий, identity — поля для селекта базиса.
+    identity/комментария — селект фронта помечает их «файл»), экранные (окно 027) —
+    имеют. П.2: список несёт метку слепка-основы, дату, статус, комментарий, identity —
+    поля для селекта базиса.
+
+    **035/П.1: список — только эталоны** (согласованные записи ⬤ + файловые планы);
+    черновики НЕ показываются (доступны как «Версия» под своим базисом — живой дефект 7:
+    записанная версия «создала новый базис»). Топ-5 — размер селекта; дефолт ищется
+    ОТДЕЛЬНО по всему списку и дописывается в выдачу, если вне топ-5 (`_default_basis`).
     """
     return list(
         (
@@ -614,6 +622,10 @@ async def _basis_versions(
                     LoadBatch.param_plan_kind == PLAN_KIND_OPERATIONAL,
                     LoadBatch.capture_id.is_not(None),
                     LoadBatch.rows_purged_at.is_(None),
+                    or_(
+                        PlanVersion.id.is_(None),
+                        PlanVersion.status == STATUS_PLAN_AGREED,
+                    ),
                 )
                 .order_by(LoadBatch.loaded_at.desc(), LoadBatch.id.desc())
                 .limit(BASIS_VERSIONS_LIMIT)
@@ -653,19 +665,77 @@ async def _versions_under(
     )
 
 
-async def _latest_agreed(versions: list[tuple[LoadBatch, PlanVersion | None]]) -> LoadBatch | None:
-    """Дефолт эталона (034/П.1): последний СОГЛАСОВАННЫЙ из выдачи версий.
+async def _default_basis(session: AsyncSession) -> LoadBatch | None:
+    """Дефолт эталона (035/П.1): последний согласованный ПО ВСЕМУ списку.
 
-    Эталон сравнения — согласованное прошлое: свежие черновики соседей его не
-    сдвигают. Ищем в пределах списка `versions` (топ-5 выдачи — за границей
-    списка эталон не показывался бы селекту; живой контур: v26 в пределах
-    топ-5, границы записаны в заморозке 034). Согласованных нет — свежая
-    версия (прежнее поведение: ранний контур без согласований).
+    Согласованных нет — последний ФАЙЛОВЫЙ (эталоны по построению); ни тех ни
+    других — None (эталона нет). Поиск — отдельным запросом БЕЗ лимита, не в
+    пределах топ-5 выдачи селекта: живой дефект 8 (16.12) — согласованный
+    эталон выпал из топ-5 (свежие записи сверху), дефолт «не нашёлся» при
+    переоткрытии. Дефолт обязан быть в селекте: `release_plan` дописывает его
+    в `versions`, когда тот вне топ-5. Черновики эталоном не бывают (список
+    их не показывает вовсе — фильтр `_basis_versions`).
     """
-    for batch, version in versions:
-        if version is not None and version.status == STATUS_PLAN_AGREED:
-            return batch
-    return versions[0][0] if versions else None
+    agreed = (
+        (
+            await session.execute(
+                select(LoadBatch)
+                .join(PlanVersion, PlanVersion.load_batch_id == LoadBatch.id)
+                .where(
+                    LoadBatch.param_plan_kind == PLAN_KIND_OPERATIONAL,
+                    LoadBatch.capture_id.is_not(None),
+                    LoadBatch.rows_purged_at.is_(None),
+                    PlanVersion.status == STATUS_PLAN_AGREED,
+                )
+                .order_by(LoadBatch.loaded_at.desc(), LoadBatch.id.desc())
+                .limit(1)
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if agreed is not None:
+        return agreed
+    return (
+        (
+            await session.execute(
+                select(LoadBatch)
+                .outerjoin(PlanVersion, PlanVersion.load_batch_id == LoadBatch.id)
+                .where(
+                    LoadBatch.param_plan_kind == PLAN_KIND_OPERATIONAL,
+                    LoadBatch.capture_id.is_not(None),
+                    LoadBatch.rows_purged_at.is_(None),
+                    PlanVersion.id.is_(None),
+                )
+                .order_by(LoadBatch.loaded_at.desc(), LoadBatch.id.desc())
+                .limit(1)
+            )
+        )
+        .scalars()
+        .first()
+    )
+
+
+async def _latest_version_under(session: AsyncSession, basis_id: int) -> int | None:
+    """Последняя сохранённая версия ПОД базисом (035/П.2): дефолт селекта «Версия».
+
+    Порядок — тот же, что `_versions_under` (loaded_at DESC, id DESC); вычищенная
+    версия неполна (канон planning.queries) и дефолтом не бывает. Нет версий —
+    None («— новая», чистый лист).
+    """
+    row = (
+        await session.execute(
+            select(PlanVersion.load_batch_id)
+            .join(LoadBatch, PlanVersion.load_batch_id == LoadBatch.id)
+            .where(
+                PlanVersion.basis_batch_id == basis_id,
+                LoadBatch.rows_purged_at.is_(None),
+            )
+            .order_by(LoadBatch.loaded_at.desc(), LoadBatch.id.desc())
+            .limit(1)
+        )
+    ).first()
+    return row[0] if row is not None else None
 
 
 @router.get("/release-plan", response_model=None)
@@ -682,12 +752,29 @@ async def release_plan(
     capture_id: int | None = Query(
         None, ge=1, description="Селект слепка-основы; по умолчанию — последний"
     ),
+    version_batch_id: int | None = Query(
+        None,
+        ge=1,
+        description=(
+            "Селект «Версия» (035/П.4): запись цепочки под базисом — набор входов"
+            " ЕЁ записи; отсутствие — дефолт «последняя сохранённая под базисом»"
+        ),
+    ),
+    version_is_new: bool = Query(
+        False,
+        description=(
+            "«— новая» (035/П.2, чистый лист): набор входов версии НЕ"
+            " воспроизводится — пусто"
+        ),
+    ),
 ) -> dict[str, Any]:
     """Согласованный снимок операндов экрана «План выпуска» на окно (REQ-2).
 
     П.5 окна 027: `capture_id` собирает снимок от указанного слепка (селект среза
     ФД §2); несуществующий или не-`summary` — 422. `captures` — список для селекта
-    (5 последних, с счётчиком планов слепка).
+    (5 последних, с счётчиком планов слепка). 035/П.4: `version_batch_id`/
+    `version_is_new` — селект «Версии»: scoped-выдача входов от ЦЕПОЧКИ ВЕРСИЙ
+    (набор входов выбранной записи версии), не от пары.
     """
     if start is None:
         start = _month_start(date.today())
@@ -722,9 +809,11 @@ async def release_plan(
         facts = await _fact_sums(session, snapshot.capture_id, window)
 
     versions = await _basis_versions(session)
-    # 034/П.1: дефолт эталона — последний согласованный (не просто свежий):
-    # сравнивают с утверждённым прошлым, черновики соседей его не сдвигают.
-    selected: LoadBatch | None = await _latest_agreed(versions)
+    # 035/П.1: дефолт эталона — последний согласованный ВСЕГО списка (нет —
+    # последний файловый; черновики эталоном не бывают). Поиск вне топ-5.
+    selected: LoadBatch | None = None
+    if basis_batch_id is None:
+        selected = await _default_basis(session)
     if basis_batch_id is not None:
         found = (
             (
@@ -747,11 +836,30 @@ async def release_plan(
                 f" «{PLAN_KIND_OPERATIONAL}», получен «{found.param_plan_kind}»",
             )
         selected = found
+    # 035/П.1: дефолт обязан быть в селекте даже вне топ-5 (дефект 8): запись
+    # дописывается в выдачу версий, если выдача её не содержит.
+    if selected is not None and all(batch.id != selected.id for batch, _ in versions):
+        header = await session.scalar(
+            select(PlanVersion).where(PlanVersion.load_batch_id == selected.id)
+        )
+        versions.append((selected, header))
 
-    # 032/П.2: входы — ТОЛЬКО текущего формирования (пара базис × слепок):
-    # семантика серверная, фронт не фильтрует. Кандидаты определяются от
-    # ВЫБРАННОГО базиса (валидация выше), поэтому входы читаются после него.
-    formation_ids = await _formation_batch_ids(session, selected, snapshot)
+    # 035/П.4: scoped-воспроизведение входов — от ВЫБРАННОЙ ВЕРСИИ («— новая» —
+    # пусто, чистый лист; отсутствие селекта — дефолт «последняя сохранённая под
+    # базисом», нет версий → «— новая»). Поверх набора — пачки текущей пары
+    # (метка 032 жива). Кандидаты определяются от выбранного базиса (валидация
+    # выше), поэтому входы читаются после него.
+    version_id = version_batch_id
+    fresh_start = version_is_new
+    if not fresh_start and version_id is None and selected is not None:
+        version_id = await _latest_version_under(session, selected.id)
+        if version_id is None:
+            fresh_start = True  # нет версий под базисом → «— новая» (П.2)
+    formation_ids: set[int] = (
+        set()
+        if fresh_start
+        else await _formation_batch_ids(session, selected, snapshot, version_id)
+    )
     corrections, transfers = await _declared_current(session, window, formation_ids)
 
     # Канон planning.queries: вычищенная версия НЕПОЛНА — строки не отдаются, план пуст

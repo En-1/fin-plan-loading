@@ -1149,8 +1149,25 @@ async def test_correction_with_identity_new_version_same_plan(
         params={"start": "2026-12-01", "horizon": 3},
     )
     versions = vitrine.json()["basis"]["versions"]
-    identities = [item["plan_identity"] for item in versions[:2]]
-    assert identities == [identity, identity]
+    # 035/П.1: черновики в списке «Базис» НЕ показываются (только эталоны:
+    # согласованные + файловые) — обе экран записи скрыты, список несёт 100.
+    assert [item["load_batch_id"] for item in versions] == [100]
+
+    # Согласование открывает эталон: pv-1 в списке с той же identity, дефолт
+    # переезжает на него («Согласовать» → версия становится эталоном, П.1).
+    approved = await planning_client.post(
+        f"{VERSIONS_URL}/{first.json()['version_id']}/approve", headers=auth_headers
+    )
+    assert approved.status_code == 200, approved.text
+    vitrine = await planning_client.get(
+        VITRINE_URL,
+        headers=auth_headers,
+        params={"start": "2026-12-01", "horizon": 3},
+    )
+    versions = vitrine.json()["basis"]["versions"]
+    assert [item["load_batch_id"] for item in versions] == [first_batch, 100]
+    assert versions[0]["plan_identity"] == identity
+    assert versions[0]["plan_status"] == "agreed"
 
     # Без identity — новый план (своя цепочка). Базис — ПОСЛЕДНЯЯ версия: pv-2
     # сделал pv-1 несвежим (та же ось 2026/Оперативный, свежее loaded_at) — запись
@@ -1166,6 +1183,125 @@ async def test_correction_with_identity_new_version_same_plan(
     )
     assert third.status_code == 200, third.text
     assert third.json()["plan_identity"] != identity
+
+async def test_stale_409_carries_both_operands(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """035/П.5 (живой дефект 16.12 — двойной stale-цикл при сохранении):
+    слепок И родитель устарели РАЗОМ → 409 несёт fresh_operands ОБЕИХ осей
+    (прежде отказ поднимала первая сработавшая проверка — слепок раньше
+    основы, и 409 нёс операнды только одной оси: экран чинил её, вторая
+    объявляла устаревание СЛЕДУЮЩИМ POST'ом — второй 409, «обновить версию —
+    записать входы» дважды). Повтор с ОБОИМИ применёнными операндами — 200
+    без второго 409: цикл разомкнут на одной итерации."""
+    fresh_capture = await _publish(
+        planning_client,
+        auth_headers,
+        [_row(period="2027-01-01", channel="ВЭД", group="00001", name="Бриллианты",
+              source="ЗаяУтв", mass="1.000")],
+        as_of=datetime(2026, 11, 21, 9, 0, 0),
+    )
+    async with planning_sessionmaker() as session:
+        session.add(
+            LoadBatch(
+                id=101,
+                loaded_at=datetime(2026, 11, 25, 8, 0),
+                loaded_by="op@karatov.co",
+                source_file="fresh.xlsx",
+                param_year=2027,
+                param_plan_kind="Оперативный",
+                as_of=date(2026, 11, 25),
+                row_count=1,
+                status="succeeded",
+                capture_id=world["capture_id"],
+            )
+        )
+        await session.commit()
+
+    first = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world, client_ref="pv-both-1")
+    )
+    assert first.status_code == 409, first.text
+    fresh = first.json()["detail"]["fresh_operands"]
+    # ОБЕ оси в одном отказе: свежий слепок и свежая версия оси.
+    assert fresh["capture"]["capture_id"] == fresh_capture
+    assert fresh["load_batch"]["id"] == 101
+
+    # Повтор с обоими применёнными операндами — без второго 409.
+    second = await planning_client.post(
+        VERSIONS_URL,
+        headers=auth_headers,
+        json=_body(
+            world,
+            client_ref="pv-both-2",
+            capture_id=fresh_capture,
+            parent_batch_id=101,
+        ),
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["created"] is True
+
+
+async def test_correction_accumulates_chain_inputs(
+    world, planning_client, auth_headers
+) -> None:
+    """035/П.4 (снимает живой дефект 6): запись в корректировке — новая версия
+    цепочки НЕСЁТ ВСЕ накопленные корректировки (входы последней версии +
+    текущие черновики): POST с набором = пачки v1 + новая пачка; витрина с
+    version_batch_id новой записи воспроизводит обе, свежая правка
+    перекрывает по max(batch_id) ВНУТРИ набора. Ранее каждая версия несла
+    только свою пачку — накопления не было («в запись попала только
+    последняя корректировка»)."""
+    first = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers, json=_body(world, client_ref="pv-acc-1")
+    )
+    assert first.status_code == 200, first.text
+    v1 = first.json()
+
+    # Корректировка поверх v1: та же identity, новый родитель; набор входов =
+    # пачки v1 (corr/trf) + НОВАЯ пачка (свежая правка того же ключа).
+    second_batch = await _declare(
+        planning_client,
+        auth_headers,
+        "pv-acc-2",
+        [_declared_row(world["capture_id"], mass_g="20.000")],
+    )
+    second = await planning_client.post(
+        VERSIONS_URL,
+        headers=auth_headers,
+        json=_body(
+            world,
+            client_ref="pv-acc-2",
+            plan_identity=v1["plan_identity"],
+            parent_batch_id=v1["load_batch_id"],
+            declared_batch_ids=[world["corr_batch"], world["trf_batch"], second_batch],
+        ),
+    )
+    assert second.status_code == 200, second.text
+    v2 = second.json()
+    assert v2["created"] is True
+    assert v2["plan_identity"] == v1["plan_identity"]
+
+    # Воспроизведение цепочки: scoped от v2 — весь набор, действующее значение
+    # ключа — свежая правка (20.000), перенос набора v1 — жив.
+    vitrine = await planning_client.get(
+        VITRINE_URL,
+        headers=auth_headers,
+        params={
+            "start": "2026-12-01",
+            "horizon": 3,
+            "version_batch_id": v2["load_batch_id"],
+        },
+    )
+    assert vitrine.status_code == 200, vitrine.text
+    body = vitrine.json()
+    corrections = {
+        (row["direction_code"], row["period"]): row["mass_g"]
+        for row in body["declared_current"]
+    }
+    assert corrections[("ВЭД", "2027-01-01")] == "20.000"
+    assert len(body["transfers"]) == 1  # перенос набора v1 воспроизводится
+
 
 
 # --- П.5: витрина после записи (списки селектов) -----------------------------------
@@ -1191,17 +1327,36 @@ async def test_vitrine_lists_version_fields_and_capture_plan_count(
     assert created.status_code == 200
 
     after = await planning_client.get(
-        VITRINE_URL, headers=auth_headers,
+        VITRINE_URL,
+        headers=auth_headers,
+        params={"start": "2026-12-01", "horizon": 3},
+    )
+    body = after.json()
+    # 035/П.1: черновик в списке «Базис» НЕ показывается — созданная запись
+    # скрыта (эталоны — согласованные + файловые).
+    assert all(
+        item["load_batch_id"] != created.json()["load_batch_id"]
+        for item in body["basis"]["versions"]
+    )
+    # «Согласовать» → версия становится эталоном: поля записи в списке.
+    approved = await planning_client.post(
+        f"{VERSIONS_URL}/{created.json()['version_id']}/approve",
+        headers=auth_headers,
+    )
+    assert approved.status_code == 200, approved.text
+    after = await planning_client.get(
+        VITRINE_URL,
+        headers=auth_headers,
         params={"start": "2026-12-01", "horizon": 3},
     )
     body = after.json()
     top = body["basis"]["versions"][0]
     assert top["load_batch_id"] == created.json()["load_batch_id"]
     assert top["plan_version_id"] == created.json()["version_id"]
-    assert top["plan_status"] == "draft"
+    assert top["plan_status"] == "agreed"
     assert top["plan_identity"] == created.json()["plan_identity"]
     assert top["plan_comment"] == "первая версия экрана"
-    assert len(body["basis"]["versions"]) <= 5
+    assert len(body["basis"]["versions"]) <= 6  # топ-5 + дописанный дефолт
 
     capture_entry = next(
         item for item in body["captures"]

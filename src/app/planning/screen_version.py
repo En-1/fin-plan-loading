@@ -45,8 +45,7 @@ from app.declared_inputs.models import (
     DeclaredRejectedError,
 )
 from app.declared_inputs.writer import (
-    check_fresh_capture,
-    check_fresh_load_batch,
+    check_fresh_operands,
     load_capture,
     load_load_batch,
 )
@@ -585,14 +584,23 @@ async def load_operands(
     corrections, transfers = await _manual_from_batches(session, body.declared_batch_ids)
 
     if check_fresh:
-        await check_fresh_capture(session, capture)
         # 034/П.2: stale-защита оси — по РОДИТЕЛЮ записи («поверх чего пишем»),
         # не по эталону: эталон сравнения выбирается руками и не обязан быть
         # последней версией оси (кейс v26: согласованный эталон при свежем v27).
         # NULL-родитель — без защиты оси (экранные записи несут всегда).
-        if body.parent_batch_id is not None:
-            parent = await load_load_batch(session, body.parent_batch_id)
-            await check_fresh_load_batch(session, parent)
+        # 035/П.5: свежесть слепка И родителя — ОДНИМ 409 (fresh_operands обеих
+        # осей): по-одному отказ поднимала первая сработавшая — экран чинил одну
+        # ось, вторая объявляла устаревание следующим POST'ом (двойной цикл 16.12).
+        parent = (
+            await load_load_batch(session, body.parent_batch_id)
+            if body.parent_batch_id is not None
+            else None
+        )
+        await check_fresh_operands(
+            session,
+            {capture.capture_id: capture},
+            {} if parent is None else {parent.id: parent},
+        )
 
     # Строки заказов: пары (направление × группа) из фактов ∪ плана ∪ входов — тот же
     # состав пар, что строит витрина (`model.ts`). Порядок пар сортирован: ответ и

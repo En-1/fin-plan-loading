@@ -177,9 +177,12 @@ async def load_load_batch(session: AsyncSession, load_batch_id: int) -> LoadBatc
     return batch
 
 
-async def check_fresh_capture(session: AsyncSession, capture: CaptureBatch) -> None:
-    """Свежий ЖИВОЙ слепок того же зерна → stale: зерно будущей витрины не предполагаем,
-    сравнение — в пределах зерна присланного операнда (clarify 2026-11-17)."""
+async def find_fresher_capture(
+    session: AsyncSession, capture: CaptureBatch
+) -> CaptureBatch | None:
+    """Свежий живой слепок того же зерна (None — свежее нет): зерно будущей витрины
+    не предполагаем, сравнение — в пределах зерна присланного операнда
+    (clarify 2026-11-17). Поиск без отказа — составная часть `check_fresh_operands`."""
     fresher = await session.execute(
         select(CaptureBatch)
         .where(
@@ -190,7 +193,43 @@ async def check_fresh_capture(session: AsyncSession, capture: CaptureBatch) -> N
         .order_by(CaptureBatch.as_of.desc())
         .limit(1)
     )
-    fresh = fresher.scalar_one_or_none()
+    return fresher.scalar_one_or_none()
+
+
+async def find_fresher_load_batch(
+    session: AsyncSession, origin: LoadBatch
+) -> LoadBatch | None:
+    """Свежая успешная версия той же оси (None — свежее нет); планы другой оси
+    (годовой против оперативного) свежесть не меняют. Сама основа исключена из
+    запроса (id != origin.id): «свежая версия» — по определению ДРУГОЙ батч; на
+    живом контуре (приёмка 027, ось 2027/Оперативный, батч 19) хранимый loaded_at
+    из-за округления точности СУБД оказывался больше связываемого параметра, и
+    основа конкурировала сама с собой, навсегда блокируя запись
+    («основа 19 устарела: свежая версия 19»). Поиск без отказа — часть
+    `check_fresh_operands`.
+
+    Callers свежести — ОСНОВА записи, не эталон сравнения (034/П.2): у записи
+    версии это родитель (`parent_batch_id`, «поверх чего пишем»), у пачки
+    declared — батчи-основы строк (Р-3). Терминология 034/П.3: слово «базис» —
+    только про эталон сравнения, которого тут нет."""
+    fresher = await session.execute(
+        select(LoadBatch)
+        .where(
+            LoadBatch.param_year == origin.param_year,
+            LoadBatch.param_plan_kind == origin.param_plan_kind,
+            LoadBatch.id != origin.id,
+            LoadBatch.loaded_at > origin.loaded_at,
+            LoadBatch.status == PLAN_STATUS_SUCCEEDED,
+        )
+        .order_by(LoadBatch.loaded_at.desc())
+        .limit(1)
+    )
+    return fresher.scalar_one_or_none()
+
+
+async def check_fresh_capture(session: AsyncSession, capture: CaptureBatch) -> None:
+    """Слепок устарел (одна ось) → 409 stale_basis с fresh_operands.capture."""
+    fresh = await find_fresher_capture(session, capture)
     if fresh is not None:
         raise DeclaredStaleBasisError(
             f"слепок capture_id={capture.capture_id} устарел: есть свежий"
@@ -206,31 +245,8 @@ async def check_fresh_capture(session: AsyncSession, capture: CaptureBatch) -> N
 
 
 async def check_fresh_load_batch(session: AsyncSession, origin: LoadBatch) -> None:
-    """Свежая успешная версия той же оси планирования → stale; планы другой оси
-    (годовой против оперативного) свежесть не меняют. Сама основа исключена из
-    запроса (id != origin.id): «свежая версия» — по определению ДРУГОЙ батч; на
-    живом контуре (приёмка 027, ось 2027/Оперативный, батч 19) хранимый loaded_at
-    из-за округления точности СУБД оказывался больше связываемого параметра, и
-    основа конкурировала сама с собой, навсегда блокируя запись
-    («основа 19 устарела: свежая версия 19»).
-
-    034/П.2: callers этой проверки — ОСНОВА записи, не эталон сравнения:
-    у записи версии это родитель (`parent_batch_id`, «поверх чего пишем»), у
-    пачки declared — батчи-основы строк (Р-3). Терминология 034/П.3: слово
-    «базис» — только про эталон сравнения, которого тут нет."""
-    fresher = await session.execute(
-        select(LoadBatch)
-        .where(
-            LoadBatch.param_year == origin.param_year,
-            LoadBatch.param_plan_kind == origin.param_plan_kind,
-            LoadBatch.id != origin.id,
-            LoadBatch.loaded_at > origin.loaded_at,
-            LoadBatch.status == PLAN_STATUS_SUCCEEDED,
-        )
-        .order_by(LoadBatch.loaded_at.desc())
-        .limit(1)
-    )
-    fresh = fresher.scalar_one_or_none()
+    """Основа записи устарела (одна ось) → 409 stale_basis с fresh_operands.load_batch."""
+    fresh = await find_fresher_load_batch(session, origin)
     if fresh is not None:
         raise DeclaredStaleBasisError(
             f"версия-основа load_batch_id={origin.id} устарела: есть свежая версия"
@@ -244,6 +260,77 @@ async def check_fresh_load_batch(session: AsyncSession, origin: LoadBatch) -> No
                 "param_plan_kind": fresh.param_plan_kind,
             },
         )
+
+
+async def check_fresh_operands(
+    session: AsyncSession,
+    captures: Mapping[int, CaptureBatch],
+    origins: Mapping[int, LoadBatch],
+) -> None:
+    """Свежесть слепка И основы записи — ОДНИМ 409 с fresh_operands обеих осей.
+
+    035/П.5 (живой дефект 16.12 — двойной stale-цикл при сохранении): проверки
+    шли по одной, отказ поднимала ПЕРВАЯ сработавшая (слепок — раньше основы), и
+    409 нёс fresh_operands только ОДНОЙ оси; экран применял её, а вторая ось
+    объявляла устаревание СЛЕДУЮЩИМ POST'ом — второй 409, «обновить версию —
+    записать входы» дважды. Здесь ВСЕ поиски выполняются ДО отказа: в 409
+    попадают свежие операнды КАЖДОЙ несвежей оси (свежая ось — None, как
+    прежде). Нескольких слепков/основ — свежей оси берётся самый свежий операнд
+    (экранный флоу несёт по одному).
+    """
+    stale_capture: CaptureBatch | None = None
+    fresh_capture: CaptureBatch | None = None
+    for capture in captures.values():
+        fresh = await find_fresher_capture(session, capture)
+        if fresh is not None and (
+            fresh_capture is None or fresh.as_of > fresh_capture.as_of
+        ):
+            stale_capture, fresh_capture = capture, fresh
+    stale_origin: LoadBatch | None = None
+    fresh_batch: LoadBatch | None = None
+    for origin in origins.values():
+        fresh = await find_fresher_load_batch(session, origin)
+        if fresh is not None and (
+            fresh_batch is None or fresh.loaded_at > fresh_batch.loaded_at
+        ):
+            stale_origin, fresh_batch = origin, fresh
+    if fresh_capture is None and fresh_batch is None:
+        return
+    causes: list[str] = []
+    if fresh_capture is not None:
+        causes.append(
+            f"слепок capture_id={stale_capture.capture_id} устарел: есть свежий"
+            f" capture_id={fresh_capture.capture_id} того же зерна"
+            f" «{stale_capture.grain}» (as_of {fresh_capture.as_of.isoformat()})"
+        )
+    if fresh_batch is not None:
+        causes.append(
+            f"версия-основа load_batch_id={stale_origin.id} устарела: есть свежая"
+            f" версия load_batch.id={fresh_batch.id} той же оси"
+            f" ({stale_origin.param_year}, {stale_origin.param_plan_kind})"
+        )
+    raise DeclaredStaleBasisError(
+        "; ".join(causes),
+        fresh_capture=(
+            {
+                "capture_id": fresh_capture.capture_id,
+                "as_of": fresh_capture.as_of.isoformat(),
+                "grain": fresh_capture.grain,
+            }
+            if fresh_capture is not None
+            else None
+        ),
+        fresh_load_batch=(
+            {
+                "id": fresh_batch.id,
+                "loaded_at": fresh_batch.loaded_at.isoformat(),
+                "param_year": fresh_batch.param_year,
+                "param_plan_kind": fresh_batch.param_plan_kind,
+            }
+            if fresh_batch is not None
+            else None
+        ),
+    )
 
 
 async def _check_dictionaries(
@@ -395,10 +482,10 @@ async def publish_declared(
             captures[row.capture_id] = await load_capture(session, row.capture_id)
         if row.load_batch_id not in load_batches:
             load_batches[row.load_batch_id] = await load_load_batch(session, row.load_batch_id)
-    for capture in captures.values():
-        await check_fresh_capture(session, capture)
-    for basis in load_batches.values():
-        await check_fresh_load_batch(session, basis)
+    # 035/П.5: свежесть ОБОИХ осей — одним 409 (fresh_operands слепка И основы
+    # строк разом): по-одному отказ поднимала первая сработавшая — экран чинил
+    # одну ось, вторая объявляла устаревание следующим POST'ом (двойной цикл).
+    await check_fresh_operands(session, captures, load_batches)
 
     current_values = {
         row.full_key: await current_value(session, row.full_key) for row in body.rows

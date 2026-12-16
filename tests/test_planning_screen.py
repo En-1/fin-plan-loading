@@ -241,8 +241,10 @@ async def screen(planning_client, auth_headers, planning_sessionmaker):
     # дефолтная пара снимка (selected 101, слепок new); scr-6 — БЕЗ метки (П.5).
     pair = (101, new_id)
     await _declare(planning_client, auth_headers, "scr-1", [_declared_row(new_id, mass_g="12.000")], formation=pair)
-    await _declare(planning_client, auth_headers, "scr-2", [_declared_row(new_id, mass_g="34.000")], formation=pair)
-    await _declare(
+    b_corr = await _declare(
+        planning_client, auth_headers, "scr-2", [_declared_row(new_id, mass_g="34.000")], formation=pair
+    )
+    b_trf = await _declare(
         planning_client,
         auth_headers,
         "scr-3",
@@ -289,6 +291,37 @@ async def screen(planning_client, auth_headers, planning_sessionmaker):
             )
         ],
     )
+
+    # 035/П.4: экранная запись версии 110 (черновик) ПОД базисом 101 — дефолт
+    # селекта «Версия» («последняя сохранённая под базисом»): набор входов
+    # {scr-2, scr-3} (plan_version_input) — воспроизведение по ЦЕПОЧКЕ;
+    # scr-1/scr-4/scr-5 — «правки между планами» (пара жива, в набор версии не
+    # входят). В списке «Базис» версии 110 НЕТ — черновики скрыты (035/П.1).
+    async with planning_sessionmaker() as session:
+        session.add_all(
+            [
+                _batch(
+                    110,
+                    kind="Оперативный",
+                    loaded_at=datetime(2026, 11, 21, 8, 0),
+                    capture_id=new_id,
+                ),
+                PlanVersion(
+                    id=4,
+                    load_batch_id=110,
+                    client_ref="scr-ver-110",
+                    capture_id=new_id,
+                    basis_batch_id=101,
+                    plan_identity="identity-110",
+                    status="draft",
+                    created_by="user@karatov.co",
+                    created_at=datetime(2026, 11, 21, 9, 0),
+                ),
+                PlanVersionInput(version_id=4, declared_batch_id=b_corr),
+                PlanVersionInput(version_id=4, declared_batch_id=b_trf),
+            ]
+        )
+        await session.commit()
 
     return {
         "old_capture_id": old_id,
@@ -455,6 +488,8 @@ async def test_declared_current_latest_correction_and_transfers(
 
     # Действующее значение ключа — последняя правка (34.000), не первая (12.000);
     # строка несёт свой batch_id (окно 027, П.5: набор входов версии/откаты).
+    # 035/П.4: scoped = набор записи версии 110 (∪ пачки пары) — воспроизведение
+    # от ЦЕПОЧКИ, не от пары (дефолт «Версии» — 110, последняя под базисом).
     assert body["declared_current"] == [
         {
             "batch_id": 2,
@@ -521,11 +556,11 @@ async def test_basis_versions_and_default_selection(screen, planning_client, aut
     assert body["basis"]["selected"]["capture_id"] == screen["new_capture_id"]
     assert body["basis"]["selected"]["param_plan_kind"] == "Оперативный"
 
-    # 034/П.2: файловые версии заголовка не имеют — эталон NULL; версий с
-    # заголовком в мире нет → «версии под базисом» пусты (селект «Версия»
-    # покажет только «— новая (чистый лист)»).
+    # 034/П.2: файловые версии заголовка не имеют — эталон NULL. 035/П.4: под
+    # файловым 101 — экранная версия 110 фикстуры (черновик, дефолт селекта
+    # «Версия»; в списке «Базис» её нет — черновики скрыты, 035/П.1).
     assert all(item["basis_batch_id"] is None for item in body["basis"]["versions"])
-    assert body["basis"]["versions_under"] == []
+    assert [item["load_batch_id"] for item in body["basis"]["versions_under"]] == [110]
 
     # План базиса: NULL-масса не операнд («План оборачиваемости»-строка), 2 знака.
     plans = _plan_index(body, "basis_plan")
@@ -593,8 +628,86 @@ async def test_default_basis_prefers_latest_agreed(
     body = await _get(planning_client, auth_headers)
     # Свежий черновик 103 не сдвинул дефолт: эталон — согласованный 101.
     assert body["basis"]["selected"]["load_batch_id"] == 101
-    # Рабочие версии под согласованным эталоном 101 — черновик 103.
-    assert [item["load_batch_id"] for item in body["basis"]["versions_under"]] == [103]
+    # Рабочие версии под согласованным эталоном 101 — черновики 103 и 110
+    # (свежие сверху; 110 — экранная версия фикстуры). 035/П.1: сами черновики
+    # в списке «Базис» не показываются; согласованных нет — дефолт был бы
+    # последний ФАЙЛОВЫЙ (не «свежая версия», как в 034).
+    assert [item["load_batch_id"] for item in body["basis"]["versions_under"]] == [
+        103,
+        110,
+    ]
+
+async def test_default_basis_agreed_outside_top5(
+    screen, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """035/П.1 (живой дефект 8 волны 035): дефолт — последний согласованный
+    ВСЕГО списка, НЕ в пределах топ-5 выдачи. Шесть файловых свежее
+    согласованного: дефолт находится, запись ДОПИСЫВАЕТСЯ в выдачу селекта
+    (топ-5 + дефолт) — эталон всегда выбираем, дефолт не «теряется» при
+    переоткрытии."""
+    async with planning_sessionmaker() as session:
+        session.add_all(
+            [
+                _batch(
+                    130 + i,
+                    kind="Оперативный",
+                    loaded_at=datetime(2026, 11, 30, 8, 0, i),
+                    capture_id=screen["new_capture_id"],
+                )
+                for i in range(6)
+            ]
+        )
+        session.add_all(
+            [
+                _batch(
+                    120,
+                    kind="Оперативный",
+                    loaded_at=datetime(2026, 11, 10, 8, 0),
+                    capture_id=screen["new_capture_id"],
+                ),
+                PlanVersion(
+                    id=6,
+                    load_batch_id=120,
+                    client_ref="scr-ag-120",
+                    capture_id=screen["new_capture_id"],
+                    basis_batch_id=100,
+                    plan_identity="identity-120",
+                    status="agreed",
+                    created_by="user@karatov.co",
+                    created_at=datetime(2026, 11, 10, 9, 0),
+                ),
+            ]
+        )
+        await session.commit()
+
+    body = await _get(planning_client, auth_headers)
+    # Дефолт — согласованный 120, хотя топ-5 выдачи — свежие файловые 130-135.
+    assert body["basis"]["selected"]["load_batch_id"] == 120
+    listed = [item["load_batch_id"] for item in body["basis"]["versions"]]
+    assert listed == [135, 134, 133, 132, 131, 120]
+    # Дефолт дописан ПОСЛЕ топ-5 — эталон виден в селекте (снимает дефект 8).
+
+
+async def test_approve_makes_version_basis_and_default(
+    screen, planning_client, auth_headers
+) -> None:
+    """035/П.1: «Согласовать» → версия становится эталоном: появляется в
+    списке «Базис», дефолт переезжает на неё (свежесть списков после
+    approve). До согласования черновик в списке не показывается."""
+    before = await _get(planning_client, auth_headers)
+    assert 110 not in [v["load_batch_id"] for v in before["basis"]["versions"]]
+    assert before["basis"]["selected"]["load_batch_id"] == 101  # файловый
+
+    approve = await planning_client.post(
+        "/api/v1/fin-plan/planning/versions/4/approve", headers=auth_headers
+    )
+    assert approve.status_code == 200, approve.text
+
+    after = await _get(planning_client, auth_headers)
+    listed = [v["load_batch_id"] for v in after["basis"]["versions"]]
+    assert listed == [110, 101, 100]  # согласованный 110 — свежий эталон
+    assert after["basis"]["selected"]["load_batch_id"] == 110  # дефолт переехал
+
 
 
 async def test_explicit_purged_basis_keeps_metadata_but_no_rows(
@@ -704,31 +817,49 @@ async def test_get_is_read_only(
 
 # --- 032/П.2/П.3/П.5: scoped-выдача входов формирования --------------------------------------
 
-async def test_scoped_declared_hidden_in_other_formation(
+async def test_scoped_inputs_follow_version_not_pair(
     screen, planning_client, auth_headers
 ) -> None:
-    """Входы принадлежат формированию (пара базис × слепок): пачки пары (101,
-    new) видны только в ней; смена базиса или слепка — чистый старт (пусто),
-    возврат к паре — правки на месте. П.5: пачка БЕЗ метки не видна ни в одной
-    паре (ключ свой — не перекрытие, а scoped-фильтр)."""
-    # Дефолтная пара снимка: selected 101, слепок new — входы пары на месте.
+    """035/П.3+П.4: воспроизведение входов — от ВЕРСИИ (цепочка), не от пары.
+
+    Дефолт (базис 101 → «Версия» 110, последняя под ним; явный
+    version_batch_id — тот же набор): входы = набор записи версии ∪ пачки
+    пары (101, new) — 34.000/40.000 на месте. Смена СЛЕПКА входы НЕ гасит
+    (набор версии не привязан к слепку — строгость v8 снята, витрина
+    пересчитывается от свежего факта, правки живут цепочкой). «— новая»
+    (version_is_new) — чистый лист: пусто. Базис без версий (100, файловый) —
+    «— новая» по дефолт-правилу: пусто. П.5: пачка БЕЗ метки не видна нигде
+    (ключ свой — не перекрытие, а scoped-фильтр)."""
+    # Дефолт: selected 101, «Версия» — 110 (последняя под базисом): входы на месте.
     body = await _get(planning_client, auth_headers)
     assert [row["mass_g"] for row in body["declared_current"]] == ["34.000"]
     assert [row["mass_g"] for row in body["transfers"]] == ["40.000"]
 
-    # Другой базис (пара 100 × new): пачек этой пары нет — входы пустые.
-    other_basis = await _get(planning_client, auth_headers, basis_batch_id=100)
-    assert other_basis["declared_current"] == []
-    assert other_basis["transfers"] == []
+    # Явный селект «Версии» (version_batch_id=110) — тот же набор: параметр
+    # определяет запись цепочки, чьи входы воспроизводятся.
+    explicit = await _get(planning_client, auth_headers, version_batch_id=110)
+    assert [row["mass_g"] for row in explicit["declared_current"]] == ["34.000"]
+    assert [row["mass_g"] for row in explicit["transfers"]] == ["40.000"]
 
-    # Другой слепок (пара 101 × old): «новый план» от того же базиса — чисто.
+    # Смена слепка НЕ гасит входы: набор версии 110 воспроизводится и на
+    # старом слепке (срез факта другой, цепочка правок — та же).
     other_capture = await _get(
         planning_client, auth_headers, capture_id=screen["old_capture_id"]
     )
-    assert other_capture["declared_current"] == []
-    assert other_capture["transfers"] == []
+    assert [row["mass_g"] for row in other_capture["declared_current"]] == ["34.000"]
+    assert [row["mass_g"] for row in other_capture["transfers"]] == ["40.000"]
 
-    # Возврат к исходной паре — правки на месте (воспроизводимость пары).
+    # «— новая» — чистый лист: набор версии не воспроизводится, пачек пары нет.
+    new_plan = await _get(planning_client, auth_headers, version_is_new=True)
+    assert new_plan["declared_current"] == []
+    assert new_plan["transfers"] == []
+
+    # Базис без версий (100, файловый) — «— новая» по дефолт-правилу: пусто.
+    no_versions = await _get(planning_client, auth_headers, basis_batch_id=100)
+    assert no_versions["declared_current"] == []
+    assert no_versions["transfers"] == []
+
+    # Возврат к дефолту — воспроизводимость цепочки.
     back = await _get(planning_client, auth_headers)
     assert [row["mass_g"] for row in back["declared_current"]] == ["34.000"]
     assert [row["mass_g"] for row in back["transfers"]] == ["40.000"]
@@ -784,18 +915,20 @@ async def test_unsaved_formations_list_unfixed_pairs(
 
 
 async def test_foreign_fresh_row_does_not_quash_scoped_key(
-    screen, planning_client, auth_headers
+    screen, planning_client, auth_headers, planning_sessionmaker
 ) -> None:
-    """032/П.2 (review кр.1, must_fix): «последняя» — в ПРЕДЕЛАХ формирования.
+    """032/П.2 (review кр.1) → 035/П.4, новая постановка: «последняя» — в
+    ПРЕДЕЛАХ набора выбранной версии (∪ пачки её пары).
 
-    Два формирования с общим ключом: чужая пачка (пара 100 × new) с более
-    свежей строкой того же ключа НЕ гасит ключ своей пары — фильтр пачек
-    стоит внутри подзапроса `latest`. Дефект кр.1: глобальный max(batch_id)
-    брал чужую строку, scoped-фильтр внешнего запроса её отбрасывал — и ключ
-    (Розница × 00005 × 2026-12) исчезал из выдачи пары 101 целиком, правка
-    своей пары (34.000) пропадала при возврате к паре."""
-    # Чужая пачка: ДРУГАЯ пара (100 × new), тот же ключ, более свежая строка
-    # (batch_id выше пачек пары 101 × new), значение 99.000.
+    Две версии с общим ключом: версия 111 (базис 100) несёт более свежую
+    строку того же ключа (99.000, batch_id выше пачек версии 110) — она НЕ
+    гасит ключ scoped-выдачи версии 110 (базис 101): фильтр пачек стоит
+    внутри подзапроса `latest` (до group_by). Дефект кр.1: глобальный
+    max(batch_id) брал чужую строку, scoped-фильтр внешнего запроса её
+    отбрасывал — и ключ (Розница × 00005 × 2026-12) исчезал из выдачи
+    формирования целиком, правка (34.000) пропадала при возврате."""
+    # Чужая версия: базис 100, запись 111 (черновик); её пачка — тот же ключ,
+    # более свежая строка (batch_id выше пачек версии 110), значение 99.000.
     await _declare(
         planning_client,
         auth_headers,
@@ -803,18 +936,60 @@ async def test_foreign_fresh_row_does_not_quash_scoped_key(
         [_declared_row(screen["new_capture_id"], mass_g="99.000")],
         formation=(100, screen["new_capture_id"]),
     )
+    async with planning_sessionmaker() as session:
+        recorded = set(
+            (
+                await session.execute(
+                    select(DeclaredInputBatch.id).where(
+                        DeclaredInputBatch.client_ref == "scr-7"
+                    )
+                )
+            ).scalars()
+        )
+        session.add_all(
+            [
+                _batch(
+                    111,
+                    kind="Оперативный",
+                    loaded_at=datetime(2026, 11, 22, 8, 0),
+                    capture_id=screen["new_capture_id"],
+                ),
+                PlanVersion(
+                    id=5,
+                    load_batch_id=111,
+                    client_ref="scr-ver-111",
+                    capture_id=screen["new_capture_id"],
+                    basis_batch_id=100,
+                    plan_identity="identity-111",
+                    status="draft",
+                    created_by="user@karatov.co",
+                    created_at=datetime(2026, 11, 22, 9, 0),
+                ),
+                *(
+                    PlanVersionInput(version_id=5, declared_batch_id=batch_id)
+                    for batch_id in sorted(recorded)
+                ),
+            ]
+        )
+        await session.commit()
 
-    # Своя пара (101 × new): правка на месте — чужая свежая строка её не гасит.
+    # Своя версия (110, базис 101): правка на месте — чужая свежая строка
+    # версии 111 её не гасит.
     body = await _get(planning_client, auth_headers)
     assert [row["mass_g"] for row in body["declared_current"]] == ["34.000"]
     assert [row["mass_g"] for row in body["transfers"]] == ["40.000"]
 
-    # Чужая пара (100 × new): видит СВОЁ свежее значение, не «пусто».
-    other = await _get(planning_client, auth_headers, basis_batch_id=100)
+    # Чужая версия (111, базис 100): видит СВОЁ свежее значение, не «пусто»
+    # (и по дефолт-правилу — 111 последняя под базисом 100).
+    other = await _get(
+        planning_client, auth_headers, basis_batch_id=100, version_batch_id=111
+    )
     assert [row["mass_g"] for row in other["declared_current"]] == ["99.000"]
     assert other["transfers"] == []
+    default_under = await _get(planning_client, auth_headers, basis_batch_id=100)
+    assert [row["mass_g"] for row in default_under["declared_current"]] == ["99.000"]
 
-    # Возврат к своей паре — воспроизводимость (правка не потерялась).
+    # Возврат к своей версии — воспроизводимость (правка не потерялась).
     back = await _get(planning_client, auth_headers)
     assert [row["mass_g"] for row in back["declared_current"]] == ["34.000"]
 
@@ -897,36 +1072,39 @@ async def test_version_basis_carries_its_recorded_inputs(
         )
         await session.commit()
 
-    # Корректировка плана №300 (свежая экранная запись — селект по умолчанию):
-    # набор записи версии ВОСПРОИЗВОДИТСЯ — входы видны ещё до правок пары.
+    # 035/П.1: дефолт эталона — НЕ черновик: selected — файловый 101 (последний
+    # файловый, согласованных нет), список «Базис» несёт только файловые.
     body = await _get(planning_client, auth_headers)
-    assert body["basis"]["selected"]["load_batch_id"] == 300
+    assert body["basis"]["selected"]["load_batch_id"] == 101
+    assert [item["load_batch_id"] for item in body["basis"]["versions"]] == [101, 100]
+
+    # Корректировка под базисом 100 («Версия» — 300, последняя под ним):
+    # набор записи версии ВОСПРОИЗВОДИТСЯ — входы видны ещё до правок пары.
+    body = await _get(planning_client, auth_headers, basis_batch_id=100)
     assert sorted(row["mass_g"] for row in body["declared_current"]) == [
         "11.000",
         "22.000",
     ]
-    # 034/П.2: экранные версии несут эталон — версия 300 «под базисом 100»:
-    # список селекта «Версия» при ЭТАЛОНЕ 100 (свёртка «рабочих версий под
-    # базисом»); дефолт-эталон 300 (свежая, согласованных нет) — под ним пусто.
+    # 034/П.2 → 035: экранные версии несут эталон — версия 300 «под базисом 100»
+    # (список «Версии» при ЭТАЛОНЕ 100); дефолт-эталон 101 — под ним версия 110
+    # фикстуры (свёртка «рабочих версий под базисом»).
     body = await _get(planning_client, auth_headers)
-    assert body["basis"]["versions_under"] == []
+    assert [item["load_batch_id"] for item in body["basis"]["versions_under"]] == [110]
     body = await _get(planning_client, auth_headers, basis_batch_id=100)
     under = body["basis"]["versions_under"]
     assert [item["load_batch_id"] for item in under] == [300]
     assert under[0]["basis_batch_id"] == 100
     assert under[0]["plan_status"] == "draft"
-    with_basis = [
-        item for item in body["basis"]["versions"] if item["load_batch_id"] == 300
-    ]
-    assert with_basis[0]["basis_batch_id"] == 100
+    # 035/П.1: в списке «Базис» черновика 300 нет (скрыт) — эталон 300
+    # появится только после согласования; сейчас он только «Версия» под 100.
     # Запись версии зафиксировала пачки пары — индикатор пары (100, new) погас.
     assert {"basis_batch_id": 100, "capture_id": new_id} not in (
         body["unsaved_formations"]
     )
 
-    # Правка той же пары (300 × new), ключ scr-8, свежее записи версии:
+    # Правка той же пары (100 × new), ключ scr-8, свежее записи версии:
     # 55.000 перекрывает 11.000 (max(batch_id) внутри объединения набора
-    # версии и пачек пары) — «входы последней версии X + пачки той же пары».
+    # версии и пачек пары) — «входы последней версии X + текущие черновики».
     # load_batch строки — 300: свежесть 019 требует последнюю успешную оси
     # (2027, Оперативный) — батч 300, вставленный выше, свежее 102.
     await _declare(
@@ -934,14 +1112,14 @@ async def test_version_basis_carries_its_recorded_inputs(
         auth_headers,
         "scr-10",
         [_declared_row(new_id, mass_g="55.000", load_batch_id=300)],
-        formation=(300, new_id),
+        formation=(100, new_id),
     )
-    body = await _get(planning_client, auth_headers, basis_batch_id=300)
+    body = await _get(planning_client, auth_headers, basis_batch_id=100)
     assert sorted(row["mass_g"] for row in body["declared_current"]) == [
         "22.000",
         "55.000",
     ]
-    assert {"basis_batch_id": 300, "capture_id": new_id} in body["unsaved_formations"]
+    assert {"basis_batch_id": 100, "capture_id": new_id} in body["unsaved_formations"]
 
     # Смена слепка: пара (300 × old) пуста, набор версии (300 × new) не
     # тянется за батчем базиса — чистый старт (входы принадлежат паре).

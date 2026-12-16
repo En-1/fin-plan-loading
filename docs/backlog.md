@@ -289,3 +289,15 @@
 - `web/src/pages/PlanOutputPage.tsx:1095-1097` · висячий блок после переноса `basisOptions` · review 034 (`53e42a9`, nit) · 2026-12-15
 
 - `web/src/pages/PlanOutputPage.tsx:281-309` · reload без отмены устаревшего ответа (пред-существующая гонка, вне инкремента 034) · review 034 (`53e42a9`, nit) · 2026-12-15
+
+- `web/src/plan/Toolbar.tsx:127,144-148` + `web/src/plan/toolbarOptions.ts:189-196` · свежая версия из 409, синтезированная в селект «Версии», помечается «файл» в раскрытом списке/тултипе (409-payload не несёт план-статус; может быть черновиком чужой цепочки) · фикс: сервер дополнить `fresh_load_batch` полем `plan_status`, либо эвристика «файл» только при `capture_id != null && status == null` (файловые несут capture_id по F18, синтез — null) + тест · review 035 (`6c10e89`, should №1) · 2026-12-16
+
+- `web/src/pages/PlanOutputPage.tsx:892-907` · окно гонки stale-автоцикла: модаль активна (flow idle) на время пре-фетча снимка до writeOnce — быстрый клик даёт параллельный writeOnce (идемпотентно: client_ref тот же, UNIQUE; но возможна IntegrityError-модаль поверх идущей записи) · фикс: flow «saving»/in-flight до пре-фетча · review 035 (`6c10e89`, should №2) · 2026-12-16
+
+- `web/src/pages/PlanOutputPage.tsx:335-346` · устаревший комментарий (сервер-дефолт до 035) + мёртвая ветка авто-дефолта (условие не наступает; effectiveBasisId:1229-1235 догоняет) · review 035 (`6c10e89`, nit) · 2026-12-16
+
+- `web/src/plan/Toolbar.tsx:281-291` · стрелки ‹ › сдвига окна без границ клампинга (прототип клампит prototype.html:2039, веб — нет) · review 035 (`6c10e89`, nit) · 2026-12-16
+
+- `src/app/routers/planning_screen.py:456-463` · `version_batch_id` не проверяется на принадлежность выбранному базису (прямой вызов API молча воспроизводит входы чужой цепочки; фронт такие пары не шлёт) · фикс: 422 или откат к дефолту · review 035 (`6c10e89`, nit) · 2026-12-16
+
+- `web/src/plan/Toolbar.tsx:250-257` + `web/src/plan/screen.css:208-222` · «есть свежее» — button без onClick: фокус/Enter нажимают пустоту (в прототипе span role=img) · review 035 (`6c10e89`, nit) · 2026-12-16

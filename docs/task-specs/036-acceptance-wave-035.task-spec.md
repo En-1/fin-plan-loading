@@ -1,6 +1,6 @@
 # Бриф 036 — волна приёмки 035: запись от выбранной версии, шапка, нулевые черновики
 
-**Окно: 036.** Артефакты: `docs/handoff/036-freeze.md`, `docs/gates/036-verify.md`, `docs/gates/036-review.md`.
+**Номер окна: 036.** Артефакты: `docs/handoff/036-freeze.md`, `docs/gates/036-verify.md`, `docs/gates/036-review.md`.
 
 **Маршрут и гейты:** task-spec → реализация → гейты `verify + review` · GLM-5.3 · medium
 (исполнитель max_turns 120, гейты 80; при лимите среды/квоты — узкий мандат «довести до

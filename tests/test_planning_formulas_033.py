@@ -1,10 +1,13 @@
-"""033/REQ-1+REQ-4: направленческий разрез и рабочее значение брака — сервер.
+"""033/REQ-1+REQ-2+REQ-4: направленческий разрез, рабочее значение брака и
+итоги за пересечение — сервер.
 
 Общая фикстура `tests/golden/screen_rollup_033_fixture.json` (числа — ручной
 расчёт) читается этим тестом (pytest) и фронтовым `rollupParity.test.ts`
 (node --test): одна и та же свёртка обязана совпадать поровну — паритет
 `compute_rollup` ↔ `computeAll` (бриф 033, «Ограничения»). Ветви REQ-4
 (закрытый/as_of/будущий) покрыты и напрямую (`working_brak`), и свёрткой.
+«Расчётный выпуск» (REQ-1) и ΣПН за пересечение (REQ-2, Δзаказов) — функциями
+модуля (`release_output`/`release_orders`), теми же, что читает роутер.
 """
 from __future__ import annotations
 
@@ -23,7 +26,8 @@ from app.planning.formulas import (
     OrdersRowOperands,
     ScreenOperands,
     compute_rollup,
-    r2,
+    release_orders,
+    release_output,
     working_brak,
 )
 
@@ -206,18 +210,30 @@ def test_server_rollup_033_fixture() -> None:
             assert calc.ez == _d(expected["ez"])
 
     # «Расчётный выпуск» за пересечение: (ΣЗапуск − ΣБрак_раб) + Остатки +
-    # ΣЕщеЗаяв по месяцам базиса, БЕЗ переносов (формула releaseOutput фронта;
-    # здесь — та же арифметика от dir_calc: сверка ручных чисел фикстуры).
+    # ΣЕщеЗаяв по месяцам базиса, БЕЗ переносов — ФУНКЦИЯ модуля (release_output,
+    # REQ-1): та же арифметика, что читает роутер для П.1; направление без
+    # строк — в dir_calc есть (ez из строк), в release — своя строка.
     basis_months = {_m(m) for m in fixture["basis_months"]}
     for expected in fixture["expected"]["release"]:
         per = rollup.dir_calc[expected["direction"]]
-        total = Decimal(0)
-        for mi, month in enumerate(months):
-            if month not in basis_months:
-                continue
-            calc = per[mi]
-            total += (calc.zap or Decimal(0)) - calc.brak + (calc.ost or Decimal(0)) + calc.ez
-        assert r2(total) == _d(expected["value"]), expected["direction"]
+        assert release_output(per, tuple(months), basis_months) == _d(
+            expected["value"]
+        ), expected["direction"]
+    # Пересечения нет (базис пуст) — None («—»), не 0; направления в разрезе
+    # нет — 0 при непустом базисе (сумма пустого множества).
+    assert release_output(rollup.dir_calc["ВЭД"], tuple(months), frozenset()) is None
+    assert release_output(None, tuple(months), basis_months) == Decimal(0)
+
+    # REQ-2: Σ ПланНовый строк направления за то же пересечение (Δзаказов,
+    # release_orders) — функции роутера блока basis_repro; направление без
+    # строк (Выставка — только пары) — 0.
+    for expected in fixture["expected"]["release_orders"]:
+        value = release_orders(
+            rollup.row_calc, expected["direction"], tuple(months), basis_months
+        )
+        assert value == _d(expected["value"]), expected["direction"]
+    # Пустой разрез (строк нет вообще) — 0: Δзаказов честен без «—».
+    assert release_orders({}, "ВЭД", tuple(months), basis_months) == Decimal(0)
 
     for calc, expected in zip(
         rollup.balances, fixture["expected"]["balances"], strict=True

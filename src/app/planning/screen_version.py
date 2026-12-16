@@ -64,6 +64,8 @@ from app.planning.formulas import (
     ScreenRollup,
     compute_rollup,
     r2,
+    release_orders,
+    release_output,
 )
 from app.planning.vitrine import (
     CHANNEL_TO_DIRECTION,
@@ -702,6 +704,115 @@ async def load_operands(
         # 033/REQ-3: справочник «% планового брака» появится пачкой П.3
         # (миграция 0022 + чтение); до него — пусто, отсутствие записи = 0%.
     )
+
+
+# ─── Воспроизведение базиса — второй расчёт снимка (033/REQ-2) ──────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class BasisReproSums:
+    """Итоги воспроизведения базиса за пересечение, по направлениям (коды).
+
+    Блок ответа `release_plan` рядом с `basis_plan`: Δвыпуска/Δзаказов
+    считаются на фронте как ПВ_тек − pv / ПН_тек − pn (текущая сторона —
+    живой расчёт с черновиками, серверу недоступен).
+    """
+
+    #: «Расчётный выпуск» базиса (формула REQ-1) — ПВ базиса по направлениям.
+    pv: dict[str, Decimal]
+    #: Σ ПланНовый строк базиса — план заказов базиса по направлениям.
+    pn: dict[str, Decimal]
+
+
+#: Сентинел client_ref воспроизведения: тело НЕ пишется, поле обязательно
+#: у `PlanVersionBody` — маркер отличим в трассировке, если кто-то поднимет.
+REPRO_CLIENT_REF = "basis-repro"
+
+
+async def basis_repro_sums(
+    session: AsyncSession,
+    *,
+    basis_batch: LoadBatch,
+    months: tuple[date, ...],
+    basis_months: frozenset[date],
+) -> BasisReproSums | None:
+    """Второй расчёт снимка — ВОСПРОИЗВЕДЕНИЕ базиса (033/REQ-2, REQ-8 ФД §8).
+
+    `load_operands` от операндов базисной версии → `compute_rollup` → итоги
+    по направлениям за пересечение (месяцы окна, где у базиса есть плановые
+    строки). Операнды экранной версии — её слепок (`PlanVersion.capture_id`),
+    её базис (`PlanVersion.basis_batch_id`, NULL — ГФП-фолбэк) и её
+    версионированный набор входов (`plan_version_input`); у файлового базиса
+    заголовка нет — слепок батча (`load_batch.capture_id`, F18) без
+    declared-входов, «план прошлый» воспроизведения — его собственные строки
+    (файл и есть план, план заказов — реальный базис сравнения Δзаказов).
+
+    Замки записи версии НЕ ХРАНЯТСЯ: воспроизведение берёт канон экрана
+    (`defaultLocks` — месяц строго позже месяца as_of слепка открыт); as_of —
+    «сейчас» записи, лучший детерминированный портрет её экрана. Отнесение
+    остатков не хранится тоже — направленческие итоги читают остатки по
+    месяцам (В9), поле не влияет; переносы в «Расчётный выпуск» не входят
+    (REQ-1). `check_fresh=False`: снимок — чтение, оси записи не охраняет.
+
+    None — пересечения нет (caller не зовёт при пустом `basis_plan`).
+    Отказ операндов (слепок базиса вычищен, справочник потерял код) —
+    `DeclaredRejectedError` НАВЕРХ: снимок деградирует блоком, не 422.
+    """
+    if not basis_months:
+        return None
+    version = await session.scalar(
+        select(PlanVersion).where(PlanVersion.load_batch_id == basis_batch.id)
+    )
+    if version is not None:
+        capture_id: int | None = version.capture_id
+        own_basis: int | None = version.basis_batch_id
+        declared_ids = tuple(
+            (
+                await session.execute(
+                    select(PlanVersionInput.declared_batch_id)
+                    .where(PlanVersionInput.version_id == version.id)
+                    .order_by(PlanVersionInput.declared_batch_id)
+                )
+            ).scalars()
+        )
+    else:
+        capture_id = basis_batch.capture_id
+        own_basis = basis_batch.id
+        declared_ids = ()
+    if capture_id is None:
+        # Файловый базис без слепка (F8.1 незаполнен): операндов факта нет —
+        # воспроизведение невозможно, Δ на экране «—».
+        return None
+    capture = await load_capture(session, capture_id)
+    as_of_month = capture.as_of.date().replace(day=1) if capture.as_of else None
+    # as_of непуст в контракте захвата; None (синтетика фикстур) — «всё закрыто»
+    # (та же консервативная ветка, что working_brak): ЕщеЗаяв 0, замков нет.
+    locks = (
+        tuple(month > as_of_month for month in months)
+        if as_of_month is not None
+        else (False,) * len(months)
+    )
+    body = PlanVersionBody(
+        client_ref=REPRO_CLIENT_REF,
+        capture_id=capture_id,
+        basis_batch_id=own_basis,
+        declared_batch_ids=declared_ids,
+        months=tuple(months),
+        locks=locks,
+        ost_assign=None,
+        plan_identity=None,
+        comment=None,
+    )
+    rollup = compute_rollup(await load_operands(session, body, check_fresh=False))
+    pv: dict[str, Decimal] = {}
+    for direction, per in rollup.dir_calc.items():
+        value = release_output(per, tuple(months), basis_months)
+        pv[direction] = ZERO if value is None else value
+    pn = {
+        direction: release_orders(rollup.row_calc, direction, tuple(months), basis_months)
+        for direction in sorted(pv)
+    }
+    return BasisReproSums(pv=pv, pn=pn)
 
 
 # ─── Сборка write-payload (чистая) ──────────────────────────────────────────────────

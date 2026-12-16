@@ -70,6 +70,7 @@ request_period`) и переносы (оси различны). Каждая с�
 """
 from __future__ import annotations
 
+import logging
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -81,7 +82,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import CurrentUser, RequiredUser
 from app.capture.models import GRAIN_SUMMARY, STATUS_ACCEPTED
 from app.capture.queries import rows_are_hidden
-from app.planning.screen_version import STATUS_AGREED as STATUS_PLAN_AGREED
+from app.declared_inputs.models import DeclaredRejectedError
+from app.planning.screen_version import (
+    STATUS_AGREED as STATUS_PLAN_AGREED,
+)
+from app.planning.screen_version import (
+    basis_repro_sums,
+)
 from app.planning.vitrine import (
     CHANNEL_TO_DIRECTION,
     DIRECTION_REFERENCE,
@@ -107,6 +114,8 @@ from db.models import (
 from db.session import get_session
 
 router = APIRouter()
+
+log = logging.getLogger("fin_plan.planning.screen")
 
 #: Селект базиса экрана — последние привязанные оперативные версии (П.2 окна 027:
 #: 5 записей для селекта — метка слепка-основы, дата, статус, комментарий, identity;
@@ -774,7 +783,8 @@ async def release_plan(
     ФД §2); несуществующий или не-`summary` — 422. `captures` — список для селекта
     (5 последних, с счётчиком планов слепка). 035/П.4: `version_batch_id`/
     `version_is_new` — селект «Версии»: scoped-выдача входов от ЦЕПОЧКИ ВЕРСИЙ
-    (набор входов выбранной записи версии), не от пары.
+    (набор входов выбранной записи версии), не от пары. 033/REQ-2: `basis_repro` —
+    итогы ВОСПРОИЗВЕДЕНИЯ базиса за пересечение (второй расчёт снимка).
     """
     if start is None:
         start = _month_start(date.today())
@@ -868,6 +878,41 @@ async def release_plan(
     if selected is not None and selected.rows_purged_at is None:
         basis_plan = await _plan_sums(session, selected.id, window)
 
+    # 033/REQ-2: Δвыпуска/Δзаказов за пересечение — базис воспроизводится
+    # ВТОРЫМ расчётом снимка (load_operands от ЕГО операндов → compute_rollup,
+    # `basis_repro_sums`); блок — рядом с basis_plan. Пересечение = месяцы
+    # окна с плановыми строками базиса (basis_plan уже читается по окну).
+    # Воспроизведение — вспомогательный расчёт: смерть его операндов (слепок
+    # базиса вычищен, справочник потерял код) НЕ роняет снимок — блок пуст,
+    # Δ на экране «—» (как «Изм от» без базиса), причина — в логе.
+    basis_repro: list[dict[str, Any]] | None = None
+    if basis_plan:
+        try:
+            repro = await basis_repro_sums(
+                session,
+                basis_batch=selected,
+                months=tuple(window),
+                basis_months=frozenset(
+                    date.fromisoformat(row["period"]) for row in basis_plan
+                ),
+            )
+        except DeclaredRejectedError as error:
+            log.warning(
+                "basis_repro: воспроизведение базиса %s отклонено: %s",
+                selected.id if selected is not None else None,
+                error,
+            )
+            repro = None
+        if repro is not None:
+            basis_repro = [
+                {
+                    "direction_code": direction,
+                    "pv": str(repro.pv[direction].quantize(GRAMS_2)),
+                    "pn": str(repro.pn[direction].quantize(GRAMS_2)),
+                }
+                for direction in sorted(repro.pv)
+            ]
+
     # 031/П.2: годовой — ПО ГОДУ МЕСЯЦА окна (не «один latest на всё окно»):
     # переходящее окно ноя-26…фев-27 читает годовой-2026 для 2026-месяцев и
     # годовой-2027 для 2027-месяцев. Ответ — список батчей по годам окна и
@@ -936,5 +981,10 @@ async def release_plan(
         "transfers": transfers,
         "unsaved_formations": unsaved_formations,
         "basis_plan": basis_plan,
+        # 033/REQ-2: итоги воспроизведения базиса за пересечение по
+        # направлениям (pv — «Расчётный выпуск» базиса, pn — Σ ПланНовый);
+        # null — воспроизведения нет: базиса/пересечения нет либо операнды
+        # мертвы (деградация блока, не снимка).
+        "basis_repro": basis_repro,
         "annual_plan": annual_plan,
     }

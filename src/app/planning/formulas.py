@@ -23,7 +23,7 @@
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_FLOOR, Decimal
@@ -506,3 +506,55 @@ def compute_rollup(operands: ScreenOperands) -> ScreenRollup:
         balances=balances,
         dir_calc=dir_calc,
     )
+
+
+# ─── Итоги направления за пересечение (033/REQ-1, REQ-2) ───────────────────────────
+
+
+def release_output(
+    per: list[DirMonthCalc] | None,
+    months: tuple[date, ...],
+    basis_months: Collection[date],
+) -> Decimal | None:
+    """«Расчётный выпуск» направления за ПЕРЕСЕЧЕНИЕ (033/REQ-1) — точный порт
+    TS `releaseOutput` (`formulas.ts`; паритет — общая фикстура 033).
+
+    (ΣЗапуск − ΣБрак_рабочий) + Остатки + ΣЕщеЗаяв по месяцам окна, где у
+    базиса есть плановые строки, БЕЗ переносов — одной суммой. Пересечения
+    нет (базиса нет/пуст) — None («—» на экране, как «Изм от»); направления
+    в разрезе нет (ни пар, ни строк) — 0: «—» только про отсутствие
+    пересечения.
+    """
+    if not basis_months:
+        return None
+    if per is None:
+        return ZERO
+    total = Decimal(0)
+    for mi, month in enumerate(months):
+        if month not in basis_months:
+            continue
+        calc = per[mi]
+        total += (calc.zap or Decimal(0)) - calc.brak + (calc.ost or Decimal(0)) + calc.ez
+    return r2(total)
+
+
+def release_orders(
+    row_calc: Mapping[tuple[str, str], list[RowMonthCalc]],
+    direction: str,
+    months: tuple[date, ...],
+    basis_months: Collection[date],
+) -> Decimal:
+    """Σ ПланНовый строк направления за ПЕРЕСЕЧЕНИЕ (033/REQ-2, Δзаказов).
+
+    Порт TS `releaseOrders` (паритет — общая фикстура 033). Пустое
+    пересечение caller не допускает (блок воспроизведения не собирается),
+    сумма по пустому фильтру — 0.
+    """
+    total = Decimal(0)
+    for (row_direction, _group), per in row_calc.items():
+        if row_direction != direction:
+            continue
+        for mi, month in enumerate(months):
+            if month in basis_months:
+                total += per[mi].pn
+    return r2(total)

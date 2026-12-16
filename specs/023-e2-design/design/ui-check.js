@@ -5,6 +5,10 @@
 // редактор переноса «База ⟲ ± Плановый запуск», форма без обязательного основания,
 // инлайн-ввод переноса по клику (итерация 6), тултипы стр. 2 — направления + переносы
 // без служебной подписи-пояснения (итерация 7 — исправление итерации 6).
+// 032/034/035 (окна fin-plan): scope-пары и индикатор (032), тройка
+// «Базис/Версия/Слепок» и stale-переключение «Версии» (034), модель «эталон —
+// цепочка — факт» (035): шапка одной строкой, список базисов — только эталоны,
+// дефолты/чистый старт, флоу «Сохранить» 2 клика, stale доводит запись автоматом.
 'use strict';
 const fs = require('fs');
 const html = fs.readFileSync(require('path').join(__dirname, 'prototype.html'), 'utf8');
@@ -373,7 +377,7 @@ setTimeout(() => {
     if (h.indexOf(fmtN(30000)) < 0) throw new Error('перенос из формы с пустым основанием не записан');
     fire({ 'data-act': 'oclose' });
   });
-  step('сохранение: шаг 1 → шаг 2 (основания) → подтверждение', () => {
+  step('сохранение: диалог сверки → основания → «Записать» (035/П.5 — одно действие, ступеней нет)', () => {
     fire({ 'data-act': 'save' });
     fire({ 'data-act': 'save-go2' });
     const fill = Object.assign(fakeEl('input'), { value: 'Основание на шаге 2' });
@@ -448,7 +452,7 @@ setTimeout(() => {
      (до блока 032: бут-состояние детерминировано — v4 под эталоном v3,
      слепок #412; блок 032 после него повторяет цикл 409 на применённых
      операндах — applyFresh409 идемпотентен). --- */
-  step('034/П.1: тулбар — тройка полей «Базис/Версия/Слепок»: подписи-серым, однострочные пункты, точки-статусы, «— новая»', () => {
+  step('034/П.1 → 035/П.6: тулбар — тройка полей «Базис/Версия/Слепок»: подписи-серым, компактные метки, точки-статусы, «— новая»', () => {
     const h = pageHtml();
     if (h.indexOf('flabel">Базис') < 0) throw new Error('нет поля «Базис» (подпись-серым)');
     if (h.indexOf('flabel">Версия') < 0) throw new Error('нет поля «Версия»');
@@ -456,7 +460,7 @@ setTimeout(() => {
     if (h.indexOf('data-chg="version"') < 0) throw new Error('нет селекта «Версия»');
     if (h.indexOf('data-chg="snap"') < 0) throw new Error('нет селекта «Слепок»');
     if (h.indexOf('— новая (чистый лист)') < 0) throw new Error('нет строки «— новая (чистый лист)» первой');
-    if (h.indexOf('v4 · 17.11 · сл.412 ⬡') < 0) throw new Error('нет версии под базисом с точкой черновика (v4 ⬡)');
+    if (h.indexOf('v4 ⬡') < 0) throw new Error('нет версии под базисом с точкой черновика (v4 ⬡, компакт — 035/П.6)');
     if (h.indexOf('#412 · 17.11 09:40 ●') < 0) throw new Error('слепок без даты+времени или точки «есть план» ●');
     if (h.indexOf('базис: v3') < 0) throw new Error('чип шапки не «базис: v3» (терминология 034)');
   });
@@ -468,7 +472,7 @@ setTimeout(() => {
     if (h.indexOf('<option value="new" class="newopt" selected') < 0) throw new Error('«— новая» не выбрана по дефолту под v2');
     fireChange({ 'data-chg': 'basis' }, 'v3');
     h = pageHtml();
-    if (h.indexOf('v4 · 17.11 · сл.412 ⬡') < 0) throw new Error('после возврата v3 версии v4 нет в списке');
+    if (h.indexOf('v4 ⬡') < 0) throw new Error('после возврата v3 версии v4 нет в списке');
   });
   step('034/П.3: stale-409 — заголовок «свежая версия оси», строка «Версия», кнопка «Обновить Версию и переподтвердить»', () => {
     fire({ 'data-act': 'sc', 'data-sc': 'stale' });
@@ -484,17 +488,102 @@ setTimeout(() => {
     if (dlg.indexOf('Обновить Версию и переподтвердить') < 0) throw new Error('кнопка не «Обновить Версию и переподтвердить»');
     if (dlg.indexOf('v5') < 0) throw new Error('свежая версия v5 не названа');
   });
-  step('034/П.2: «Обновить Версию и переподтвердить» — Версия → v5, Базис остаётся v3, слепок #413; запись без повторного 409', () => {
+  step('034/П.2 → 035/П.5: «Обновить Версию и переподтвердить» — v5 применяется, Базис остаётся v3, слепок #413; запись доводится АВТОМАТОМ, повторного 409 нет', () => {
     fire({ 'data-act': 'stale-refresh' });
     let h = pageHtml();
     if (h.indexOf('<option value="v3" selected>') < 0) throw new Error('Базис (эталон) переключился — должен остаться v3');
-    if (h.indexOf('value="v5" selected') < 0) throw new Error('«Версия» не переключена на v5 из ответа');
     if (h.indexOf('слепок #413') < 0) throw new Error('слепок не переключён на #413');
     if (h.indexOf('слепок обновился') >= 0) throw new Error('стале-баннер не погас (операнды применены)');
-    fire({ 'data-act': 'save' }); fire({ 'data-act': 'save-go2' }); fire({ 'data-act': 'save-go' });
-    h = pageHtml();
-    if (h.indexOf('План сохранён') < 0) throw new Error('повторное подтверждение не прошло (нет «План сохранён»)');
+    /* 035/П.5: применённая v5 — родитель автоматической записи: версия v6
+       («План сохранён: версия v6.») — без ручного повтора и без нового 409. */
+    if (h.indexOf('План сохранён: версия v6.') < 0) throw new Error('035/П.5: запись не доведена автоматом (нет «План сохранён: версия v6.»)');
     if (els['#overlays'].innerHTML.indexOf('409') >= 0) throw new Error('повторный 409 — цикл не разомкнут');
+    if (h.indexOf('value="v6" selected') < 0) throw new Error('записанная v6 не показана селектом «Версия»');
+    fire({ 'data-act': 'closesaved' });
+  });
+  /* --- 035: модель «эталон — цепочка — факт» (решения владельца 16.12):
+     шапка одной строкой, список базисов — только эталоны, дефолты/чистый
+     старт, флоу «Сохранить» 2 клика, stale доводит запись автоматом.
+     Начало — сброс демо-панели: ось версий и селекты тройки возвращаются к
+     бут-состоянию (сценарии 034 дописали v5/v6 сверху). --- */
+  step('035/П.6: шапка одной строкой — селекты окна свёрнуты в ‹ › + микро-селект «3/4», тройка компактна, бейдж «Корректировка №4», «есть свежее» — точка у «Слепка»', () => {
+    fire({ 'data-act': 'sc', 'data-sc': 'reset' });
+    const h = pageHtml();
+    if ((h.match(/data-act="wshift"/g) || []).length !== 2) throw new Error('нет стрелок окна ‹ › (сдвиг старта)');
+    if (h.indexOf('class="wmicro"') < 0) throw new Error('нет микро-селекта горизонта «3/4»');
+    if (h.indexOf('data-chg="start"') >= 0) throw new Error('селект старта окна не свёрнут в стрелки ‹ ›');
+    if (h.indexOf('v3 · файл') < 0) throw new Error('базис — не компактная метка файлового эталона («v3 · файл»)');
+    if (h.indexOf('v4 ⬡') < 0) throw new Error('версия — не компактная метка «v4 ⬡»');
+    if (h.indexOf('Корректировка №4') < 0) throw new Error('нет бейджа режима «Корректировка №4» (производная базис × версия)');
+    if (h.indexOf('class="fdot"') < 0) throw new Error('«есть свежее» — не точка у «Слепка» (fdot, 035/П.6)');
+    if (h.indexOf('⟲') < 0) throw new Error('«Сбросить черновики» — не глиф ⟲ (текст только у «Сохранить»)');
+  });
+  step('035/П.1: список «Базис» — только ЭТАЛОНЫ: файловые v3/v2 («· файл»), черновик v4 скрыт', () => {
+    const h = pageHtml();
+    const m = h.match(/<select data-chg="basis"[^>]*>([\s\S]*?)<\/select>/);
+    if (!m) throw new Error('нет селекта «Базис»');
+    if (m[1].indexOf('value="v4"') >= 0) throw new Error('черновик v4 показан в списке базисов (дефект 7)');
+    if (m[1].indexOf('value="v3"') < 0 || m[1].indexOf('value="v2"') < 0) throw new Error('файловые эталоны v3/v2 не в списке базисов');
+  });
+  step('035/П.2: смена базиса — чистый старт (черновики гасятся, «Версия» = последняя под базисом — «Корректировка №4»); «— новая» — чистый лист', () => {
+    fire({ 'data-act': 'corr-form', 'data-d': 'Клиенты ОСП', 'data-g': 'Массовка', 'data-m': '2' });
+    els['#corr-v'] = Object.assign(fakeEl('input'), { id: 'corr-v', value: '7000' });
+    els['#corr-b'] = Object.assign(fakeEl('textarea'), { id: 'corr-b', value: 'Основание 035' });
+    fire({ 'data-act': 'corr-save' });
+    let h = pageHtml();
+    if (h.indexOf('Сохранить <span class="badge-n">1</span>') < 0) throw new Error('черновик не создан (нет бейджа «Сохранить 1»)');
+    fireChange({ 'data-chg': 'basis' }, 'v2');
+    h = pageHtml();
+    if (h.indexOf('Сохранить <span class="badge-n">1</span>') >= 0) throw new Error('смена базиса НЕ погасила черновики (чистый старт)');
+    if (h.indexOf('Новый план') < 0) throw new Error('под v2 (версий нет) режим не «Новый план»');
+    if (h.indexOf('<option value="new" class="newopt" selected') < 0) throw new Error('«— новая» не выбрана по дефолту под v2');
+    fireChange({ 'data-chg': 'basis' }, 'v3');
+    h = pageHtml();
+    if (h.indexOf('value="v4" selected') < 0) throw new Error('возврат v3: «Версия» не на последней версии под базисом (v4)');
+    if (h.indexOf('Корректировка №4') < 0) throw new Error('возврат v3: режим не «Корректировка №4» (дефолт-правило П.2)');
+    /* черновик поверх корректировки — «— новая» гасит (чистый лист, дефект 3c) */
+    fire({ 'data-act': 'corr-form', 'data-d': 'Клиенты ОСП', 'data-g': 'Массовка', 'data-m': '2' });
+    els['#corr-v'] = Object.assign(fakeEl('input'), { id: 'corr-v', value: '7000' });
+    els['#corr-b'] = Object.assign(fakeEl('textarea'), { id: 'corr-b', value: 'Основание 035 (чистый лист)' });
+    fire({ 'data-act': 'corr-save' });
+    fireChange({ 'data-chg': 'version' }, 'new');
+    h = pageHtml();
+    if (h.indexOf('Сохранить <span class="badge-n">1</span>') >= 0) throw new Error('«— новая» НЕ погасила черновики (чистый лист)');
+    if (h.indexOf('Новый план') < 0) throw new Error('«— новая» не перевела режим в «Новый план»');
+  });
+  step('035/П.5: stale-409 несёт ОБОИ оси; «Обновить Версию и переподтвердить» применяет обе и доводит запись до конца АВТОМАТОМ (один цикл, без ручного повтора)', () => {
+    fire({ 'data-act': 'sc', 'data-sc': 'stale' });
+    fire({ 'data-act': 'corr-form', 'data-d': 'Клиенты ОСП', 'data-g': 'Массовка', 'data-m': '2' });
+    els['#corr-v'] = Object.assign(fakeEl('input'), { id: 'corr-v', value: '7000' });
+    els['#corr-b'] = Object.assign(fakeEl('textarea'), { id: 'corr-b', value: 'Основание 035-stale' });
+    fire({ 'data-act': 'corr-save' });
+    fire({ 'data-act': 'save' });
+    fire({ 'data-act': 'save-go' });
+    const dlg = els['#overlays'].innerHTML;
+    if (dlg.indexOf('409') < 0) throw new Error('нет stale-409');
+    if (dlg.indexOf('<td>Слепок</td>') < 0) throw new Error('409 не называет слепок (ось факта)');
+    if (dlg.indexOf('<td>Версия</td>') < 0) throw new Error('409 не называет версию (ось записи)');
+    fire({ 'data-act': 'stale-refresh' });
+    const h = pageHtml();
+    if (h.indexOf('План сохранён') < 0) throw new Error('035/П.5: запись не доведена автоматом (нет «План сохранён»)');
+    if (h.indexOf('слепок #413') < 0) throw new Error('свежий слепок не применён (#413)');
+    if (els['#overlays'].innerHTML.indexOf('409') >= 0) throw new Error('повторный 409 — двойной цикл не разомкнут');
+    fire({ 'data-act': 'closesaved' });
+  });
+  step('035/П.5: флоу «Сохранить» — 2 КЛИКА: диалог сразу со снимком сверки, «Записать» пишет пачку и версию одним действием (ступени нет)', () => {
+    fire({ 'data-act': 'corr-form', 'data-d': 'Клиенты ОСП', 'data-g': 'Массовка', 'data-m': '2' });
+    els['#corr-v'] = Object.assign(fakeEl('input'), { id: 'corr-v', value: '7000' });
+    els['#corr-b'] = Object.assign(fakeEl('textarea'), { id: 'corr-b', value: 'Основание 035-флоу' });
+    fire({ 'data-act': 'corr-save' });
+    fire({ 'data-act': 'save' });
+    const dlg = els['#overlays'].innerHTML;
+    if (dlg.indexOf('Правки к сохранению') < 0) throw new Error('диалог не открыт сразу со снимком сверки');
+    if (dlg.indexOf('Перейти к подтверждению') >= 0) throw new Error('ступень «перейти к подтверждению» не убрана (П.5)');
+    if (dlg.indexOf('Шаг 1 из 2') >= 0 || dlg.indexOf('Шаг 2 из 2') >= 0) throw new Error('диалог остался двухшаговым');
+    if (dlg.indexOf('data-act="save-go"') < 0) throw new Error('нет кнопки «Записать»');
+    fire({ 'data-act': 'save-go' });
+    const h = pageHtml();
+    if (h.indexOf('План сохранён') < 0) throw new Error('«Записать» не записал пачку+версию (нет «План сохранён»)');
     fire({ 'data-act': 'closesaved' });
   });
   /* --- 032: stale/конфликт — ПОСЛЕ тултипов стр. 2: входы парные (П.2), блок
@@ -514,25 +603,25 @@ setTimeout(() => {
     fire({ 'data-act': 'save-go' });
     fire({ 'data-act': 'stale-refresh' });
   });
-  /* 032/П.4 (review кр.1 should_fix): «Обновить и переподтвердить» ПРИМЕНЯЕТ
-     свежие операнды — витрина пересчитана от #413 (аналог web applyFreshOperands
-     + reload) — и повторное подтверждение проходит БЕЗ нового 409: цикл
-     «подтверждение на устаревших операндах» разомкнут (saveflow, кейс
-     «v26/v27 одной оси»). */
-  step('032/П.4: после «Обновить и переподтвердить» — свежий слепок применён, повтор проходит без 409', () => {
-    const ov1 = els['#overlays'].innerHTML;
-    if (ov1.indexOf('Правки к сохранению') < 0) throw new Error('после обновления не открыт предпросмотр сохранения (шаг 1)');
-    if (pageHtml().indexOf('слепок #413 от 19.11 08:15') < 0) throw new Error('свежий слепок #413 не применён к витрине');
+  /* 032/П.4 (review кр.1 should_fix) → 035/П.5: «Обновить и переподтвердить»
+     ПРИМЕНЯЕТ свежие операнды (аналог web applyFreshOperands + reload) и
+     035: ДОИСПОЛНЯЕТ запись автоматом — баннер «План сохранён» без ручного
+     повтора и без нового 409 (цикл «подтверждение на устаревших операндах»
+     разомкнут; слепок #413 применён к витрине). */
+  step('032/П.4 → 035/П.5: после «Обновить и переподтвердить» — свежий слепок применён, запись доведена АВТОМАТОМ (без ручного повтора и нового 409)', () => {
+    const h0 = pageHtml();
+    if (h0.indexOf('слепок #413 от 19.11 08:15') < 0) throw new Error('свежий слепок #413 не применён к витрине');
+    if (h0.indexOf('План сохранён') < 0) throw new Error('035/П.5: запись не доведена автоматом (нет «План сохранён»)');
     /* черновик поверх обновления (как в бою: правки живы после 409), с основанием —
-       проходной путь save-go (unnamedDrafts пуст) */
+       запись от свежих операндов проходит без 409 */
     fire({ 'data-act': 'corr-form', 'data-d': 'Клиенты ОСП', 'data-g': 'Массовка', 'data-m': '2' });
     els['#corr-v'] = Object.assign(fakeEl('input'), { id: 'corr-v', value: '7000' });
     els['#corr-b'] = Object.assign(fakeEl('textarea'), { id: 'corr-b', value: 'Черновик поверх обновления (демо 032/П.4)' });
     fire({ 'data-act': 'corr-save' });
-    fire({ 'data-act': 'save' }); fire({ 'data-act': 'save-go2' });
+    fire({ 'data-act': 'save' });
     fire({ 'data-act': 'save-go' });
     const h = pageHtml();
-    if (h.indexOf('План сохранён') < 0) throw new Error('повторное подтверждение не прошло (нет баннера «План сохранён»)');
+    if (h.indexOf('План сохранён') < 0) throw new Error('повторное сохранение не прошло (нет баннера «План сохранён»)');
     if (els['#overlays'].innerHTML.indexOf('409') >= 0) throw new Error('повторный 409 — цикл не разомкнут');
     fire({ 'data-act': 'closesaved' });
   });

@@ -625,7 +625,9 @@ test("buildPlanVersionPayload: операнды-ссылки, набор вхо�
   assert.equal(r.payload.capture_id, 412); // слепок-основа снимка
   assert.equal(r.payload.basis_batch_id, 103); // ЭТАЛОН сравнения (не меняется stale-диалогом)
   assert.equal(r.payload.parent_batch_id, 27); // 034/П.2: РОДИТЕЛЬ записи — «Версия»
-  // Набор входов: батчи действующих строк + новая пачка, отсортирован, без дублей
+  // Набор входов (035/П.4 — ОТ ЦЕПОЧКИ): батчи действующих строк (после 035 —
+  // scoped-выдача version_batch_id: входы выбранной версии + правки пары) +
+  // новая пачка, отсортирован, без дублей
   assert.deepEqual(r.payload.declared_batch_ids, [71, 72, 615]);
   assert.deepEqual(r.payload.months, [...M]);
   assert.deepEqual(r.payload.locks, [false, true, true]);

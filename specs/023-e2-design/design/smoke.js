@@ -104,4 +104,72 @@ if (D.applyFreshVersion({ version: 'v4', snap: 412 }, null).version !== 'v4') fr
 if (D.applyFreshVersion({ version: 'v4', snap: 412 }, {}).snap !== 412) freshOk = false;         // чужеродная форма — не применяется
 console.log('applyFreshVersion (034/П.2): Версия+слепок переключаются, Базиса в выборе НЕТ — ' + (freshOk ? 'ok' : 'FAIL'));
 if (!freshOk) { console.error('FAIL: applyFreshVersion сломал выбор или внёс эталон'); process.exit(1); }
+
+// 035/П.1 (модель «эталон — цепочка — факт», решения владельца 16.12):
+// basisOptions — список «Базис» ТОЛЬКО эталоны: согласованные записи (⬤) +
+// файловые планы (заголовка экранной записи нет — «эталоны по построению»);
+// черновики скрыты (доступны как «Версия» под своим базисом — дефект 7:
+// записанная версия «создала новый базис»). Дефолт — последний согласованный
+// ПО ВСЕЙ оси, не в пределах топ-5 (дефект 8: согласованный эталон выпал из
+// топ-5 свежими записями, дефолт «не нашёлся»), дописывается в выдачу;
+// согласованных нет — последний файловый (web-аналоги: сервер _default_basis
+// + дописывание в release_plan).
+const axis35 = [
+  { v: 'v4', basis: 'v3', status: 'draft' },
+  { v: 'v3', basis: null, status: null },
+  { v: 'v2', basis: null, status: null }
+];
+const bo35 = D.basisOptions(axis35, 5);
+let basisOk = true;
+if (bo35.list.length !== 2 || bo35.list.some(function(x){ return x.v === 'v4'; })) basisOk = false;  // черновик скрыт
+if (!bo35.def || bo35.def.v !== 'v3') basisOk = false;                                              // согласованных нет — последний файловый
+const axisTop = [
+  { v: 'v10', basis: null, status: null }, { v: 'v9', basis: null, status: null },
+  { v: 'v8', basis: null, status: null }, { v: 'v7', basis: null, status: null },
+  { v: 'v6', basis: null, status: null },
+  { v: 'v5', basis: 'v3', status: 'agreed' },   // согласованный ВНЕ топ-5
+  { v: 'v4', basis: 'v3', status: 'draft' }
+];
+const boTop = D.basisOptions(axisTop, 5);
+if (!boTop.def || boTop.def.v !== 'v5') basisOk = false;                 // дефолт — последний согласованный всей оси
+if (!boTop.list.some(function(x){ return x.v === 'v5'; })) basisOk = false;  // дефолт дописан в выдачу (вне топ-5)
+if (boTop.list.some(function(x){ return x.v === 'v4'; })) basisOk = false;   // черновик скрыт и тут
+console.log('basisOptions (035/П.1): только согласованные+файловые, черновик скрыт; дефолт — последний согласованный всей оси (вне топ-5) — ' + (basisOk ? 'ok' : 'FAIL'));
+if (!basisOk) { console.error('FAIL: basisOptions отдал не эталоны или потерял дефолт вне топ-5'); process.exit(1); }
+
+// 035/П.3: modeOf — режим записи = производная (базис, ВЕРСИЯ), слепок НЕ
+// участвует (строгость v8 «слепок = основе версии → корректировка» снята
+// решением 16.12): экранная запись (несёт plan_identity) → «Корректировка №X»
+// (запись — новая версия цепочки того же плана), «— новая»/файловая → «Новый
+// план» (web-аналог: modeOfVersion).
+let modeOk = true;
+if (!D.modeOf({ v: 'v4', basis: 'v3', status: 'draft' }).isCorrection) modeOk = false;
+if (D.modeOf({ v: 'v4', basis: 'v3', status: 'draft' }).text !== 'Корректировка №4') modeOk = false;
+if (D.modeOf(null).isCorrection || D.modeOf(null).text !== 'Новый план') modeOk = false;          // «— новая»
+if (D.modeOf({ v: 'v3', basis: null, status: null }).isCorrection) modeOk = false;                // файловая — без identity
+console.log('modeOf (035/П.3): режим = (базис, версия) — слепок не участвует; identity → «Корректировка №X» — ' + (modeOk ? 'ok' : 'FAIL'));
+if (!modeOk) { console.error('FAIL: modeOf не развёл режим по (базис, версия)'); process.exit(1); }
+
+// 035/П.2/П.4: versionScope — параметры среза снимка по селекту «Версии»:
+// выбранная версия → scoped-выдача ЕЁ входов (version_batch_id), «— новая» →
+// ЧИСТЫЙ ЛИСТ (version_is_new), дефолт (селект не трогали) — пусто: сервер
+// сам берёт «последнюю сохранённую под базисом» (web-аналог:
+// versionScopeParams).
+let scopeOk = true;
+if (JSON.stringify(D.versionScope(true, 'v4')) !== '{"version_batch_id":"v4"}') scopeOk = false;
+if (JSON.stringify(D.versionScope(true, null)) !== '{"version_is_new":true}') scopeOk = false;
+if (JSON.stringify(D.versionScope(false, 'v4')) !== '{}' || JSON.stringify(D.versionScope(false, null)) !== '{}') scopeOk = false;
+console.log('versionScope (035/П.2/П.4): выбранная → version_batch_id; «— новая» → version_is_new; дефолт → пусто — ' + (scopeOk ? 'ok' : 'FAIL'));
+if (!scopeOk) { console.error('FAIL: versionScope неверно отображает селект «Версии»'); process.exit(1); }
+
+// 035/П.4: parentForNew — родитель записи («поверх чего пишем», основа
+// stale-оси): выбранная «Версия»; у «— новой» — последний батч ЦЕПОЧКИ под
+// базисом, при её отсутствии — свежий эталон оси (web-аналог:
+// parentForNewVersion).
+let parOk = true;
+if (D.parentForNew('v4', null, axis35) !== 'v4') parOk = false;                       // выбранная версия
+if (D.parentForNew(null, [{ v: 'v4' }], axis35) !== 'v4') parOk = false;              // «— новая» → цепочка под базисом
+if (D.parentForNew(null, [], axis35) !== 'v3') parOk = false;                         // цепочки нет → эталон оси (первый список базисов)
+console.log('parentForNew (035/П.4): версия; «— новая» — цепочка под базисом, затем эталон оси — ' + (parOk ? 'ok' : 'FAIL'));
+if (!parOk) { console.error('FAIL: parentForNew неверно выбирает родителя записи'); process.exit(1); }
 console.log('PASS');

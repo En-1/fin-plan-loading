@@ -63,6 +63,15 @@ body.rail .app-main{margin-left:56px}
 .newopt{color:var(--fp-null)}
 .usdot{border:none;background:transparent;cursor:pointer;padding:3px;line-height:0;display:inline-flex;margin-left:2px}
 .usdot .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--fp-warn)}
+/* 035/П.6: шапка одной строкой — бейдж режима, «есть свежее» — точка, окно — ‹ › + микро-селект */
+.mode{font-size:12px;color:var(--fp-null);border:1px solid var(--fp-line);border-radius:6px;padding:3px 8px;flex:none;white-space:nowrap;background:#fff}
+.mode.corr{color:var(--fp-ink);border-color:var(--m-blue);background:var(--m-blue-bg)}
+.fdot{border:none;background:transparent;padding:3px;line-height:0;display:inline-flex;margin-left:2px}
+.fdot .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--fp-warn)}
+.wbar{display:flex;gap:4px;align-items:center;flex:none}
+.wbtn{border:1px solid var(--fp-line);background:#fff;border-radius:6px;width:24px;height:25px;cursor:pointer;font-size:15px;line-height:1;color:var(--fp-ink);padding:0 2px}
+.wbtn:hover{background:var(--m-blue-bg)}
+.wmicro{padding:4px 5px;border:1px solid var(--fp-line);border-radius:6px;background:#fff;font-size:12.5px;width:40px}
 .mchips{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
 .mc2{display:inline-flex;align-items:stretch;border:1px solid var(--fp-line);border-radius:7px;overflow:hidden;background:#fff;flex:none}
 .mc2>button{border:none;background:none;padding:5px 9px;cursor:pointer;font-size:12.5px;color:var(--fp-null)}
@@ -788,10 +797,63 @@ function applyFreshVersion(sel, fresh){
   return out;
 }
 
+/* 035 (модель «эталон — цепочка — факт», решения владельца 16.12): список
+   «Базис» — только ЭТАЛОНЫ: согласованные записи (⬤, status agreed) и файловые
+   планы (заголовка экранной записи нет — «эталоны по построению», пометка
+   «файл»); черновики скрыты (доступны только как «Версия» под своим базисом —
+   живой дефект 7: записанная версия «создала новый базис»). Дефолт —
+   последний согласованный ПО ВСЕЙ оси, не в пределах топ-5 (живой дефект 8:
+   согласованный эталон выпал из топ-5 свежими записями, дефолт «не нашёлся»
+   при переоткрытии); дефолт ДОПИСЫВАЕТСЯ в выдачу при выходе за лимит.
+   Согласованных нет — последний файловый. Web-аналоги: сервер
+   _basis_versions (фильтр) + _default_basis (поиск без лимита) +
+   дописывание в release_plan. */
+function basisOptions(axis, limit){
+  var lim = limit || 5;
+  var etl = axis.filter(function(x){ return x.status === 'agreed' || x.basis == null; });
+  var def = etl.filter(function(x){ return x.status === 'agreed'; })[0] || etl[0] || null;
+  var list = etl.slice(0, lim);
+  if (def && !list.some(function(x){ return x.v === def.v; })) list.push(def);
+  return { list: list, def: def };
+}
+/* 035/П.3: режим записи = производная (базис, ВЕРСИЯ) — слепок НЕ участвует
+   (строгость v8 «слепок = основе версии → корректировка» снята решением
+   16.12): экранная запись (basis записи = эталону — версия несёт
+   plan_identity, сервер генерирует при первой записи) → «Корректировка №X»
+   (запись — новая версия цепочки ТОГО ЖЕ плана); «— новая»/файловая (без
+   identity) → «Новый план». Web-аналог: modeOfVersion. */
+function modeOf(x){
+  if (x && x.basis != null)
+    return { isCorrection: true, text: 'Корректировка №' + parseInt(String(x.v).slice(1), 10) };
+  return { isCorrection: false, text: 'Новый план' };
+}
+/* 035/П.2/П.4: параметры среза снимка по селекту «Версии»: выбранная версия —
+   scoped-выдача ЕЁ входов (version_batch_id), «— новая» — ЧИСТЫЙ ЛИСТ
+   (version_is_new — набор версии НЕ воспроизводится), дефолт (селект не
+   трогали) — оба отсутствуют: сервер сам берёт «последнюю сохранённую под
+   базисом» (нет версий → «— новая»). Web-аналог: versionScopeParams. */
+function versionScope(picked, version){
+  if (!picked) return {};
+  if (version == null) return { version_is_new: true };
+  return { version_batch_id: version };
+}
+/* 035/П.4: родитель записи («поверх чего пишем», основа stale-оси): выбранная
+   «Версия»; у «— новой» — последний батч ЦЕПОЧКИ под базисом (versionsUnder[0]),
+   при её отсутствии — свежий эталон оси (первый списка базисов: ось после
+   035/П.1 отфильтрована до согласованных/файловых — черновики скрыты, прежний
+   «топ оси» из неё не собирается). Web-аналог: parentForNewVersion. */
+function parentForNew(effVersion, under, axis){
+  if (effVersion != null) return effVersion;
+  if (under && under.length) return under[0].v;
+  var et = basisOptions(axis, 5).list[0];
+  return et ? et.v : null;
+}
+
 var FPDATA = { MONTHS: MONTHS, DEF_LOCKS: DEF_LOCKS, GROUPS_B: GROUPS_B, GOLD: GOLD, DIR_META: DIR_META, MAG: MAG,
   buildFixture: buildFixture, seedManual: seedManual, computeAll: computeAll,
   ezAt: ezAt, ppAt: ppAt, firstOpenIdx: firstOpenIdx, transferCell: transferCell, selfTest: selfTest, r2: r2,
-  kgC: kgC, cmpTipData: cmpTipData, scopeInputs: scopeInputs, versionsUnderBasis: versionsUnderBasis, applyFreshVersion: applyFreshVersion };
+  kgC: kgC, cmpTipData: cmpTipData, scopeInputs: scopeInputs, versionsUnderBasis: versionsUnderBasis, applyFreshVersion: applyFreshVersion,
+  basisOptions: basisOptions, modeOf: modeOf, versionScope: versionScope, parentForNew: parentForNew };
 if (typeof globalThis !== 'undefined') globalThis.FPDATA = FPDATA;
 /*@@DATA_END@@*/
 </script>
@@ -829,11 +891,14 @@ var state = {
    эталоном v3 на паре (v3 × #412) — сид-правки бут-состояния её входы; v3/v2 —
    файловые (заголовка нет, точки статуса нет). Чужая запись (демо-409) и
    собственные сохранения дописываются сверху — версии не исчезают. */
-var AXIS_VERSIONS = [
+var AXIS_SEED = [
   { v: 'v4', basis: 'v3', status: 'draft', when: '17.11', snap: 412 },
   { v: 'v3', basis: null, status: null, when: '17.11', snap: 412 },
   { v: 'v2', basis: null, status: null, when: '03.11', snap: 407 }
 ];
+/* 035: бут-состояние оси — «Сброс» демо-панели возвращает ось и селекты
+   тройки к нему (сценарии 032/034/035 дописывают записи сверху). */
+var AXIS_VERSIONS = AXIS_SEED.slice();
 /* 034/П.2: свежая версия оси из 409 (чужая запись поверх v4 от слепка #413,
    под ЧУЖИМ эталоном v2 — случай синтеза действующей вне списка базиса). */
 var FRESH409 = { version: 'v5', snap: 413, when: '19.11', at: '08:15' };
@@ -841,6 +906,18 @@ var FRESH409 = { version: 'v5', snap: 413, when: '19.11', at: '08:15' };
 function boot(){
   state.fixture = D.buildFixture(1);
   state.manual = D.seedManual();
+  /* 035: полный сброс к бут-состоянию — ось версий, селекты тройки и слепок
+     («Сброс» демо-панели и пере-загрузка; сценарии дописывают записи сверху —
+     без этого сброс оставлял мутировавшую ось). */
+  AXIS_VERSIONS = AXIS_SEED.slice();
+  /* 035/П.1: дефолт базиса — последний согласованный (basisOptions); в демо-оси
+     согласованных нет → последний файловый = v3. */
+  state.basis = (D.basisOptions(AXIS_SEED, 5).def || {}).v || 'v3';
+  state.version = 'v4';
+  state.versionNew = false;
+  state.snapshot = { id: 412, at: '17.11.2026 09:40' };
+  state.staleArmed = false; state.conflictArmed = false; state.saved = null; state.overlay = null;
+  state.drafts = { corrections: [], transfers: [] };
   /* 032/П.2: сохранённые входы принадлежат паре (базис × слепок) витрины,
      где их записали; фикстура сида — пара бут-состояния (v3 × #412). */
   state.manual.corrections.concat(state.manual.transfers).forEach(function(x){
@@ -974,16 +1051,13 @@ function toolbarHtml(){
     '<button role="tab" aria-pressed="' + (state.tab === 'cmp') + '" data-act="tab" data-tab="cmp">Сравнение итогов</button></div>';
   h += '<div class="tsep"></div>';
   h += '<div class="tselects">' +
-    '<select data-chg="start" aria-label="Месяц начала окна" data-tip="Месяц начала окна планирования">' + startOpts() + '</select>' +
-    '<select data-chg="horizon" aria-label="Горизонт" data-tip="Горизонт окна, месяцев">' +
-    '<option value="3"' + (state.horizon === 3 ? ' selected' : '') + '>3 мес.</option><option value="4"' + (state.horizon === 4 ? ' selected' : '') + '>4 мес.</option></select>' +
-    /* 034/П.1: тройка «Базис / Версия / Слепок» одним рядом — подпись-серым
-       (.flabel), значение-основным; пункты списков — ОДНОЙ строкой; статусы
-       версий — точками ⬤ согласован / ⬡ черновик (тултип — на селекте). */
+    /* 035/П.6: селекты окна СВЁРНТЫ — старт сдвигают стрелки ‹ ›, горизонт —
+       микро-селект «3/4» (оба — у чипов месяцев ниже); шапка — ОДНОЙ строкой.
+       Тройка — компактными значениями («v3 ⬤» / «v4 ⬡» / «#412 · 17.11 09:40»,
+       дата/статус — в тултипах селектов), статусы — точками ⬤/⬡, файловые —
+       «· файл» без точки. */
     '<span class="tfield"><span class="flabel">Базис</span>' +
-    '<select data-chg="basis" aria-label="Базис — эталон сравнения: версия прошлого плана" data-tip="Базис — эталон сравнения (выбранная версия прошлого плана, по умолчанию последний согласованный). Выбирается ТОЛЬКО руками: «Сохранить» и stale-409 его не меняют">' +
-    '<option value="v3"' + (state.basis === 'v3' ? ' selected' : '') + '>v3 · 17.11</option>' +
-    '<option value="v2"' + (state.basis === 'v2' ? ' selected' : '') + '>v2 · 03.11</option></select></span>' +
+    '<select data-chg="basis" aria-label="Базис — эталон: согласованная версия или файловый план" data-tip="Базис — ЭТАЛОН: согласованная версия (⬤) или файловый Excel-план («файл», эталоны по построению); черновиков в списке нет. Дефолт — последний согласованный. Выбирается ТОЛЬКО руками: «Сохранить» и stale-409 его не меняют">' + basisOpts() + '</select></span>' +
     '<span class="tfield"><span class="flabel">Версия</span>' +
     '<select data-chg="version" aria-label="Версия — рабочая версия под базисом (родитель записи)" data-tip="Версия — рабочая версия под выбранным базисом (родитель записи: «поверх чего пишем»). Сюда переключает stale-409, «Согласовать» действует на неё">' + versionOpts() + '</select>' +
     /* 034/П.4: маркер несохранённых правок — точка у поля «Версия»: клик
@@ -994,9 +1068,35 @@ function toolbarHtml(){
       return '<button class="usdot" data-act="jump" data-tip="Есть несохранённое формирование (базис ' + uns[0].basis + ', слепок #' + uns[0].snap + '). Щелчок — выставить эту пару (базис + слепок)" aria-label="Несохранённое формирование: базис ' + uns[0].basis + ', слепок #' + uns[0].snap + '. Перейти"><span class="dot"></span></button>';
     })() + '</span>' +
     '<span class="tfield"><span class="flabel">Слепок</span>' +
-    '<select data-chg="snap" aria-label="Слепок — срез факта формирования" data-tip="Слепок — версия факта формирования (дата и время); ● — по этому слепку уже есть план">' + snapOpts() + '</select></span>' +
+    '<select data-chg="snap" aria-label="Слепок — срез факта (последний по умолчанию)" data-tip="Слепок — срез ФАКТА (дата и время, своя ось: смену базиса/версии не следует — 035/П.3); ● — по этому слепку уже есть план">' + snapOpts() + '</select>' +
+    /* 035/П.6: «есть свежее» — ТОЧКА у поля «Слепок» (тултип), не плашка;
+       мягкий индикатор, не блокер (028/П.3). */
+    (function(){
+      return state.snapshot.id !== 413
+        ? '<span class="fdot" data-tip="Есть более свежий слепок — #413 · 19.11 08:15 (мягкий индикатор, не блокер)" role="img" aria-label="Есть более свежий слепок"><span class="dot"></span></span>'
+        : '';
+    })() + '</span>' +
+    /* 035/П.3/П.6: бейдж режима — производная (базис, ВЕРСИЯ): «Корректировка
+       №X» (запись — новая версия цепочки: входы последней версии + текущие
+       черновики) / «Новый план»; КОРОТКИЙ, полный текст — тултип; слепок
+       режим НЕ меняет (строгость v8 снята решением 16.12). */
+    (function(){
+      var cur = state.versionNew ? null : (AXIS_VERSIONS.filter(function(x){ return x.v === state.version; })[0] || null);
+      var m = D.modeOf(cur);
+      return '<span class="mode' + (m.isCorrection ? ' corr' : '') + '" data-tip="' + (m.isCorrection
+        ? 'Корректировка: «Сохранить» запишет НОВУЮ ВЕРСИЮ того же плана — входы последней версии + текущие черновики (накопление, 035/П.4)'
+        : 'Новый план: «Сохранить» создаст новый план (identity сгенерирует сервер); чистый лист — без воспроизведения входов версии') + '">' + m.text + '</span>';
+    })() +
     '</div>';
   h += '<div class="tsep"></div>';
+  h += '<div class="wbar" role="group" aria-label="Окно: сдвиг старта ‹ ›, горизонт, месяцы">' +
+    /* 035/П.6: окно — стрелки ‹ › (сдвиг старта на месяц) слева от чипов
+       месяцев + микро-селект «3/4» (горизонт), чипы остаются. */
+    '<button class="wbtn" data-act="wshift" data-dir="-1" data-tip="Сдвинуть окно на месяц раньше" aria-label="Окно на месяц раньше">‹</button>' +
+    '<button class="wbtn" data-act="wshift" data-dir="1" data-tip="Сдвинуть окно на месяц позже" aria-label="Окно на месяц позже">›</button>' +
+    '<select class="wmicro" data-chg="horizon" aria-label="Горизонт окна, месяцев" data-tip="Горизонт окна, месяцев">' +
+    '<option value="3"' + (state.horizon === 3 ? ' selected' : '') + '>3</option><option value="4"' + (state.horizon === 4 ? ' selected' : '') + '>4</option></select>' +
+    '</div>';
   h += '<div class="mchips" role="group" aria-label="Месяцы: щелчок по имени — показать/скрыть колонки; замок — открыт/закрыт для ввода">';
   windowMonths().forEach(function(i){
     var mo = D.MONTHS[i], on = state.locks[i], sel = state.sel.indexOf(i) >= 0;
@@ -1008,24 +1108,32 @@ function toolbarHtml(){
   h += '<div class="tspace"></div>';
   h += '<div class="pg-actions">' +
     '<button class="btn" data-act="xlsx" aria-label="Выгрузить в Excel" data-tip="Выгрузка в Excel: «что видно — то выгружается» (месяцы, замки, фильтры) · генерация на клиенте, реализация — окно 024">⤓ Excel</button>' +
-    '<button class="btn" data-act="resetdrafts" ' + (draftCount() === 0 ? 'disabled' : '') + '>Сбросить черновики</button>' +
+    '<button class="btn" data-act="resetdrafts" ' + (draftCount() === 0 ? 'disabled' : '') + ' data-tip="Сбросить черновики (⟲): несохранённые правки экрана — удалить" aria-label="Сбросить черновики">⟲</button>' +
     '<button class="btn btn-pri" data-act="save" ' + (draftCount() === 0 || state.scenario === 'empty' || state.scenario === 'error' ? 'disabled' : '') + '>Сохранить <span class="badge-n">' + draftCount() + '</span></button></div>';
   h += '</div>';
   return h;
 }
-function startOpts(){
+/* 035/П.1: список «Базис» — только ЭТАЛОНЫ (basisOptions): согласованные ⬤ +
+   файловые «· файл» (без статуса-точки — «эталоны по построению»); черновики
+   скрыты. Метка — КОМПАКТНАЯ (035/П.6: «vNN ⬤» / «vNN · файл», дата — в
+   тултипе селекта); дефолт — последний согласованный (нет — последний
+   файловый). */
+function basisOpts(){
+  var bo = D.basisOptions(AXIS_VERSIONS, 5);
   var h = '';
-  [0, 1].forEach(function(i){
-    h += '<option value="' + i + '"' + (state.startMonth === i ? ' selected' : '') + '>с ' + D.MONTHS[i].short + '</option>';
+  bo.list.forEach(function(x){
+    var mark = x.status === 'agreed' ? ' ⬤' : ' · файл';
+    h += '<option value="' + x.v + '"' + (state.basis === x.v ? ' selected' : '') + '>' + x.v + mark + '</option>';
   });
   return h;
 }
 
-/* 034/П.1: список «Версии» — «— новая (чистый лист)» ПЕРВОЙ строкой, далее
-   рабочие версии выбранного эталона (versionsUnderBasis, новые сверху);
+/* 034/П.1 → 035/П.6: список «Версии» — «— новая (чистый лист)» ПЕРВОЙ строкой,
+   далее рабочие версии выбранного эталона (versionsUnderBasis, новые сверху);
    действующая вне списка (stale-переключение на свежую версию ОСИ — чужая
    запись под другим базисом) синтезируется из списка оси, иначе селект
-   показал бы пусто. Пункты — одной строкой, статус — точкой. */
+   показал бы пусто. Метка — КОМПАКТНАЯ (035/П.6: «vNN ⬡/⬤», дата и слепок —
+   в тултипе селекта); статус — точкой, файловая — без точки. */
 function versionOpts(){
   var under = D.versionsUnderBasis(AXIS_VERSIONS, state.basis).slice();
   if (!state.versionNew && state.version && !under.some(function(x){ return x.v === state.version; })){
@@ -1035,7 +1143,7 @@ function versionOpts(){
   var h = '<option value="new" class="newopt"' + (state.versionNew ? ' selected' : '') + '>— новая (чистый лист)</option>';
   under.forEach(function(x){
     var dot = x.status === 'draft' ? ' ⬡' : (x.status === 'agreed' ? ' ⬤' : '');
-    h += '<option value="' + x.v + '"' + (!state.versionNew && state.version === x.v ? ' selected' : '') + '>' + x.v + ' · ' + x.when + (x.snap ? ' · сл.' + x.snap : '') + dot + '</option>';
+    h += '<option value="' + x.v + '"' + (!state.versionNew && state.version === x.v ? ' selected' : '') + '>' + x.v + dot + '</option>';
   });
   return h;
 }
@@ -1636,11 +1744,13 @@ function trfDlgHtml(o){
   return h;
 }
 
-/* диалог сохранения: шаг 1 предпросмотр → шаг 2 подтверждение (основания у безымянных обязательны) */
+/* 035/П.5 (REQ-5): ОДНОШАГОВОЕ подтверждение «Сохранить» — снимок сверки
+   (правки старое→новое, основания, итоги до/после, сверка балансов) и кнопка
+   «Записать», пишущая пачку входов И версию плана ОДНИМ действием; ступень
+   «перейти к подтверждению» убрана (владелец: «4 кнопки — это много»). */
 function saveDlgHtml(o){
-  var step = o.step || 1;
   var h = '<div class="ovl" data-ovl="save"><div class="dlg" role="dialog" aria-modal="true" aria-label="Сохранение плана">';
-  h += '<div class="dlg-h"><h3>Сохранить план — ' + (step === 1 ? 'предпросмотр' : 'подтверждение') + '</h3><button class="ibtn" data-act="oclose">✕</button></div><div class="dlg-b">';
+  h += '<div class="dlg-h"><h3>Сохранить план — сверка и запись</h3><button class="ibtn" data-act="oclose">✕</button></div><div class="dlg-b">';
   h += '<h4 style="margin:0 0 8px;font-size:13px">Правки к сохранению (' + draftCount() + ')</h4><table class="mini"><thead><tr><th>Тип</th><th>Ключ</th><th class="r">Было → станет</th><th>Основание</th></tr></thead><tbody>';
   state.drafts.corrections.forEach(function(dc){
     var old = null;
@@ -1678,24 +1788,20 @@ function saveDlgHtml(o){
     h += '<tr><td>' + D.MONTHS[b.m].label + '</td><td class="r">' + fmt(b.d1) + '</td><td class="r">' + fmt(b.d2) + '</td><td class="r">' + fmt(b.div) + '</td><td>' + s.label + '</td></tr>';
   });
   h += '</tbody></table>';
-  if (step === 1){
-    var missN = unnamedDrafts().length;
-    h += '<p style="margin:12px 0 0;font-size:12px;color:var(--fp-null)">Запись: план ' + state.version + ' → <b>' + nextVersion() + '</b> как версия plan_output (слепок-основа #' + state.snapshot.id + ', F18) + версионированный набор входов. Идемпотентность: (capture_id, версия корректировок).' +
-      (missN ? ' <b style="color:var(--fp-warn)">Основание обязательно: у ' + missN + ' черновиков его нет — шаг подтверждения потребует заполнить.</b>' : '') + '</p>';
-    h += '</div><div class="dlg-f"><span class="note">Шаг 1 из 2 — проверь правки</span><button class="btn" data-act="oclose">Назад</button><button class="btn btn-pri" data-act="save-go2">Перейти к подтверждению</button></div></div></div>';
+  /* 035/П.5: запись — пачка входов И версия одним действием; основания
+     безымянных — здесь же (ступени больше нет). */
+  h += '<p style="margin:12px 0 0;font-size:12px;color:var(--fp-null)">Запись: план ' + state.version + ' → <b>' + nextVersion() + '</b> — пачка входов и версия ОДНИМ действием (слепок-основа #' + state.snapshot.id + ', F18); входы версии — от цепочки (входы последней + текущие черновики). Идемпотентность: client_ref отправки.</p>';
+  var unnamed = unnamedDrafts();
+  if (unnamed.length){
+    h += '<h4 style="margin:16px 0 8px;font-size:13px;color:var(--fp-warn)">Основания обязательны (' + unnamed.length + ')</h4>';
+    unnamed.forEach(function(u, i){
+      h += '<div class="ifld"><label>' + (u.dir ? esc(u.dir) + ' × ' + esc(u.group) : 'перенос · ' + esc(u.group)) + ' · ' + (u.month || u.from + '→' + u.to) + ' <span class="req">*</span></label>' +
+        '<input class="inp fillbasis" data-fill="' + u.id + '" placeholder="С кем и когда согласовано"></div>';
+    });
   } else {
-    var unnamed = unnamedDrafts();
-    if (unnamed.length){
-      h += '<h4 style="margin:16px 0 8px;font-size:13px;color:var(--fp-warn)">Основания обязательны (' + unnamed.length + ')</h4>';
-      unnamed.forEach(function(u, i){
-        h += '<div class="ifld"><label>' + (u.dir ? esc(u.dir) + ' × ' + esc(u.group) : 'перенос · ' + esc(u.group)) + ' · ' + (u.month || u.from + '→' + u.to) + ' <span class="req">*</span></label>' +
-          '<input class="inp fillbasis" data-fill="' + u.id + '" placeholder="С кем и когда согласовано"></div>';
-      });
-    } else {
-      h += '<p style="margin:16px 0 0;font-size:13px">У всех правок есть основания. Подтверди запись версии <b>' + nextVersion() + '</b>.</p>';
-    }
-    h += '</div><div class="dlg-f"><span class="note">Шаг 2 из 2 — подтверждение</span><button class="btn" data-act="save-back">Назад</button><button class="btn btn-pri" data-act="save-go" id="save-final" ' + (unnamed.length ? 'disabled' : '') + '>Сохранить версию ' + nextVersion() + '</button></div></div></div>';
+    h += '<p style="margin:16px 0 0;font-size:13px">У всех правок есть основания. Подтверди запись версии <b>' + nextVersion() + '</b>.</p>';
   }
+  h += '</div><div class="dlg-f"><span class="note">035/П.5: «Записать» — пачка входов и версия ОДНИМ действием</span><button class="btn" data-act="oclose">Отмена</button><button class="btn btn-pri" data-act="save-go" id="save-final" ' + (unnamed.length ? 'disabled' : '') + '>Записать (' + draftCount() + ')</button></div></div></div>';
   return h;
 }
 function nextVersion(){ return 'v' + (parseInt(state.version.slice(1), 10) + 1); }
@@ -1707,12 +1813,12 @@ function resetDlgHtml(o){
 }
 function staleDlgHtml(o){
   return '<div class="ovl" data-ovl="stale"><div class="dlg-s" role="dialog" aria-modal="true"><div class="dlg-h"><h3>409 · свежая версия оси</h3><button class="ibtn" data-act="oclose">✕</button></div>' +
-    '<div class="dlg-b"><p style="margin:0 0 8px">Сохранение отклонено: слепок-основа обновился под тобой.</p>' +
+    '<div class="dlg-b"><p style="margin:0 0 8px">Сохранение отклонено: слепок-основа и версия-основа записи обновились под тобой — 409 несёт свежие операнды ОБОИХ осей разом (слепок + версия, 035/П.5).</p>' +
     '<table class="mini"><thead><tr><th></th><th>Твоя витрина</th><th>Свежий ответ</th></tr></thead><tbody>' +
     '<tr><td>Слепок</td><td>#' + state.snapshot.id + ' (' + state.snapshot.at + ')</td><td><b>#' + FRESH409.snap + ' (' + FRESH409.when + ' ' + FRESH409.at + ')</b></td></tr>' +
     '<tr><td>Версия</td><td>' + state.version + '</td><td><b>' + FRESH409.version + '</b> (чужая запись 19.11 08:40)</td></tr>' +
     '</tbody></table>' +
-    '<p style="margin:10px 0 0;font-size:12.5px;color:var(--fp-null)">«Обновить Версию и переподтвердить»: черновики сохранятся, витрина пересчитается от свежего снимка (Версия и слепок переключатся, Базис — эталон сравнения — останется), предпросмотр откроется заново.</p></div>' +
+    '<p style="margin:10px 0 0;font-size:12.5px;color:var(--fp-null)">«Обновить Версию и переподтвердить»: черновики сохранятся, витрина пересчитается от свежего снимка (Версия и слепок переключатся, Базис — эталон сравнения — останется), и запись будет доведена до конца автоматически — пачка входов и версия одним действием.</p></div>' +
     '<div class="dlg-f"><button class="btn" data-act="oclose">Отмена</button><button class="btn btn-pri" data-act="stale-refresh">Обновить Версию и переподтвердить</button></div></div></div>';
 }
 function conflictDlgHtml(o){
@@ -1926,16 +2032,33 @@ document.addEventListener('click', function(e){
     if (ref) state.drafts.transfers.push({ id: 'd-x' + Date.now(), group: ref.group, from: ref.from, to: ref.to, mass: ref.mass, basis: 'Откат: ' + ref.basis, kind: 'cancel', refId: rid });
     recompute(); state.overlay = null; state.toast = 'Черновик отката переноса (FR-031: новая правка)'; render(); return;
   }
-  if (act === 'save'){ state.overlay = { type: 'save', step: 1 }; render(); return; }
-  if (act === 'save-go2'){ state.overlay = { type: 'save', step: 2 }; render(); return; }
-  if (act === 'save-back'){ state.overlay = { type: 'save', step: 1 }; render(); return; }
+  if (act === 'wshift'){
+    /* 035/П.6: стрелки ‹ › сдвигают СТАРТ окна на месяц (демо-фикстура —
+     *  старт октябрь/ноябрь, clamp), горизонт — микро-селект «3/4» рядом. */
+    var wdir = +(b.getAttribute('data-dir') || 1);
+    state.startMonth = Math.max(0, Math.min(1, state.startMonth + wdir));
+    resetSelToOpen(); recompute(); render(); return;
+  }
+  if (act === 'save'){ state.overlay = { type: 'save' }; render(); return; }
+  /* 035/П.5: ступени нет — «Сохранить» открывает диалог сразу со снимком
+   *  сверки, «Записать» (save-go) пишет пачку входов И версию одним
+   *  действием. */
   if (act === 'save-go'){
     if (unnamedDrafts().length){ state.toast = 'Заполни основания у всех черновиков'; render(); return; }
     if (state.staleArmed){ state.overlay = { type: 'stale409' }; render(); return; }
     if (state.conflictArmed){ state.overlay = { type: 'conflict' }; render(); return; }
     applySave(); state.overlay = null; render(); return;
   }
-  if (act === 'stale-refresh'){ applyFresh409(); state.overlay = { type: 'save', step: 1 }; render(); return; }
+  if (act === 'stale-refresh'){
+    /* 035/П.5 (REQ-5): «Обновить Версию и переподтвердить» — применить
+     *  fresh_operands ОБОИХ осей (Версия + слепок; Базис-эталон не трогается)
+     *  И доисполнить запись автоматом (пачка + версия одним действием,
+     *  максимум один цикл — staleArmed гаснет, повторного 409 нет). Безымянные
+     *  основания — единственный ручный случай: диалог остаётся человеку. */
+    applyFresh409();
+    if (unnamedDrafts().length){ state.overlay = { type: 'save' }; render(); return; }
+    applySave(); state.overlay = null; render(); return;
+  }
   if (act === 'conflict-retry'){ state.conflictArmed = false; applySave(); state.overlay = null; render(); return; }
   /* 032/П.3: переход к несохранённому формированию одним кликом — селекты
      базиса/слепка переключаются на пару, витрина перечитывается (здесь —
@@ -1944,11 +2067,17 @@ document.addEventListener('click', function(e){
     var ups = unsavedFormations();
     if (ups.length){
       var p = ups[0];
+      /* 035/П.2: смена базиса парой — ЧИСТЫЙ СТАРТ (черновики гасятся);
+         смена только слепка — НЕ гасит (П.3: слепок-факт). */
+      if (state.basis !== p.basis)
+        state.drafts = { corrections: [], transfers: [] };
       state.basis = p.basis;
       state.snapshot = { id: p.snap, at: '07.11 18:20' };
-      /* 034/П.1: пара сменилась — «Версия» к дефолту под новым эталоном
-         (последняя сохранённая; нет сохранённых — «— новая»). */
-      state.versionNew = !D.versionsUnderBasis(AXIS_VERSIONS, p.basis).length;
+      /* 035/П.2: «Версия» — по дефолт-правилу под базисом пары: последняя
+         сохранённая; нет — «— новая». */
+      var underJ = D.versionsUnderBasis(AXIS_VERSIONS, p.basis);
+      if (underJ.length){ state.version = underJ[0].v; state.versionNew = false; }
+      else { state.versionNew = true; }
       recompute();
       state.toast = 'Формирование открыто: базис ' + p.basis + ' × слепок #' + p.snap + ' — входы пары на месте (переход одним кликом)';
     }
@@ -2033,24 +2162,38 @@ document.addEventListener('change', function(e){
   }
   if (t.getAttribute && t.getAttribute('data-chg') === 'horizon'){ state.horizon = +t.value; resetSelToOpen(); render(); }
   if (t.getAttribute && t.getAttribute('data-chg') === 'basis'){
-    state.basis = t.value; recompute();
-    /* 034/П.1: смена эталона — «Версия» к дефолту: последняя сохранённая под
-       НОВЫМ эталоном (нет сохранённых — «— новая», чистый лист). */
-    state.versionNew = !D.versionsUnderBasis(AXIS_VERSIONS, t.value).length;
-    state.toast = 'Базис переключён на ' + (t.value === 'v2' ? 'v2 (батч 03.11): открытое формирование — чистый старт, входы своей пары' : 'v3 (батч 17.11, последний)');
+    /* 035/П.2 (REQ-2): смена базиса — ЧИСТЫЙ СТАРТ (решения 16.12: чистый
+       старт — только «— новая» или смена базиса): черновики стейта гасятся;
+       «Версия» — по дефолт-правилу: последняя сохранённая ПОД базисом
+       (режим «Корректировка №X»), нет версий — «— новая» («Новый план»).
+       Слепок (факт) — своя ось, за базисом не следует (П.3). */
+    state.basis = t.value;
+    if (state.drafts.corrections.length || state.drafts.transfers.length)
+      state.drafts = { corrections: [], transfers: [] };
+    var underNew = D.versionsUnderBasis(AXIS_VERSIONS, t.value);
+    if (underNew.length){ state.version = underNew[0].v; state.versionNew = false; }
+    else { state.versionNew = true; }
+    recompute();
+    state.toast = 'Базис переключён на ' + (t.value === 'v2' ? 'v2 (файловый, 03.11): версий под ним нет — «— новая», чистый старт' : 'v3 (файловый, 17.11): корректировка последней версии — входы её цепочки');
     render();
   }
   if (t.getAttribute && t.getAttribute('data-chg') === 'version'){
-    /* 034/П.1: «Версия» — ручной выбор (родитель записи); Базис — эталон
-       сравнения — не трогается. */
+    /* 035/П.2/П.3: «Версия» — ручной выбор (родитель записи); Базис — эталон
+       сравнения — не трогается. «— новая» — ЧИСТЫЙ ЛИСТ: черновики стейта
+       гасятся (живой дефект 3c); выбор версии черновики НЕ гасит (правки
+       живут своей цепочкой); слепок за версией НЕ следует (входы читаются от
+       версии — versionScope, слепок — факт, П.3). */
     if (t.value === 'new'){
       state.versionNew = true;
-      state.toast = 'Новая (чистый лист): запись поверх последней версии оси; базис сравнения — ' + state.basis;
+      if (state.drafts.corrections.length || state.drafts.transfers.length)
+        state.drafts = { corrections: [], transfers: [] };
+      state.toast = 'Новая (чистый лист): черновики погашены; запись — новый план, базис сравнения — ' + state.basis;
     } else {
       state.versionNew = false;
       state.version = t.value;
       state.toast = 'Версия переключена на ' + t.value + ' (родитель записи; базис сравнения — ' + state.basis + ' — не меняется)';
     }
+    recompute();
     render();
   }
   if (t.getAttribute && t.getAttribute('data-chg') === 'snap'){
@@ -2133,7 +2276,7 @@ function wireTrfPreview(){
 
 /* ---------- сценарии демо-панели ---------- */
 function scenario(sc){
-  if (sc === 'reset'){ boot(); state.toast = 'Прототип сброшен к штатным фикстурам'; render(); return; }
+  if (sc === 'reset'){ boot(); state.loading = false; state.toast = 'Прототип сброшен к штатным фикстурам'; render(); return; }
   if (sc === 'big'){
     state.stress = !state.stress;
     state.fixture = D.buildFixture(state.stress ? 5 : 1, state.stress ? 777 : 20261117);
@@ -2166,12 +2309,14 @@ function refreshSnapshot(){
   state.toast = 'Витрина пересчитана от слепка #413; черновики сохранены';
 }
 
-/* 034/П.2: применить свежие операнды из 409 (кнопка диалога «Обновить Версию
-   и переподтвердить» и «Обновить» стале-баннера): ВЕРСИЯ (родитель записи) и
-   слепок переключаются на значения ответа, Базис (эталон сравнения) остаётся
-   — его в выборе НЕТ вовсе (applyFreshVersion), автоподмены эталона не может
-   быть (живой дефект 15.12: «создалась версия базиса»). Операнды применены —
-   повторное подтверждение уйдёт без 409 (цикл разомкнут). */
+/* 034/П.2 → 035/П.5: применить свежие операнды из 409 (кнопка диалога «Обновить
+   Версию и переподтвердить» и «Обновить» стале-баннера): ВЕРСИЯ (родитель
+   записи) и слепок переключаются на значения ответа — 409 несёт свежие
+   операнды ОБОИХ осей разом (сервер f29fe1d: check_fresh_operands) —, Базис
+   (эталон сравнения) остаётся — его в выборе НЕТ вовсе (applyFreshVersion),
+   автоподмены эталона не может быть (живой дефект 15.12: «создалась версия
+   базиса»). Операнды применены — запись доисполняется АВТОМАТОМ
+   (stale-refresh), повторного 409 нет (двойной цикл 16.12 разомкнут). */
 function applyFresh409(){
   var fr = D.applyFreshVersion({ version: state.version, snap: state.snapshot.id }, { version: FRESH409.version, snap: FRESH409.snap });
   if (fr.version !== state.version){

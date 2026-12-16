@@ -1,0 +1,371 @@
+{
+ "comment": "Общая фикстура паритета 033 (REQ-1 + REQ-4): один набор операндов читают серверная свёртка (tests/test_planning_formulas_golden.py) и фронтовый предпросмотр (web/src/plan/rollupParity.test.ts). Отличия от screen_rollup_fixture.json: as_of_month (2026-12 = месяц среза слепка: 2026-11 закрыт, 2027-01 будущий — три ветки REQ-4), scrap_rates (00001 = 10%, 00002 записи нет = 0% — NULL-политика REQ-3), dir_groups (пары направление × группа: группы — плоская сумма направлений, «Расчётный выпуск» считается по парам REQ-1), basis_months (пересечение для «Расчётного выпуска»: декабрь+январь, ноября в базисе нет). Числа — ручной расчёт. Массы строками (масштаб часть контракта).",
+ "months": [
+  "2026-11-01",
+  "2026-12-01",
+  "2027-01-01"
+ ],
+ "locks": [
+  false,
+  false,
+  true
+ ],
+ "ost_assign": "2027-01-01",
+ "as_of_month": "2026-12-01",
+ "scrap_rates": {
+  "00001": "0.10"
+ },
+ "basis_months": [
+  "2026-12-01",
+  "2027-01-01"
+ ],
+ "rows": [
+  {
+   "direction": "ВЭД",
+   "group": "00001",
+   "months": {
+    "2026-11-01": {
+     "plan_prev": "10.00",
+     "zaya_utv": "30.000"
+    },
+    "2026-12-01": {
+     "plan_prev": "20.00",
+     "zaya_utv": "15.000",
+     "ost": "5.000"
+    }
+   }
+  },
+  {
+   "direction": "Розница",
+   "group": "00002",
+   "months": {
+    "2026-12-01": {
+     "zaya_utv": "8.000"
+    },
+    "2027-01-01": {
+     "plan_prev": "12.00",
+     "zaya_utv": "6.000"
+    }
+   }
+  }
+ ],
+ "groups": [
+  {
+   "group": "00001",
+   "months": {
+    "2026-11-01": {
+     "zap": "100.000",
+     "brak": "4.000"
+    },
+    "2026-12-01": {
+     "zap": "50.000",
+     "brak": "2.000"
+    }
+   }
+  },
+  {
+   "group": "00002",
+   "months": {
+    "2026-12-01": {
+     "zap": "40.000",
+     "brak": "1.000"
+    }
+   }
+  }
+ ],
+ "dir_groups": [
+  {
+   "direction": "ВЭД",
+   "group": "00001",
+   "months": {
+    "2026-11-01": {
+     "zap": "60.000",
+     "brak": "1.000"
+    },
+    "2026-12-01": {
+     "zap": "20.000",
+     "brak": "2.000"
+    }
+   }
+  },
+  {
+   "direction": "Выставка",
+   "group": "00001",
+   "months": {
+    "2026-11-01": {
+     "zap": "40.000",
+     "brak": "3.000"
+    },
+    "2026-12-01": {
+     "zap": "30.000"
+    }
+   }
+  },
+  {
+   "direction": "Розница",
+   "group": "00002",
+   "months": {
+    "2026-12-01": {
+     "zap": "40.000",
+     "brak": "1.000"
+    }
+   }
+  }
+ ],
+ "corrections": [],
+ "transfers": [
+  {
+   "group": "00001",
+   "from": "2026-12-01",
+   "to": "2027-01-01",
+   "mass": "5.000"
+  }
+ ],
+ "expected": {
+  "rows": [
+   {
+    "direction": "ВЭД",
+    "group": "00001",
+    "months": [
+     {
+      "ez": "0.00",
+      "pn": "30.00"
+     },
+     {
+      "ez": "0.00",
+      "pn": "15.00"
+     },
+     {
+      "ez": "5.00",
+      "pn": "5.00"
+     }
+    ]
+   },
+   {
+    "direction": "Розница",
+    "group": "00002",
+    "months": [
+     {
+      "ez": "0.00",
+      "pn": "0.00"
+     },
+     {
+      "ez": "0.00",
+      "pn": "8.00"
+     },
+     {
+      "ez": "-2.00",
+      "pn": "4.00"
+     }
+    ]
+   }
+  ],
+  "groups": [
+   {
+    "group": "00001",
+    "months": [
+     {
+      "ez": "0.00",
+      "pn": "30.00",
+      "pv": "96.00",
+      "brak": "4.00",
+      "brak_fact": "4.00",
+      "brak_forecast": null,
+      "ost_in": "0.00",
+      "ost_total": "5.00",
+      "tr": "0.00"
+     },
+     {
+      "ez": "0.00",
+      "pn": "15.00",
+      "pv": "40.00",
+      "brak": "5.00",
+      "brak_fact": "2.00",
+      "brak_forecast": "5.00",
+      "ost_in": "0.00",
+      "ost_total": "5.00",
+      "tr": "-5.00"
+     },
+     {
+      "ez": "5.00",
+      "pn": "5.00",
+      "pv": "15.00",
+      "brak": "0.00",
+      "brak_fact": null,
+      "brak_forecast": null,
+      "ost_in": "5.00",
+      "ost_total": "5.00",
+      "tr": "5.00"
+     }
+    ]
+   },
+   {
+    "group": "00002",
+    "months": [
+     {
+      "ez": "0.00",
+      "pn": "0.00",
+      "pv": "0.00",
+      "brak": "0.00",
+      "brak_fact": null,
+      "brak_forecast": null,
+      "ost_in": "0.00",
+      "ost_total": null,
+      "tr": "0.00"
+     },
+     {
+      "ez": "0.00",
+      "pn": "8.00",
+      "pv": "39.00",
+      "brak": "1.00",
+      "brak_fact": "1.00",
+      "brak_forecast": "0.00",
+      "ost_in": "0.00",
+      "ost_total": null,
+      "tr": "0.00"
+     },
+     {
+      "ez": "-2.00",
+      "pn": "4.00",
+      "pv": "-2.00",
+      "brak": "0.00",
+      "brak_fact": null,
+      "brak_forecast": null,
+      "ost_in": "0.00",
+      "ost_total": null,
+      "tr": "0.00"
+     }
+    ]
+   }
+  ],
+  "dir_calc": [
+   {
+    "direction": "ВЭД",
+    "months": [
+     {
+      "zap": "60.00",
+      "brak": "1.00",
+      "brak_fact": "1.00",
+      "brak_forecast": null,
+      "ost": null,
+      "ez": "0.00"
+     },
+     {
+      "zap": "20.00",
+      "brak": "2.00",
+      "brak_fact": "2.00",
+      "brak_forecast": "2.00",
+      "ost": "5.00",
+      "ez": "0.00"
+     },
+     {
+      "zap": null,
+      "brak": "0.00",
+      "brak_fact": null,
+      "brak_forecast": null,
+      "ost": null,
+      "ez": "5.00"
+     }
+    ]
+   },
+   {
+    "direction": "Выставка",
+    "months": [
+     {
+      "zap": "40.00",
+      "brak": "3.00",
+      "brak_fact": "3.00",
+      "brak_forecast": null,
+      "ost": null,
+      "ez": "0.00"
+     },
+     {
+      "zap": "30.00",
+      "brak": "3.00",
+      "brak_fact": null,
+      "brak_forecast": "3.00",
+      "ost": null,
+      "ez": "0.00"
+     },
+     {
+      "zap": null,
+      "brak": "0.00",
+      "brak_fact": null,
+      "brak_forecast": null,
+      "ost": null,
+      "ez": "0.00"
+     }
+    ]
+   },
+   {
+    "direction": "Розница",
+    "months": [
+     {
+      "zap": null,
+      "brak": "0.00",
+      "brak_fact": null,
+      "brak_forecast": null,
+      "ost": null,
+      "ez": "0.00"
+     },
+     {
+      "zap": "40.00",
+      "brak": "1.00",
+      "brak_fact": "1.00",
+      "brak_forecast": "0.00",
+      "ost": null,
+      "ez": "0.00"
+     },
+     {
+      "zap": null,
+      "brak": "0.00",
+      "brak_fact": null,
+      "brak_forecast": null,
+      "ost": null,
+      "ez": "-2.00"
+     }
+    ]
+   }
+  ],
+  "release": [
+   {
+    "direction": "ВЭД",
+    "value": "28.00"
+   },
+   {
+    "direction": "Выставка",
+    "value": "27.00"
+   },
+   {
+    "direction": "Розница",
+    "value": "37.00"
+   }
+  ],
+  "balances": [
+   {
+    "month": "2026-11-01",
+    "b1": "30.00",
+    "b2": "96.00",
+    "d1": null,
+    "d2": null,
+    "div": null
+   },
+   {
+    "month": "2026-12-01",
+    "b1": "23.00",
+    "b2": "79.00",
+    "d1": "-7.00",
+    "d2": "-17.00",
+    "div": "10.00"
+   },
+   {
+    "month": "2027-01-01",
+    "b1": "9.00",
+    "b2": "13.00",
+    "d1": "-14.00",
+    "d2": "-66.00",
+    "div": "52.00"
+   }
+  ]
+ }
+}

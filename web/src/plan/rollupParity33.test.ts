@@ -1,0 +1,229 @@
+// 033/REQ-1+REQ-4: сервер-паритет направленческого разреза и рабочего значения
+// брака. Общая фикстура tests/golden/screen_rollup_033_fixture.json (числа —
+// ручной расчёт) читается здесь (node --test) и серверным
+// tests/test_planning_formulas_033.py (pytest): одна свёртка — два порта.
+//
+// Ветви REQ-4 (закрытый/as_of/будущий) покрыты напрямую (workingBrak) и свёрткой
+// (brak в группах, ПВ по рабочему значению); REQ-1 — dirCalc витрины и
+// «Расчётный выпуск» за пересечение (releaseOutput).
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import {
+  computeAll,
+  releaseOutput,
+  r2,
+  workingBrak,
+  type DirGroupInput,
+  type ManualInputs,
+  type ScreenInput,
+} from "./formulas.ts";
+
+const FIXTURE_033_URL = new URL("../../../tests/golden/screen_rollup_033_fixture.json", import.meta.url);
+const fixture33 = JSON.parse(readFileSync(fileURLToPath(FIXTURE_033_URL), "utf-8")) as {
+  months: string[];
+  locks: boolean[];
+  ost_assign: string | null;
+  as_of_month: string;
+  scrap_rates: Record<string, string>;
+  basis_months: string[];
+  rows: Array<{
+    direction: string;
+    group: string;
+    months: Record<string, Record<string, string | undefined>>;
+  }>;
+  groups: Array<{
+    group: string;
+    months: Record<string, Record<string, string | undefined>>;
+  }>;
+  dir_groups: Array<{
+    direction: string;
+    group: string;
+    months: Record<string, Record<string, string | undefined>>;
+  }>;
+  transfers: Array<{ group: string; from: string; to: string; mass: string }>;
+  expected: {
+    groups: Array<{
+      group: string;
+      months: Array<{
+        ez: string;
+        pn: string;
+        pv: string;
+        brak: string;
+        brak_fact: string | null;
+        brak_forecast: string | null;
+        ost_in: string;
+        ost_total: string | null;
+        tr: string;
+      }>;
+    }>;
+    dir_calc: Array<{
+      direction: string;
+      months: Array<{
+        zap: string | null;
+        brak: string;
+        brak_fact: string | null;
+        brak_forecast: string | null;
+        ost: string | null;
+        ez: string;
+      }>;
+    }>;
+    release: Array<{ direction: string; value: string }>;
+  };
+};
+
+/** Стороны фикстуры 033 → вход computeAll (паритет с _operands_033 сервера). */
+function screenInput33(): ScreenInput {
+  return {
+    months: fixture33.months,
+    rows: fixture33.rows.map((row) => ({
+      direction: row.direction,
+      group: row.group,
+      months: Object.fromEntries(
+        Object.entries(row.months).map(([month, per]) => [
+          month,
+          {
+            planPrev: per.plan_prev != null ? Number(per.plan_prev) : null,
+            zayaUtv: per.zaya_utv != null ? Number(per.zaya_utv) : null,
+            zayaUtvD: null,
+            ost: per.ost != null ? Number(per.ost) : null,
+          },
+        ]),
+      ),
+    })),
+    groups: fixture33.groups.map((item) => ({
+      group: item.group,
+      months: Object.fromEntries(
+        Object.entries(item.months).map(([month, per]) => [
+          month,
+          {
+            zap: per.zap != null ? Number(per.zap) : null,
+            brak: per.brak != null ? Number(per.brak) : null,
+            god: null,
+          },
+        ]),
+      ),
+    })),
+    dirGroups: fixture33.dir_groups.map((item): DirGroupInput => ({
+      direction: item.direction,
+      group: item.group,
+      months: Object.fromEntries(
+        Object.entries(item.months).map(([month, per]) => [
+          month,
+          {
+            zap: per.zap != null ? Number(per.zap) : null,
+            brak: per.brak != null ? Number(per.brak) : null,
+          },
+        ]),
+      ),
+    })),
+    scrapRates: Object.fromEntries(
+      Object.entries(fixture33.scrap_rates).map(([code, rate]) => [code, Number(rate)]),
+    ),
+    asOfMonth: fixture33.as_of_month,
+  };
+}
+
+test("workingBrak: три ветви месяца от as_of слепка (033/REQ-4)", () => {
+  const asOf = "2026-12-01";
+  // Закрытый: факт (null = 0), прогноза нет.
+  assert.deepEqual(workingBrak("2026-11-01", null, null, 0.1, asOf), { brak: 0, forecast: null });
+  assert.deepEqual(workingBrak("2026-11-01", 60, 1, 0.1, asOf), { brak: 1, forecast: null });
+  // Месяц as_of: max(факт, фактЗапуск × %); прогноз больше — берётся прогноз.
+  assert.deepEqual(workingBrak("2026-12-01", 50, 2, 0.1, asOf), { brak: 5, forecast: 5 });
+  // Факт больше — рабочее = факт.
+  assert.deepEqual(workingBrak("2026-12-01", 10, 6, 0.1, asOf), { brak: 6, forecast: 1 });
+  // Ставки нет (0%): прогноз 0, рабочее = факт.
+  assert.deepEqual(workingBrak("2026-12-01", 40, 1, 0, asOf), { brak: 1, forecast: 0 });
+  // Будущий: 0 — даже при факте.
+  assert.deepEqual(workingBrak("2027-01-01", 99, 9, 0.1, asOf), { brak: 0, forecast: null });
+  // Слепка нет (null): всё «закрыто» → факт (консервативно).
+  assert.deepEqual(workingBrak("2027-01-01", 99, 9, 0.1, null), { brak: 9, forecast: null });
+});
+
+test("computeAll: группы — ПВ по рабочему браку, состав тултипа (033/REQ-4)", () => {
+  const vitrine = computeAll(screenInput33(), manualInputs33(), fixture33.locks, fixture33.ost_assign);
+  for (const expected of fixture33.expected.groups) {
+    const per = vitrine.groups.get(expected.group);
+    assert.ok(per != null, `нет группы ${expected.group}`);
+    assert.equal(per.length, expected.months.length);
+    per.forEach((calc, i) => {
+      const exp = expected.months[i];
+      assert.equal(r2(calc.pv), Number(exp.pv), `pv ${expected.group}/${i}`);
+      assert.equal(r2(calc.brak), Number(exp.brak), `brak ${expected.group}/${i}`);
+      assert.equal(
+        calc.brakFact == null ? null : r2(calc.brakFact),
+        exp.brak_fact == null ? null : Number(exp.brak_fact),
+        `brakFact ${expected.group}/${i}`,
+      );
+      assert.equal(
+        calc.brakForecast == null ? null : r2(calc.brakForecast),
+        exp.brak_forecast == null ? null : Number(exp.brak_forecast),
+        `brakForecast ${expected.group}/${i}`,
+      );
+      assert.equal(r2(calc.ostIn), Number(exp.ost_in), `ostIn ${expected.group}/${i}`);
+      assert.equal(r2(calc.tr), Number(exp.tr), `tr ${expected.group}/${i}`);
+    });
+  }
+});
+
+test("computeAll: направленческий разрез dirCalc (033/REQ-1, паритет с сервером)", () => {
+  const vitrine = computeAll(screenInput33(), manualInputs33(), fixture33.locks, fixture33.ost_assign);
+  for (const expected of fixture33.expected.dir_calc) {
+    const per = vitrine.dirCalc.get(expected.direction);
+    assert.ok(per != null, `нет направления ${expected.direction}`);
+    assert.equal(per.length, expected.months.length);
+    per.forEach((calc, i) => {
+      const exp = expected.months[i];
+      assert.equal(calc.zap == null ? null : r2(calc.zap), exp.zap == null ? null : Number(exp.zap), `zap ${expected.direction}/${i}`);
+      assert.equal(r2(calc.brak), Number(exp.brak), `brak ${expected.direction}/${i}`);
+      assert.equal(
+        calc.brakFact == null ? null : r2(calc.brakFact),
+        exp.brak_fact == null ? null : Number(exp.brak_fact),
+        `brakFact ${expected.direction}/${i}`,
+      );
+      assert.equal(
+        calc.brakForecast == null ? null : r2(calc.brakForecast),
+        exp.brak_forecast == null ? null : Number(exp.brak_forecast),
+        `brakForecast ${expected.direction}/${i}`,
+      );
+      assert.equal(calc.ost == null ? null : r2(calc.ost), exp.ost == null ? null : Number(exp.ost), `ost ${expected.direction}/${i}`);
+      assert.equal(r2(calc.ez), Number(exp.ez), `ez ${expected.direction}/${i}`);
+    });
+  }
+  // Состав направлений — пары dirGroups ∪ строки заказов (направление только
+  // со строками заказов — тоже в разрезе, без zap/brak).
+  assert.deepEqual(
+    [...vitrine.dirCalc.keys()],
+    fixture33.expected.dir_calc.map((d) => d.direction),
+  );
+});
+
+test("releaseOutput: «Расчётный выпуск» за пересечение, БЕЗ переносов (033/REQ-1)", () => {
+  const vitrine = computeAll(screenInput33(), manualInputs33(), fixture33.locks, fixture33.ost_assign);
+  const basisMonths = new Set<string>(fixture33.basis_months);
+  for (const expected of fixture33.expected.release) {
+    const v = releaseOutput(vitrine.dirCalc.get(expected.direction), fixture33.months, basisMonths);
+    assert.equal(r2(v ?? NaN), Number(expected.value), expected.direction);
+  }
+  // Пересечения нет (базиса нет) — null («—»), не 0.
+  assert.equal(releaseOutput(vitrine.dirCalc.get("ВЭД"), fixture33.months, new Set()), null);
+  // Направления в dirCalc нет (нет ни пар, ни строк) — 0 при непустом базисе:
+  // суммы нет, «—» только про отсутствие пересечения.
+  assert.equal(releaseOutput(undefined, fixture33.months, basisMonths), 0);
+});
+
+function manualInputs33(): ManualInputs {
+  return {
+    corrections: [],
+    transfers: fixture33.transfers.map((item) => ({
+      group: item.group,
+      from: item.from,
+      to: item.to,
+      mass: Number(item.mass),
+    })),
+  };
+}

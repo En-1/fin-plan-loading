@@ -6,7 +6,7 @@
 
 import { type ReactNode } from "react";
 
-import { fmt, fmtC } from "./formulas";
+import { fmt, fmtC, releaseOutput } from "./formulas";
 import { addMonths, monthMeta, nextMonthInWindow } from "./months";
 import type { ScreenModel } from "./model";
 import type { OrdersRowInput, Vitrine } from "./formulas";
@@ -21,6 +21,7 @@ const monthShort = (key: string): string => monthMeta(key).short;
 const TIPS = {
   ns: "ЗаяНеСогл — факт несогласованных заказов, срез на дату слепка. Справочно (прогноз закрытия), в расчёт не входит",
   os: "Остатки к запуску — сумма за весь слепок, одной суммой (В9): назначение месяца отнесения — в блоке «Выпуск по группам»",
+  rv: "Расчётный выпуск направления = (Запущено − Брак) + Остатки + ЕщеЗаяв за пересечение окна с базисом, без переносов (033/REQ-1)",
   pp: "План прошлый — базис: оперативный план по прошлому ФП, выбранная версия",
   ppAnnual: "План прошлый — годовой ФП (базисной версии нет, В6); месяцы без данных ГФП — «—»",
   zu: "ЗаяУтв — факт утверждённых заказов из слепка",
@@ -106,6 +107,14 @@ export function OrdersTable({
   const months = model.months;
   const shown = selected;
   const openShown = shown.filter((i) => locks[i]);
+  // 033/REQ-1: пересечение периодов — месяцы окна, в которых у базиса есть
+  // плановые строки (basis_plan снимка читается уже по окну). Базиса нет —
+  // пересечения нет: колонка «Расч. выпуск» пуста («—», как «Изм от»).
+  const basisMonths = new Set(model.snapshot.basis_plan.map((r) => r.period));
+  /** Расчётный выпуск направления за пересечение — формула модуля
+   *  (releaseOutput, 033/REQ-1: числа dirCalc — общий паритет с сервером). */
+  const calcRelease = (direction: string): number | null =>
+    releaseOutput(vitrine.dirCalc.get(direction), months, basisMonths);
   // В6/П.5: ГФП-фолбэк — «План прошлый» из annual_plan (нет базисной версии):
   // тег в шапке блока + отличимый фон клеток + пометка месяцев без ГФП.
   const ppAnnual = model.ppFromAnnual;
@@ -123,6 +132,7 @@ export function OrdersTable({
     { key: "group", w: GROUP_W },
     { key: "ns", w: CUT_W },
     { key: "os", w: CUT_W },
+    { key: "rv", w: CUT_W },
   ];
   for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
     for (const mi of f === "km" ? openShown : shown) {
@@ -162,12 +172,16 @@ export function OrdersTable({
       ЗаяНеСогл
       <span className="cutsub">на {todayShort}</span>
     </Th>,
-    <Th key="h-os" col={4} row="span2" className="span2 gsep" tip={TIPS.os}>
+    <Th key="h-os" col={4} row="span2" className="span2" tip={TIPS.os}>
       Остатки
       <span className="cutsub">Σ за слепок</span>
     </Th>,
+    <Th key="h-rv" col={5} row="span2" className="span2 gsep" tip={TIPS.rv}>
+      Расч. выпуск
+      <span className="cutsub">за пересечение</span>
+    </Th>,
   );
-  let col = 5;
+  let col = 6;
   for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
     const n = f === "km" ? openShown.length : shown.length;
     if (n === 0) continue;
@@ -212,6 +226,8 @@ export function OrdersTable({
 
     if (r.kind === "dirhead") {
       const all = r.rows;
+      // 033/REQ-1: «Расчётный выпуск» — итог направления за пересечение.
+      const rv = calcRelease(r.direction);
       const cells: ReactNode[] = [];
       let ns: number | null = null;
       let os = 0;
@@ -233,8 +249,15 @@ export function OrdersTable({
         <div key="ns" className={cellCls("fp-td", "num", ns == null && "nullv")} data-tip="ЗаяНеСогл, сумма направления (вкл. скрытое серебро)">
           {fmt(ns)}
         </div>,
-        <div key="os" className={cellCls("fp-td", "num", "gsep", !osHas && "nullv")} data-tip="Остатки к запуску — Σ за весь слепок, сумма направления (вкл. скрытое серебро; В9)">
+        <div key="os" className={cellCls("fp-td", "num", !osHas && "nullv")} data-tip="Остатки к запуску — Σ за весь слепок, сумма направления (вкл. скрытое серебро; В9)">
           {fmt(osHas ? os : null)}
+        </div>,
+        <div
+          key="rv"
+          className={cellCls("fp-td", "num", "c-calc", "gsep", rv == null && "nullv")}
+          data-tip={TIPS.rv}
+        >
+          {fmt(rv)}
         </div>,
       );
       for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
@@ -299,7 +322,10 @@ export function OrdersTable({
         <div key="ns" className="fp-td num nullv" data-tip="Несогласованных заказов в срезе нет (—)">
           —
         </div>,
-        <div key="os" className="fp-td num gsep nullv">
+        <div key="os" className="fp-td num nullv">
+          —
+        </div>,
+        <div key="rv" className="fp-td num gsep nullv">
           —
         </div>,
       ];
@@ -352,8 +378,13 @@ export function OrdersTable({
           const v = row.months[m]?.ost;
           return v == null ? acc : (acc ?? 0) + v;
         }, null)}
-        sep
         tip={months.every((m) => row.months[m]?.ost == null) ? "Остатков к запуску за слепок нет (—)" : "Остатки к запуску — Σ за весь слепок (В9)"}
+      />,
+      <CellNum
+        key="rv"
+        v={null}
+        sep
+        tip="Расчётный выпуск — итог направления (строка заголовка), для строки группы — «—»"
       />,
     ];
     for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {

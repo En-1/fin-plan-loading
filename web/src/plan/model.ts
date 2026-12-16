@@ -18,6 +18,7 @@ import type {
 import {
   computeAll,
   correctionValue,
+  type DirGroupInput,
   type ManualInputs,
   type OrdersMonthInput,
   type OrdersRowInput,
@@ -289,10 +290,45 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
     })),
   };
 
+  // 033/REQ-1: пары (направление × группа) с запуском/браком фактов —
+  // направленческий разрез «Расчётного выпуска» (тот же факт-индекс, что
+  // питает группы; сервер собирает пары тем же правилом — load_operands).
+  const dirGroups: DirGroupInput[] = [];
+  for (const f of snapshot.facts) {
+    if (f.source_code !== "ФактПлан" && f.source_code !== "ФактБрак") continue;
+    if (HIDDEN_GROUPS.has(f.analytic_group_code)) continue;
+    let pair = dirGroups.find(
+      (dg) => dg.direction === f.direction && dg.group === f.analytic_group_code,
+    );
+    if (pair == null) {
+      pair = { direction: f.direction, group: f.analytic_group_code, months: {} };
+      dirGroups.push(pair);
+    }
+    const cur = pair.months[f.period] ?? { zap: null, brak: null };
+    pair.months[f.period] =
+      f.source_code === "ФактПлан"
+        ? { zap: Number(f.mass_g), brak: cur.brak }
+        : { zap: cur.zap, brak: Number(f.mass_g) };
+  }
+
+  // 033/REQ-4: месяц as_of слепка — закрытость месяца для рабочего значения
+  // брака. Слепка нет (snapshot null) — null: рабочее = факт.
+  const asOfMonth = snapshot.snapshot ? `${snapshot.snapshot.as_of.slice(0, 7)}-01` : null;
+
   return {
     months,
     // gold — золото-группы (после скрытия): балансы/ИТОГО без серебра (В4/П.4)
-    input: { months, rows: rowList, groups: groupInputs, gold: goldGroups },
+    input: {
+      months,
+      rows: rowList,
+      groups: groupInputs,
+      gold: goldGroups,
+      dirGroups,
+      // 033/REQ-3: справочник «% планового брака» (П.3: блок снимка); до него —
+      // пусто, отсутствие записи = 0% (NULL-политика).
+      scrapRates: {},
+      asOfMonth,
+    },
     savedManual,
     dirOrder,
     goldGroups,

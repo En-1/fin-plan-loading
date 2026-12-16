@@ -23,6 +23,7 @@
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_FLOOR, Decimal
@@ -85,6 +86,26 @@ class GroupOperands:
 
 
 @dataclass(frozen=True, slots=True)
+class DirGroupMonthOperands:
+    """Запуск/брак пары (направление × группа) за месяц — разрез REQ-1 (033).
+
+    Групповой разрез (`GroupOperands`) — плоская сумма направлений, а «Расчётный
+    выпуск» нужен ПО НАПРАВЛЕНИЮ: операнды несут пары. Значения — те же факты
+    слепка (3 знака), дублирования нет — «направление × группа × месяц × вид».
+    """
+
+    zap: Decimal | None
+    brak: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class DirGroupOperands:
+    direction: str
+    group: str
+    months: dict[date, DirGroupMonthOperands]
+
+
+@dataclass(frozen=True, slots=True)
 class ManualCorrection:
     """Действующая корректировка: абсолют, граммы (оси равны)."""
 
@@ -119,6 +140,17 @@ class ScreenOperands:
     ost_assign: date | None = None
     #: Золото-группы (В4): балансы и Δ — только они. Пусто — все группы (фикстуры).
     gold: frozenset[str] = field(default_factory=frozenset)
+    #: 033/REQ-1: направленческий разрез запуска/брака — «Расчётный выпуск» по
+    #: направлениям (запущено/брак сворачиваются и по парам, не только по группам).
+    dir_groups: tuple[DirGroupOperands, ...] = ()
+    #: 033/REQ-4: месяц среза слепка (первый день месяца as_of). Закрытость
+    #: месяца — от НЕГО (месяц < as_of — закрыт; равен — месяц as_of; больше —
+    #: будущий), НЕ от замков экрана: замки — ручной срез ввода, брак — факт.
+    #: None — слепка нет (фикстуры): рабочее значение брака = факт.
+    as_of_month: date | None = None
+    #: 033/REQ-3: справочник «% планового брака» (код группы → доля). Отсутствие
+    #: записи — 0% (NULL-политика: прогноз 0, рабочее = max(факт, 0) = факт).
+    scrap_rates: Mapping[str, Decimal] = field(default_factory=dict)
 
 
 # ─── Выход: расчёт витрины ───────────────────────────────────────────────────────────
@@ -152,6 +184,37 @@ class GroupMonthCalc:
     #: Плановый выпуск = (Запущено − Брак) + Остатки(отнесения) + ЕщеЗаяв + C(X).
     pv: Decimal
     has_operands: bool
+    #: 033/REQ-4: брак — РАБОЧЕЕ значение: закрытый месяц = факт; месяц as_of =
+    #: max(факт, фактЗапуск × %АГ); будущий = 0. В формуле ПВ — только оно.
+    brak: Decimal = ZERO
+    #: Факт брака (сырьё тултипа «факт X · прогноз Y»); None — факта нет.
+    brak_fact: Decimal | None = None
+    #: Прогнозная часть (фактЗапуск × %АГ) — только в месяце as_of; None — прочие.
+    brak_forecast: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DirMonthCalc:
+    """Расчёт месяца НАПРАВЛЕНИЯ (033/REQ-1): операнды «Расчётного выпуска».
+
+    Сумма пар (направление × группа) и строк заказов направления: запущено и
+    брак — рабочее значение REQ-4 (брак пары квантуется, сумма по группам —
+    НЕ равна групповому рабочему: max не аддитивен, направленческая сумма
+    считается по парам независимо — осознанное решение REQ-1).
+    """
+
+    #: Σ факта запуска пар направления; None — запуска нет ни у одной пары.
+    zap: Decimal | None
+    #: Σ рабочих значений брака пар (REQ-4).
+    brak: Decimal
+    #: Σ факта брака пар; None — факта нет.
+    brak_fact: Decimal | None
+    #: Σ прогнозов пар — только в месяце as_of (REQ-4); None — прочие месяцы.
+    brak_forecast: Decimal | None
+    #: Σ остатков строк направления за месяц; None — ни у одной строки нет.
+    ost: Decimal | None
+    #: ЕщеЗаяв направления = Σ ЕщеЗаяв строк.
+    ez: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +236,8 @@ class ScreenRollup:
     row_calc: dict[tuple[str, str], list[RowMonthCalc]]
     group_calc: dict[str, list[GroupMonthCalc]]
     balances: list[BalanceMonth]
+    #: 033/REQ-1: расчёт по направлениям («Расчётный выпуск»: zap/брак/ост/ЕщеЗаяв).
+    dir_calc: dict[str, list[DirMonthCalc]]
 
 
 def first_open_idx(locks: tuple[bool, ...]) -> int:
@@ -181,6 +246,35 @@ def first_open_idx(locks: tuple[bool, ...]) -> int:
         if is_open:
             return i
     return -1
+
+
+def working_brak(
+    month: date,
+    zap: Decimal | None,
+    brak: Decimal | None,
+    rate: Decimal,
+    as_of_month: date | None,
+) -> tuple[Decimal, Decimal | None]:
+    """Брак(X) — РАБОЧЕЕ значение (033/REQ-4, решение владельца 14.12).
+
+    Возвращает ``(рабочее, прогноз)``: рабочее входит во все формулы (ПВ,
+    балансы, свёртка записи); прогноз — только в месяце as_of (тултип
+    «факт X · прогноз Y»), в прочих месяцах None.
+
+      X закрыт (``month < as_of``) → факт (None = 0);
+      X = месяц as_of → ``max(факт, фактЗапуск × %АГ)``;
+      X будущий → 0.
+
+    Закрытость — от месяца as_of СЛЕПКА, не от замков экрана (замки — ручной
+    срез ввода, брак — факт). ``as_of_month=None`` (слепка нет — фикстуры):
+    всё «закрыто» → факт, конcервативно — факт брака не теряется.
+    """
+    if as_of_month is None or month < as_of_month:
+        return r2(brak or Decimal(0)), None
+    if month == as_of_month:
+        forecast = r2((zap or Decimal(0)) * rate)
+        return max(r2(brak or Decimal(0)), forecast), forecast
+    return ZERO, None
 
 
 def correction_value(
@@ -287,7 +381,13 @@ def compute_rollup(operands: ScreenOperands) -> ScreenRollup:
             gm = g.months.get(month)
             zap = gm.zap if gm else None
             brak = gm.brak if gm else None
-            zmb = r2((zap or Decimal(0)) - (brak or Decimal(0)))
+            # 033/REQ-4: брак — рабочее значение (закрытый = факт; as_of =
+            # max(факт, фактЗапуск × %АГ); будущий = 0); ПВ — по рабочему.
+            brak_work, brak_forecast = working_brak(
+                month, zap, brak, operands.scrap_rates.get(g.group, Decimal(0)),
+                operands.as_of_month,
+            )
+            zmb = r2((zap or Decimal(0)) - brak_work)
             tr = transfer_cell(g.group, month, operands.transfers)
             ost_in = ost_total if (ost_total is not None and month == operands.ost_assign) else ZERO
             pv = r2(zmb + ost_in + r2(ez_sum) + tr)
@@ -306,9 +406,73 @@ def compute_rollup(operands: ScreenOperands) -> ScreenRollup:
                     ost_total=ost_total,
                     pv=pv,
                     has_operands=has_operands,
+                    brak=brak_work,
+                    brak_fact=brak,
+                    brak_forecast=brak_forecast,
                 )
             )
         group_calc[g.group] = per_group
+
+    # 033/REQ-1: направленческий расчёт — операнды «Расчётного выпуска»:
+    # (ΣЗапуск − ΣБрак рабочего) + Остатки + ΣЕщеЗаяв по направлениям. Состав
+    # направлений — пары dir_groups ∪ строки заказов (ost/ez живут в строках);
+    # сортировка — детерминизм golden-эталона (как rows/groups).
+    dir_codes: set[str] = {dg.direction for dg in operands.dir_groups}
+    dir_codes.update(row.direction for row in operands.rows)
+    dir_calc: dict[str, list[DirMonthCalc]] = {}
+    for direction in sorted(dir_codes):
+        pairs_of_dir = [dg for dg in operands.dir_groups if dg.direction == direction]
+        rows_of_dir = [r for r in operands.rows if r.direction == direction]
+        per_dir: list[DirMonthCalc] = []
+        for mi, month in enumerate(months):
+            zap_any = False
+            zap_sum = Decimal(0)
+            brak_sum = Decimal(0)
+            fact_any = False
+            fact_sum = Decimal(0)
+            forecast_any = False
+            forecast_sum = Decimal(0)
+            for dg in pairs_of_dir:
+                gm = dg.months.get(month)
+                if gm is None:
+                    continue
+                if gm.zap is not None:
+                    zap_sum += gm.zap
+                    zap_any = True
+                if gm.brak is not None:
+                    fact_sum += gm.brak
+                    fact_any = True
+                brak_work, forecast = working_brak(
+                    month, gm.zap, gm.brak,
+                    operands.scrap_rates.get(dg.group, Decimal(0)),
+                    operands.as_of_month,
+                )
+                brak_sum += brak_work
+                if forecast is not None:
+                    forecast_sum += forecast
+                    forecast_any = True
+            ez_sum = Decimal(0)
+            ost_sum = Decimal(0)
+            ost_any = False
+            for row in rows_of_dir:
+                calc = row_calc.get((row.direction, row.group))
+                if calc is not None:
+                    ez_sum += calc[mi].ez
+                om = row.months.get(month)
+                if om is not None and om.ost is not None:
+                    ost_sum += om.ost
+                    ost_any = True
+            per_dir.append(
+                DirMonthCalc(
+                    zap=r2(zap_sum) if zap_any else None,
+                    brak=r2(brak_sum),
+                    brak_fact=r2(fact_sum) if fact_any else None,
+                    brak_forecast=r2(forecast_sum) if forecast_any else None,
+                    ost=r2(ost_sum) if ost_any else None,
+                    ez=r2(ez_sum),
+                )
+            )
+        dir_calc[direction] = per_dir
 
     gold = operands.gold or frozenset(g.group for g in operands.groups)
     balances: list[BalanceMonth] = []
@@ -336,4 +500,9 @@ def compute_rollup(operands: ScreenOperands) -> ScreenRollup:
             month=cur.month, b1=cur.b1, b2=cur.b2, d1=d1, d2=d2, div=r2(d1 - d2)
         )
 
-    return ScreenRollup(row_calc=row_calc, group_calc=group_calc, balances=balances)
+    return ScreenRollup(
+        row_calc=row_calc,
+        group_calc=group_calc,
+        balances=balances,
+        dir_calc=dir_calc,
+    )

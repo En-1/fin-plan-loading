@@ -52,6 +52,8 @@ from app.declared_inputs.writer import (
 from app.planning import measures
 from app.planning.formulas import (
     ZERO,
+    DirGroupMonthOperands,
+    DirGroupOperands,
     GroupMonthOperands,
     GroupOperands,
     ManualCorrection,
@@ -653,6 +655,24 @@ async def load_operands(
         for code, months_map in sorted(group_months.items())
     )
 
+    # 033/REQ-1: направленческий разрез запуска/брака — те же факты слепка,
+    # что питают группы, но свёрнутые по ПАРАМ (направление × группа):
+    # «Расчётный выпуск» по направлениям считается от пар, не от групп.
+    dir_pair_months: dict[tuple[str, str], dict[date, DirGroupMonthOperands]] = {}
+    for (direction, group, period, source_code), mass in sorted(facts.items()):
+        if source_code not in ("ФактПлан", "ФактБрак"):
+            continue
+        per = dir_pair_months.setdefault((direction, group), {})
+        cur = per.get(period) or DirGroupMonthOperands(None, None)
+        if source_code == "ФактПлан":
+            per[period] = DirGroupMonthOperands(mass, cur.brak)
+        else:
+            per[period] = DirGroupMonthOperands(cur.zap, mass)
+    dir_groups = tuple(
+        DirGroupOperands(direction=direction, group=group, months=months_map)
+        for (direction, group), months_map in sorted(dir_pair_months.items())
+    )
+
     # 031/П.4 (перенос П.1 брифа 028): золото-группы задаёт сервер — по metal_of
     # имени справочника, как фронт model.ts (строки группы по словарю, скрытые
     # не входят). Пустое gold НЕ остаётся: fallback «все группы» в
@@ -672,6 +692,15 @@ async def load_operands(
         locks=body.locks,
         ost_assign=body.ost_assign,
         gold=gold,
+        # 033/REQ-1: направленческий разрез запуска/брака («Расчётный выпуск»).
+        dir_groups=dir_groups,
+        # 033/REQ-4: месяц as_of слепка — закрытость месяца для рабочего
+        # значения брака (месяц < as_of — закрыт; равен — as_of; больше — будущий).
+        # as_of в БД — datetime: приводим к первому дню месяца КАК К ДАТЕ
+        # (working_brak сравнивает с date, datetime не сравнивается с date).
+        as_of_month=capture.as_of.date().replace(day=1) if capture.as_of else None,
+        # 033/REQ-3: справочник «% планового брака» появится пачкой П.3
+        # (миграция 0022 + чтение); до него — пусто, отсутствие записи = 0%.
     )
 
 

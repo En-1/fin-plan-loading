@@ -377,7 +377,7 @@ function buildOutputSheet(ws: Worksheet, input: PlanExportInput): void {
     for (const group of model.goldGroups) {
       const c = vitrine.groups.get(group)![s.mi];
       if (s.field === "zap") v += c.zap ?? 0;
-      if (s.field === "brak") v += c.brak ?? 0;
+      if (s.field === "brak") v += c.brak;
       if (s.field === "ez") v += c.ez;
       if (s.field === "tr") {
         v += c.tr;

@@ -86,11 +86,33 @@ export interface GroupInput {
   months: Partial<Record<MonthKey, GroupMonthInput>>;
 }
 
+export interface DirGroupMonthInput {
+  /** Запущено (ФактПлан) пары. */
+  zap: number | null;
+  /** Брак запуска (ФактБрак) пары — ФАКТ, не рабочее значение (REQ-4 считает его). */
+  brak: number | null;
+}
+
+/** 033/REQ-1: пары (направление × группа) с запуском/браком — «Расчётный
+ *  выпуск» по направлениям считается от пар, не от групп. */
+export interface DirGroupInput {
+  direction: string;
+  group: string;
+  months: Partial<Record<MonthKey, DirGroupMonthInput>>;
+}
+
 export interface ScreenInput {
   /** Месяцы окна ПО ПОРЯДКУ (window GET); индексы сквозные для замков и расчётов. */
   months: MonthKey[];
   rows: OrdersRowInput[];
   groups: GroupInput[];
+  /** 033/REQ-1: пары направления × группа с запуском/браком фактов. */
+  dirGroups?: DirGroupInput[];
+  /** 033/REQ-3: справочник «% планового брака» (код группы → доля); отсутствие записи — 0%. */
+  scrapRates?: Record<string, number>;
+  /** 033/REQ-4: месяц среза слепка (первый день месяца as_of, «2026-12-01»);
+   *  null — слепка нет: рабочее значение брака = факт. */
+  asOfMonth?: MonthKey | null;
   /** Золото-группы (после скрытия — 00001–00005; В4/П.4): балансы «Заказы»/
    *  «Выпуск» и Δ — только они, «как в Сравнении Итогов»; серебро-строки видимы,
    *  в ИТОГО/балансы не входят. Нет поля — все группы (фикстуры). */
@@ -153,8 +175,14 @@ export interface GroupMonthCalc {
   /** Остатки, входящие в плановый выпуск ЭТОГО месяца: вся сумма — только месяцу отнесения (В2). */
   ostIn: number;
   zap: number | null;
-  brak: number | null;
-  /** Запущено − брак. */
+  /** 033/REQ-4: брак — РАБОЧЕЕ значение (закрытый месяц = факт; месяц as_of =
+   *  max(факт, фактЗапуск × %АГ); будущий = 0). В формуле ПВ — только оно. */
+  brak: number;
+  /** Факт брака (сырьё тултипа «факт X · прогноз Y»); null — факта нет. */
+  brakFact: number | null;
+  /** Прогнозная часть (фактЗапуск × %АГ) — только в месяце as_of; null — прочие. */
+  brakForecast: number | null;
+  /** Запущено − брак (рабочее значение брака, REQ-4). */
   zmb: number;
   /** ЕщеЗаяв группы = Σ ЕщеЗаяв строк группы. */
   ez: number;
@@ -170,6 +198,24 @@ export interface GroupMonthCalc {
    *  версии; основа «Изм от <as_of>» стр. 2, В11/окно 026). NULL — ни у одной
    *  строки группы нет плана на месяц. */
   bp: number | null;
+}
+
+/** 033/REQ-1: расчёт месяца НАПРАВЛЕНИЯ — операнды «Расчётного выпуска»
+ *  (ΣЗапуск − ΣБрак рабочего) + Остатки + ΣЕщеЗаяв; суммы пар (направление ×
+ *  группа) и строк заказов направления. */
+export interface DirMonthCalc {
+  /** Σ факта запуска пар направления; null — запуска нет ни у одной пары. */
+  zap: number | null;
+  /** Σ рабочих значений брака пар (REQ-4). */
+  brak: number;
+  /** Σ факта брака пар; null — факта нет. */
+  brakFact: number | null;
+  /** Σ прогнозов пар — только в месяце as_of (REQ-4); null — прочие месяцы. */
+  brakForecast: number | null;
+  /** Σ остатков строк направления за месяц; null — ни у одной строки нет. */
+  ost: number | null;
+  /** ЕщеЗаяв направления = Σ ЕщеЗаяв строк. */
+  ez: number;
 }
 
 export interface BalanceMonth {
@@ -194,6 +240,8 @@ export interface Vitrine {
   fo: number;
   /** Месяц отнесения остатков (В2): вся сумма входит в pv только этого месяца. */
   ostAssign: MonthKey | null;
+  /** 033/REQ-1: расчёт по направлениям («Расчётный выпуск»: zap/брак/ost/ez). */
+  dirCalc: Map<string, DirMonthCalc[]>;
 }
 
 /** Действующая корректировка ключа: последняя в списке (черновики кладутся после). */
@@ -219,6 +267,32 @@ export function transferCell(group: string, month: MonthKey, transfers: ManualTr
     if (t.from === month) c -= t.mass;
   }
   return r2(c);
+}
+
+/**
+ * Брак(X) — РАБОЧЕЕ значение (033/REQ-4, решение владельца 14.12; порт
+ * `working_brak` сервера — паритет держат общие фикстуры):
+ *   X закрыт (month < asOf) → факт (null = 0);
+ *   X = месяц as_of → max(факт, фактЗапуск × %АГ);
+ *   X будущий → 0.
+ * Возвращает {brak, forecast}: рабочее входит во все формулы (ПВ, балансы,
+ * свёртка записи); прогноз — только в месяце as_of (тултип «факт X · прогноз Y»).
+ * Закрытость — от месяца as_of СЛЕПКА, не от замков экрана. asOfMonth = null
+ * (слепка нет — фикстуры): всё «закрыто» → факт, консервативно.
+ */
+export function workingBrak(
+  month: MonthKey,
+  zap: number | null,
+  brak: number | null,
+  rate: number,
+  asOfMonth: MonthKey | null,
+): { brak: number; forecast: number | null } {
+  if (asOfMonth == null || month < asOfMonth) return { brak: r2(brak ?? 0), forecast: null };
+  if (month === asOfMonth) {
+    const forecast = r2((zap ?? 0) * rate);
+    return { brak: Math.max(r2(brak ?? 0), forecast), forecast };
+  }
+  return { brak: 0, forecast: null };
 }
 
 /** Индекс первого открытого месяца окна (M1). */
@@ -268,6 +342,7 @@ export function computeAll(
 ): Vitrine {
   const months = input.months;
   const fo = firstOpenIdx(locks);
+  const asOfMonth = input.asOfMonth ?? null;
 
   const rowCalc = new Map<string, RowMonthCalc[]>();
   for (const row of input.rows) {
@@ -329,10 +404,14 @@ export function computeAll(
       const gm = g.months[key];
       const zap = gm?.zap ?? null;
       const brak = gm?.brak ?? null;
+      // 033/REQ-4: брак — рабочее значение (закрытый = факт; as_of =
+      // max(факт, фактЗапуск × %АГ); будущий = 0); ПВ — по рабочему.
+      const rate = input.scrapRates?.[g.group] ?? 0;
+      const brakW = workingBrak(key, zap, brak, rate, asOfMonth);
       // 028/П.8: план базисной версии ВЫПУСКА = «Итого»-строки базиса (индекс
       // модели), не Σ план-прошлых строк группы — смешение разрезов (07.12).
       const bp = gm?.bp ?? null;
-      const zmb = r2((zap ?? 0) - (brak ?? 0));
+      const zmb = r2((zap ?? 0) - brakW.brak);
       const tr = transferCell(g.group, key, manual.transfers);
       const ostIn = key === ostAssign ? (ostSum ?? 0) : 0;
       const pv = r2(zmb + ostIn + ez + tr);
@@ -341,7 +420,9 @@ export function computeAll(
         ostTotal: ostSum,
         ostIn,
         zap,
-        brak,
+        brak: brakW.brak,
+        brakFact: brak,
+        brakForecast: brakW.forecast,
         zmb,
         ez: r2(ez),
         pn: r2(pn),
@@ -352,6 +433,70 @@ export function computeAll(
       });
     }
     groups.set(g.group, per);
+  }
+
+  // 033/REQ-1: направленческий расчёт — операнды «Расчётного выпуска»:
+  // (ΣЗапуск − ΣБрак рабочего) + Остатки + ΣЕщеЗаяв. Состав направлений —
+  // пары dirGroups ∪ строки заказов (ost/ez живут в строках); порядок сортирован —
+  // детерминизм (как сервер compute_rollup).
+  const dirCodes = new Set<string>();
+  for (const dg of input.dirGroups ?? []) dirCodes.add(dg.direction);
+  for (const row of input.rows) dirCodes.add(row.direction);
+  const dirCalc = new Map<string, DirMonthCalc[]>();
+  for (const direction of [...dirCodes].sort()) {
+    const pairsOfDir = (input.dirGroups ?? []).filter((dg) => dg.direction === direction);
+    const rowsOfDir = input.rows.filter((r) => r.direction === direction);
+    const perDir: DirMonthCalc[] = [];
+    for (let mi = 0; mi < months.length; mi++) {
+      const key = months[mi];
+      let zap = 0;
+      let zapAny = false;
+      let brak = 0;
+      let fact = 0;
+      let factAny = false;
+      let forecast = 0;
+      let forecastAny = false;
+      for (const dg of pairsOfDir) {
+        const gm = dg.months[key];
+        if (gm == null) continue;
+        if (gm.zap != null) {
+          zap += gm.zap;
+          zapAny = true;
+        }
+        if (gm.brak != null) {
+          fact += gm.brak;
+          factAny = true;
+        }
+        const rate = input.scrapRates?.[dg.group] ?? 0;
+        const w = workingBrak(key, gm.zap, gm.brak, rate, asOfMonth);
+        brak += w.brak;
+        if (w.forecast != null) {
+          forecast += w.forecast;
+          forecastAny = true;
+        }
+      }
+      let ez = 0;
+      let ost = 0;
+      let ostAny = false;
+      for (const row of rowsOfDir) {
+        const rc = rowCalc.get(`${row.direction}|${row.group}`)?.[mi];
+        if (rc) ez += rc.ez;
+        const om = row.months[key]?.ost;
+        if (om != null) {
+          ost += om;
+          ostAny = true;
+        }
+      }
+      perDir.push({
+        zap: zapAny ? r2(zap) : null,
+        brak: r2(brak),
+        brakFact: factAny ? r2(fact) : null,
+        brakForecast: forecastAny ? r2(forecast) : null,
+        ost: ostAny ? r2(ost) : null,
+        ez: r2(ez),
+      });
+    }
+    dirCalc.set(direction, perDir);
   }
 
   const bal: BalanceMonth[] = months.map((month, mi) => {
@@ -378,7 +523,31 @@ export function computeAll(
     bal[i].div = r2(d1 - d2);
   }
 
-  return { rowCalc, groups, bal, fo, ostAssign };
+  return { rowCalc, groups, bal, fo, ostAssign, dirCalc };
+}
+
+/**
+ * «Расчётный выпуск» направления за ПЕРЕСЕЧЕНИЕ (033/REQ-1):
+ * (ΣЗапуск − ΣБрак_рабочий) + Остатки + ΣЕщеЗаяв по месяцам окна, где у базиса
+ * есть плановые строки (basis_plan читается уже по окну). БЕЗ переносов —
+ * одной суммой. Пересечения нет (базиса нет/пуст) → null («—», как «Изм от»).
+ * Паритет — через dirCalc витрины (общие фикстуры): сервер «Расчётный выпуск»
+ * не материализует (снимок сверки пишет группы), это чисто экранные числа.
+ */
+export function releaseOutput(
+  per: DirMonthCalc[] | undefined,
+  months: MonthKey[],
+  basisMonths: ReadonlySet<MonthKey>,
+): number | null {
+  if (basisMonths.size === 0) return null;
+  if (per == null) return 0;
+  let sum = 0;
+  for (let mi = 0; mi < months.length; mi++) {
+    if (!basisMonths.has(months[mi])) continue;
+    const d = per[mi];
+    if (d) sum += (d.zap ?? 0) - d.brak + (d.ost ?? 0) + d.ez;
+  }
+  return r2(sum);
 }
 
 // ─── Панель балансов: градуировка Q3 (визуальная, блокировки нет) ───────────────────────

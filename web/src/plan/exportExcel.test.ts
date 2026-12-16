@@ -23,7 +23,7 @@ import {
 import { buildPlanWorkbook, planExportFilename, writePlanBuffer, type PlanExportInput } from "./exportExcel.ts";
 import type { Worksheet } from "exceljs";
 
-// ─── Фикстура: окно окт.26–янв.27, «сегодня» 19.11.2026 (окт/ноя закрыты) ──────
+// ─── Фикстура: окно окт.26–янв.27, срез 15.12.2026 (окт/ноя закрыты) ──────────
 
 const MONTHS = ["2026-10-01", "2026-11-01", "2026-12-01", "2027-01-01"];
 const LOCKS = [false, false, true, true];
@@ -42,7 +42,7 @@ function snapshotFixture(): ReleasePlanSnapshot {
   return {
     snapshot: {
       capture_id: 42,
-      as_of: "2026-11-19T09:40:00",
+      as_of: "2026-12-15T09:40:00",
       row_count: 15,
       grain: "direction|group|period|source",
     },
@@ -178,7 +178,7 @@ function buildInput(overrides?: Partial<PlanExportInput>, snapshot: ReleasePlanS
     ostAssign: 2,
     filters: { pod: true, silver: true },
     basisLabel: "v101",
-    now: new Date(2026, 10, 25, 17, 15),
+    now: new Date(2026, 11, 16, 17, 15),
     ...overrides,
   };
 }
@@ -215,7 +215,7 @@ test("подпись среза в шапке каждого листа: сле�
     const s = ws.getCell("A1").value;
     assert.equal(typeof s, "string", `лист ${ws.name}: A1 — строка`);
     assert.ok(
-      String(s).includes("слепок #42 от 19.11.26 09:40"),
+      String(s).includes("слепок #42 от 15.12.26 09:40"),
       `лист ${ws.name}: слепок — ${s}`,
     );
     assert.ok(String(s).includes("базис v101"), `лист ${ws.name}: базис — ${s}`);
@@ -224,7 +224,7 @@ test("подпись среза в шапке каждого листа: сле�
       `лист ${ws.name}: окно — ${s}`,
     );
     assert.ok(
-      String(s).includes("выгрузка 25.11.2026 17:15"),
+      String(s).includes("выгрузка 16.12.2026 17:15"),
       `лист ${ws.name}: дата выгрузки — ${s}`,
     );
   }
@@ -484,7 +484,7 @@ test("Сравнение итогов: Год ФП / Оперативный / И
   const izd = ws.getCell(rBr, 9); // Изм от «05.11» = Оперативный − план базисной версии
   assert.equal(izd.value, 5500); // 58181.06 − «Итого»-строка базиса 00001 (028/П.8; 52681.06 = Σ ПП этой группы — совпадение фикстуры)
   assert.equal(izd.numFmt, "#,##0.00");
-  // В8/П.7: дата в заголовке — as_of базисной версии (05.11), не дата слепка (19.11)
+  // В8/П.7: дата в заголовке — as_of базисной версии (05.11), не дата слепка (15.12)
   assert.equal(ws.getCell(3, 9).value, "Изм от «05.11»");
   const rIt = findRow(ws, "ИТОГО", 1);
   assert.ok(rIt > 0, "строка ИТОГО (только золото)");

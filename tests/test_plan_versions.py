@@ -41,7 +41,10 @@ CAPTURE_LOAD_URL = "/api/v1/fin-plan/capture/load"
 DECLARED_LOAD_URL = "/api/v1/fin-plan/declared-inputs/load"
 VITRINE_URL = "/api/v1/fin-plan/planning/release-plan"
 
-NEW_AS_OF = datetime(2026, 11, 20, 9, 0, 0)
+#: 033/REQ-4: as_of ВНУТРИ окна — 2026-12 закрыт, 2027-01 = месяц as_of (брак =
+#: max(факт, фактЗапуск × %); справочника % в мире нет → 0% → брак = факт), 2027-02
+#: будущий (брак = 0). Факты запуска/брака мира живут в 2027-01 — как в бою.
+NEW_AS_OF = datetime(2027, 1, 15, 9, 0, 0)
 
 
 def _row(
@@ -461,7 +464,7 @@ async def test_stale_capture_409(
         planning_client, auth_headers,
         [_row(period="2027-01-01", channel="ВЭД", group="00001", name="Бриллианты",
               source="ЗаяУтв", mass="1.000")],
-        as_of=datetime(2026, 11, 21, 9, 0, 0),
+        as_of=datetime(2027, 1, 16, 9, 0, 0),
     )
     response = await planning_client.post(
         VERSIONS_URL, headers=auth_headers, json=_body(world)
@@ -1155,7 +1158,7 @@ async def test_stale_409_capture_axis_only(
         auth_headers,
         [_row(period="2027-01-01", channel="ВЭД", group="00001", name="Бриллианты",
               source="ЗаяУтв", mass="1.000")],
-        as_of=datetime(2026, 11, 21, 9, 0, 0),
+        as_of=datetime(2027, 1, 16, 9, 0, 0),
     )
     async with planning_sessionmaker() as session:
         session.add(
@@ -1504,8 +1507,8 @@ async def test_vitrine_captures_list_limited_to_five(
     )
     captures = body.json()["captures"]
     assert len(captures) == 5
-    # Порядок — свежие первыми: слепок мира (20.11) свежее публикаций 1–5.11.
-    assert captures[0]["as_of"].startswith("2026-11-20")
+    # Порядок — свежие первыми: слепок мира (15.01.27) свежее публикаций 1–5.11.26.
+    assert captures[0]["as_of"].startswith("2027-01-15")
     assert captures[0]["capture_id"] == world["capture_id"]
     # Шестой по свежести (публикация 1.11) в список не входит.
     assert all(not item["as_of"].startswith("2026-11-01") for item in captures)

@@ -297,6 +297,29 @@ class AnalyticGroup(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
+class ScrapRate(Base, TimestampMixin):
+    """% планового брака аналитической группы (033/REQ-3) — справочник БЕЗ периода.
+
+    Доля планового брака группы (ДОЛЯ, не проценты: 0.05 = 5%) закрывает месяц
+    as_of рабочего значения брака (REQ-4: max(факт, фактЗапуск × %АГ)).
+    Редактируется владельцем через экран справочников (`DICTIONARIES`); сид
+    миграции 0022 пуст. Отсутствие записи = 0% — NULL-политика операндов
+    (прогноз 0, рабочее = факт), чтение не падает.
+    """
+
+    __tablename__ = "dict_scrap_rate"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    analytic_group_code: Mapped[str] = mapped_column(
+        Unicode(5),
+        ForeignKey("dict_analytic_group.code", name="fk_dict_scrap_rate_analytic_group"),
+        nullable=False,
+        unique=True,
+    )
+    #: NUMERIC(6,4): доли до 0.9999 с точностью 0.0001 (0.05 = 5% брака).
+    rate: Mapped[Decimal] = mapped_column(Numeric(6, 4), nullable=False)
+
+
 class LoadBatch(Base):
     """Журнал загрузок / версия (append-only) — аудит и версионирование (III).
 

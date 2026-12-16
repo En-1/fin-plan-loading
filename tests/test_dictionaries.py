@@ -1,6 +1,8 @@
 """CRUD справочников и валидация по мета-реестру."""
 from __future__ import annotations
 
+from decimal import Decimal
+
 BASE = "/api/v1/fin-plan/dictionaries"
 
 
@@ -8,7 +10,7 @@ async def test_meta_lists_all_dictionaries(client, auth_headers):
     r = await client.get(f"{BASE}/meta", headers=auth_headers)
     assert r.status_code == 200
     names = {d["name"] for d in r.json()["dictionaries"]}
-    assert names == {"cfo", "budget-items", "currencies"}
+    assert names == {"cfo", "budget-items", "currencies", "scrap-rates"}
 
 
 async def test_unknown_dictionary_returns_404(client, auth_headers):
@@ -118,3 +120,77 @@ async def test_search_filters_by_code_and_name(client, auth_headers):
 async def test_update_missing_item_returns_404(client, auth_headers):
     r = await client.put(f"{BASE}/cfo/999", headers=auth_headers, json={"name": "X"})
     assert r.status_code == 404
+
+
+# --- 033/REQ-3: справочник «% планового брака» -----------------------------------
+
+
+async def test_scrap_rates_crud_roundtrip(planning_client, auth_headers):
+    """«Проценты планового брака»: доли групп редактируются через экран
+    справочников — метой управляет реестр, фронт форму строит по /meta
+    (AGENTS-паттерн «добавить справочник»). Ключ — код группы, доля одна.
+    Мир — planning-фикстура: FK доли ссылается на зеркало групп (0002),
+    PRAGMA foreign_keys=ON в тестах честно проверяет адрес ссылки."""
+    client = planning_client
+    created = await client.post(
+        f"{BASE}/scrap-rates",
+        headers=auth_headers,
+        json={"analytic_group_code": "00001", "rate": 0.05},
+    )
+    assert created.status_code == 201, created.text
+    item = created.json()
+    assert item["analytic_group_code"] == "00001"
+    # Число на проводе: pydantic v2 (Dict[str, Any]) отдаёт Decimal строкой с
+    # масштабом колонки — «0.0500»; сверяем значением, не форматом драйвера.
+    assert Decimal(str(item["rate"])) == Decimal("0.05")
+
+    # Вторая группа — легально (UNIQUE по группе, не по таблице).
+    second = await client.post(
+        f"{BASE}/scrap-rates",
+        headers=auth_headers,
+        json={"analytic_group_code": "00002", "rate": 0.1},
+    )
+    assert second.status_code == 201
+
+    # Дубль группы — 409 (уникальность кода).
+    duplicate = await client.post(
+        f"{BASE}/scrap-rates",
+        headers=auth_headers,
+        json={"analytic_group_code": "00001", "rate": 0.2},
+    )
+    assert duplicate.status_code == 409
+
+    listed = await client.get(f"{BASE}/scrap-rates", headers=auth_headers)
+    assert listed.status_code == 200
+    assert listed.json()["total"] == 2
+    # Сортировка по коду группы (order_by реестра).
+    assert [i["analytic_group_code"] for i in listed.json()["items"]] == [
+        "00001",
+        "00002",
+    ]
+
+    updated = await client.put(
+        f"{BASE}/scrap-rates/{item['id']}",
+        headers=auth_headers,
+        json={"rate": 0.15},
+    )
+    assert updated.status_code == 200
+    assert Decimal(str(updated.json()["rate"])) == Decimal("0.15")
+    # Непереданный код группы не затирается.
+    assert updated.json()["analytic_group_code"] == "00001"
+
+    deleted = await client.delete(
+        f"{BASE}/scrap-rates/{second.json()['id']}", headers=auth_headers
+    )
+    assert deleted.status_code == 204
+    remaining = await client.get(f"{BASE}/scrap-rates", headers=auth_headers)
+    assert [Decimal(str(i["rate"])) for i in remaining.json()["items"]] == [Decimal("0.15")]
+
+
+async def test_scrap_rate_missing_required_field_returns_422(client, auth_headers):
+    r = await client.post(
+        f"{BASE}/scrap-rates",
+        headers=auth_headers,
+        json={"analytic_group_code": "00001"},
+    )
+    assert r.status_code == 422

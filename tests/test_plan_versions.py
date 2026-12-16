@@ -33,6 +33,7 @@ from db.models import (
     PlanOutputFact,
     PlanVersion,
     PlanVersionInput,
+    ScrapRate,
 )
 from tests.fixtures_capture import gzip_bytes, make_meta, make_row, rows_to_csv, upload_files
 
@@ -409,6 +410,90 @@ async def test_create_writes_both_parts_and_snapshot(
             for snap in balances
         } == EXPECTED_BALANCES
         assert all(snap.disposition_status == "open" for snap in balances)
+
+
+# --- 033/REQ-3: справочник «% планового брака» в операндах ------------------------
+
+
+async def _output_and_balances(
+    planning_client, planning_sessionmaker, headers: dict, body: dict
+) -> tuple[dict, dict]:
+    """Выпуск (сентинел «Итого») и снимок сверки записанной версии — сопоставимый вид."""
+    response = await planning_client.post(VERSIONS_URL, headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    load_batch_id = response.json()["load_batch_id"]
+    async with planning_sessionmaker() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(PlanOutputFact).where(PlanOutputFact.load_batch_id == load_batch_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        version_id = (
+            await session.execute(
+                select(PlanVersion.id).where(PlanVersion.load_batch_id == load_batch_id)
+            )
+        ).scalar_one()
+        balances = (
+            (
+                await session.execute(
+                    select(PlanBalanceSnapshot).where(
+                        PlanBalanceSnapshot.version_id == version_id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    output = {
+        (row.analytic_group_code, row.period.isoformat()): str(row.mass_g)
+        for row in rows
+        if row.direction_code == "Итого"
+    }
+    balance_view = {
+        (snap.period.isoformat(), snap.analytic_group_code): (
+            str(snap.delta_orders), str(snap.delta_output), str(snap.divergence)
+        )
+        for snap in balances
+    }
+    return output, balance_view
+
+
+async def test_scrap_rate_feeds_working_brak_and_absence_is_zero(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """033/REQ-3: справочник «% планового брака» читается `load_operands` →
+    операнды свёртки. Без записи — 0% (NULL-политика): рабочее значение брака
+    = факт, числа как в happy path. С записью 00001 = 0.15: месяц as_of
+    (2027-01) — прогноз = 200 × 0.15 = 30 > факт 20 → рабочее = 30 →
+    ПВ(00001, 01) = 170 + 30 − 25 = 175 (было 185); февраль дельт сверки
+    перетекает: d2 = 65 − 175 = −110 (было −120). Группа 00002 без записи —
+    не тронута; закрытый/будущий месяцы брака не несут (дек 12 закрыт, факт
+    там отсутствует; 02 будущий — 0 в обоих мирах)."""
+    without, balances_without = await _output_and_balances(
+        planning_client, planning_sessionmaker, auth_headers,
+        _body(world, client_ref="pv-scrap-0"),
+    )
+    assert without == EXPECTED_OUTPUT
+    assert balances_without == EXPECTED_BALANCES
+
+    async with planning_sessionmaker() as session:
+        session.add(ScrapRate(analytic_group_code="00001", rate=Decimal("0.15")))
+        await session.commit()
+
+    with_rate, balances_with = await _output_and_balances(
+        planning_client, planning_sessionmaker, auth_headers,
+        _body(world, client_ref="pv-scrap-1"),
+    )
+    assert with_rate == {**EXPECTED_OUTPUT, ("00001", "2027-01-01"): "175.00"}
+    assert balances_with == {
+        **EXPECTED_BALANCES,
+        ("2027-01-01", "00001"): ("-50.00", "175.00", "-225.00"),
+        ("2027-02-01", "00001"): ("-10.00", "-110.00", "100.00"),
+    }
 
 
 # --- идемпотентность и конфликт --------------------------------------------------------

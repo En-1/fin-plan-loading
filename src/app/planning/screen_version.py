@@ -92,6 +92,7 @@ from db.models import (
     PlanOutputFact,
     PlanVersion,
     PlanVersionInput,
+    ScrapRate,
 )
 
 log = logging.getLogger("fin_plan.planning.screen_version")
@@ -579,6 +580,12 @@ async def load_operands(
     group_names: dict[str, str] = dict(
         (await session.execute(select(AnalyticGroup.code, AnalyticGroup.name))).all()
     )
+    # 033/REQ-3: справочник «% планового брака» (доля, не проценты: 0.05 = 5%).
+    # Читается ЦЕЛИКОМ: таблица без периода, одна строка на группу; отсутствие
+    # записи = 0% — NULL-политика операндов (прогноз 0, рабочее = факт).
+    scrap_rates: dict[str, Decimal] = dict(
+        (await session.execute(select(ScrapRate.analytic_group_code, ScrapRate.rate))).all()
+    )
     problem = _dimension_problems(
         facts, plan_prev, known_directions, frozenset(group_names)
     )
@@ -701,8 +708,9 @@ async def load_operands(
         # as_of в БД — datetime: приводим к первому дню месяца КАК К ДАТЕ
         # (working_brak сравнивает с date, datetime не сравнивается с date).
         as_of_month=capture.as_of.date().replace(day=1) if capture.as_of else None,
-        # 033/REQ-3: справочник «% планового брака» появится пачкой П.3
-        # (миграция 0022 + чтение); до него — пусто, отсутствие записи = 0%.
+        # 033/REQ-3: доли планового брака групп — из справочника (миграция 0022,
+        # экран справочников); отсутствие записи = 0% (NULL-политика).
+        scrap_rates=scrap_rates,
     )
 
 

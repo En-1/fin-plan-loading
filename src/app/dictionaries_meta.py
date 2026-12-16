@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from db.models import Base, BudgetItem, Cfo, Currency
+from db.models import Base, BudgetItem, Cfo, Currency, ScrapRate
 
 
 @dataclass(frozen=True)
@@ -102,6 +102,33 @@ DICTIONARIES: list[DictSpec] = [
             DictField("symbol", "Символ", "text", help="Например ₸."),
             _ACTIVE,
         ],
+    ),
+    DictSpec(
+        name="scrap-rates",
+        title_ru="Проценты планового брака",
+        model=ScrapRate,
+        help=(
+            "Доля планового брака аналитической группы (033/REQ-3): без периода, "
+            "одна строка на группу. Питает рабочее значение брака месяца среза "
+            "слепка: max(факт, фактЗапуск × доля). Отсутствие записи — 0%."
+        ),
+        fields=[
+            DictField(
+                "analytic_group_code",
+                "Код группы",
+                "text",
+                required=True,
+                help="Код аналитической группы (зеркало источника), например 00001.",
+            ),
+            DictField(
+                "rate",
+                "Доля брака",
+                "number",
+                required=True,
+                help="ДОЛЯ, не проценты: 0.05 = 5%. Точность 0.0001.",
+            ),
+        ],
+        order_by="analytic_group_code",
     ),
 ]
 

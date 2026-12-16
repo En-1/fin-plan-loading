@@ -550,6 +550,53 @@ export function releaseOutput(
   return r2(sum);
 }
 
+/** Σ ПланНовый строк направления за ПЕРЕСЕЧЕНИЕ (033/REQ-2, Δзаказов).
+ *
+ * Точный порт серверной `release_orders` (`formulas.py`; паритет — общая
+ * фикстура 033): по строкам направления суммируются ПН месяцев, где у
+ * базиса есть плановые строки. Пересечения нет caller не допускает, сумма
+ * по пустому фильтру — 0.
+ */
+export function releaseOrders(
+  rowCalc: ReadonlyMap<string, RowMonthCalc[]>,
+  direction: string,
+  months: MonthKey[],
+  basisMonths: ReadonlySet<MonthKey>,
+): number {
+  let sum = 0;
+  for (const [key, per] of rowCalc) {
+    if (key.slice(0, key.indexOf("|")) !== direction) continue;
+    for (let mi = 0; mi < months.length; mi++) {
+      if (basisMonths.has(months[mi])) sum += per[mi].pn;
+    }
+  }
+  return r2(sum);
+}
+
+/** «Изм ПВ» (033/REQ-5): Σ(ПВ_тек − «Итого»-строки базиса) за ПЕРЕСЕЧЕНИЕ.
+ *
+ * По образцу `izd` (CmpTable): базисная сторона — «Итого»-строки базиса
+ * (bp, model.ts:145-150 — сумма mass_g строк PP_SENTINEL по группе+месяцу;
+ * месяца нет в bp — 0). Пересечения нет (базис не выбран / строк нет) —
+ * null («—» на экране, как «Изм от»); строки группы нет — минус bp.
+ */
+export function pvChange(
+  per: readonly (GroupMonthCalc | undefined)[] | undefined,
+  bp: ReadonlyMap<MonthKey, number>,
+  months: MonthKey[],
+  basisMonths: ReadonlySet<MonthKey>,
+): number | null {
+  if (basisMonths.size === 0) return null;
+  let sum = 0;
+  for (let mi = 0; mi < months.length; mi++) {
+    if (!basisMonths.has(months[mi])) continue;
+    const d = per?.[mi];
+    if (d) sum += d.pv;
+    sum -= bp.get(months[mi]) ?? 0;
+  }
+  return r2(sum);
+}
+
 // ─── Панель балансов: градуировка Q3 (визуальная, блокировки нет) ───────────────────────
 
 export type BalanceSignalCls = "neu" | "amb" | "red";

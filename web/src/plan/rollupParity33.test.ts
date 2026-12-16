@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   computeAll,
+  releaseOrders,
   releaseOutput,
   r2,
   workingBrak,
@@ -72,6 +73,7 @@ const fixture33 = JSON.parse(readFileSync(fileURLToPath(FIXTURE_033_URL), "utf-8
       }>;
     }>;
     release: Array<{ direction: string; value: string }>;
+    release_orders: Array<{ direction: string; value: string }>;
   };
 };
 
@@ -214,6 +216,20 @@ test("releaseOutput: «Расчётный выпуск» за пересечен
   // Направления в dirCalc нет (нет ни пар, ни строк) — 0 при непустом базисе:
   // суммы нет, «—» только про отсутствие пересечения.
   assert.equal(releaseOutput(undefined, fixture33.months, basisMonths), 0);
+});
+
+test("releaseOrders: Σ ПланНовый строк направления за пересечение (033/REQ-2, паритет с сервером)", () => {
+  const vitrine = computeAll(screenInput33(), manualInputs33(), fixture33.locks, fixture33.ost_assign);
+  const basisMonths = new Set<string>(fixture33.basis_months);
+  for (const expected of fixture33.expected.release_orders) {
+    const v = releaseOrders(vitrine.rowCalc, expected.direction, fixture33.months, basisMonths);
+    assert.equal(r2(v), Number(expected.value), expected.direction);
+  }
+  // Чужое направление (строк нет) — 0: суммы нет, «—» только про
+  // отсутствие пересечения (воспроизведение блока не собирается).
+  assert.equal(releaseOrders(vitrine.rowCalc, "НетТакого", fixture33.months, basisMonths), 0);
+  // Пустой rowCalc — 0 (сумма по пустому фильтру).
+  assert.equal(releaseOrders(new Map(), "ВЭД", fixture33.months, basisMonths), 0);
 });
 
 function manualInputs33(): ManualInputs {

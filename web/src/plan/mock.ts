@@ -394,6 +394,9 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
     // (живые данные даёт сервер: пары с входами вне наборов версий).
     unsaved_formations: [],
     basis_plan: basisPlan,
+    // 033/REQ-2: воспроизведение базиса — серверный блок; в моке нет
+    // (дельты Δвып/Δзак на экране скрыты, как «Изм от» без базиса).
+    basis_repro: null,
     annual_plan: annualPlan,
   };
 

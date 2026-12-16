@@ -14,6 +14,7 @@ import {
   correctionValue,
   fmt,
   fmtC,
+  pvChange,
   kgC,
   r2,
   transferCell,
@@ -497,4 +498,26 @@ test("градуировка панели балансов Q3: ≥2 % красн
   assert.equal(balSignal(mk(1000, 1000, 10, 0)).cls, "amb"); // 10/1000 = 1 %
   assert.equal(balSignal(mk(1000, 1000, 1, 0)).cls, "neu"); // 0,1 %
   assert.equal(balSignal({ month: "x", b1: 0, b2: 0, d1: null, d2: null, div: null }).label, "—");
+});
+
+test("pvChange: «Изм ПВ» — ПВ_тек − «Итого»-строки базиса за пересечение (033/REQ-5)", () => {
+  // Вне пересечения (2026-10) не входит; bp в 2027-01 нет — 0.
+  const per = [
+    { ost: null, ostTotal: null, ostIn: 0, zap: null, brak: 0, brakFact: null, brakForecast: null, pv: 10, zmb: 0, tr: 0 },
+    { ost: null, ostTotal: null, ostIn: 0, zap: null, brak: 0, brakFact: null, brakForecast: null, pv: 40, zmb: 0, tr: 0 },
+    { ost: null, ostTotal: null, ostIn: 0, zap: null, brak: 0, brakFact: null, brakForecast: null, pv: 55, zmb: 0, tr: 0 },
+  ];
+  const months = ["2026-10", "2026-11", "2026-12"];
+  const basis = new Map([["2026-11", 25], ["2026-12", 45]]);
+  const basisMonths = new Set(["2026-11", "2026-12"]);
+  // (40 − 25) + (55 − 45) = 25; октябрь (вне пересечения) не входит.
+  assert.equal(pvChange(per, basis, months, basisMonths), 25);
+  // Отрицательная дельта — честное число (цвет на экране): 95 − 200.
+  assert.equal(pvChange(per, new Map([["2026-11", 100], ["2026-12", 100]]), months, basisMonths), -105);
+  // Строки группы нет — минус bp.
+  assert.equal(pvChange(undefined, basis, months, basisMonths), -70);
+  // Пересечения нет (базис не выбран / строк нет) — null («—»), не 0.
+  assert.equal(pvChange(per, basis, months, new Set()), null);
+  // Месяц в пересечении, но bp нет (нет «Итого»-строки) — 0: (40−0)+(55−45).
+  assert.equal(pvChange(per, new Map([["2026-12", 45]]), months, basisMonths), 50);
 });

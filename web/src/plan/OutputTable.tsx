@@ -7,7 +7,7 @@
 
 import { type ReactNode } from "react";
 
-import { fmt } from "./formulas";
+import { fmt, pvChange, r2 } from "./formulas";
 import { monthMeta } from "./months";
 import type { ScreenModel } from "./model";
 import type { Vitrine } from "./formulas";
@@ -25,6 +25,7 @@ const TIPS = {
   ez: "ЕщеЗаяв = План заказов − ЗаяУтв + Коррект ручная (агрегат строк группы)",
   tr: "Перенос объёма выпуска: клик по клетке — быстрый ввод итога (Enter — черновик, Esc — отмена); ⋯/двойной клик — редактор «База (⟲ — остаток заявки группы за месяц) ± Плановый запуск = итог»; масса из месяца X в X+1 — в X минус, в X+1 плюс; в БД — итог-абсолют",
   pv: "Плановый выпуск = (Запущено − Брак) + Остатки (месяца отнесения) + ЕщеЗаяв − Перенос (= баланс «Выпуск»)",
+  ip: "«Изм ПВ» (033/REQ-5) = ПВ текущий − «Итого»-строки базиса за пересечение (по образцу «Изм от»); базиса нет — пусто",
 };
 
 interface OutputTableProps {
@@ -62,6 +63,22 @@ export function OutputTable({
   const months = model.months;
   const shown = selected;
   const allGroups = [...model.goldGroups, ...model.silverGroups];
+  // 033/REQ-5: пересечение окна с базисом (месяцы, где у базиса есть
+  // плановые строки) и «Итого»-строки базиса по группе×месяцу (bp,
+  // model.ts:145-150); месяца в bp нет — 0. Базис не выбран — пусто
+  // (как «Изм от»), пересечения нет при выбранном — «—».
+  const basisMonths = new Set(model.snapshot.basis_plan.map((r) => r.period));
+  const hasBasis = model.snapshot.basis.selected != null;
+  const bpMap = (group: string): ReadonlyMap<string, number> => {
+    const m = new Map<string, number>();
+    const g = model.input.groups.find((x) => x.group === group);
+    if (g) {
+      for (const [month, v] of Object.entries(g.months)) {
+        if (v != null && v.bp != null) m.set(month, v.bp);
+      }
+    }
+    return m;
+  };
 
   const cols: ColumnDef[] = [
     { key: "group", w: GROUP_W_WIDE },
@@ -72,6 +89,7 @@ export function OutputTable({
       cols.push({ key: `${f}-${mi}`, w: f === "tr" ? INPUT_W : COL_W });
     }
   }
+  cols.push({ key: "ip", w: CUT_W });
 
   const fieldTitles: Record<string, string> = {
     zap: "Запущено",
@@ -143,6 +161,19 @@ export function OutputTable({
       first = false;
     }
   }
+  // 033/REQ-5: «Изм ПВ» — итоговая колонка за пересечение (не по месяцам).
+  header.push(
+    <Th
+      key="h-ip"
+      col={cols.findIndex((c) => c.key === "ip") + 1}
+      row="span2"
+      className="span2"
+      tip={TIPS.ip}
+    >
+      Изм ПВ
+      <span className="cutsub">за пересечение</span>
+    </Th>,
+  );
 
   const renderRow = (index: number): ReactNode => {
     // Последняя строка — Итого (чистая, итерация 4).
@@ -193,6 +224,25 @@ export function OutputTable({
           );
           first = false;
         }
+      }
+      // 033/REQ-5: «Итого» — по золотым группам (как ПВ-итог строки).
+      {
+        let ip: number | null = null;
+        if (basisMonths.size > 0) {
+          let sum = 0;
+          for (const g of model.goldGroups) {
+            const per = vitrine.groups.get(g);
+            const bp = bpMap(g);
+            for (let mi = 0; mi < months.length; mi++) {
+              if (!basisMonths.has(months[mi])) continue;
+              const d = per?.[mi];
+              if (d) sum += d.pv;
+              sum -= bp.get(months[mi]) ?? 0;
+            }
+          }
+          ip = r2(sum);
+        }
+        cells.push(<IpCell key="ip" v={ip} show={hasBasis} />);
       }
       return cells;
     }
@@ -300,6 +350,12 @@ export function OutputTable({
         first = false;
       }
     }
+    // 033/REQ-5: «Изм ПВ» строки — ПВ группы − «Итого»-строки базиса
+    // за пересечение (pvChange, formulas.ts — паритет).
+    {
+      const ip = pvChange(vitrine.groups.get(group), bpMap(group), months, basisMonths);
+      cells.push(<IpCell key="ip" v={ip} show={hasBasis} />);
+    }
     return cells;
   };
 
@@ -338,5 +394,19 @@ function trCellTip(
     `Итог ${fmt(tr)} г` +
     (comp ? ` · состав: ${comp}` : "") +
     " · клик — быстрый ввод итога (Enter — черновик) · ⋯/двойной клик — редактор «База ⟲ ± Плановый запуск»"
+  );
+}
+
+/** Клетка «Изм ПВ» (033/REQ-5, паттерн izd): цвет по знаку, жирная;
+ *  show=false (базиса нет) — пусто; show=true и null — «—» (nullv). */
+function IpCell({ v, show }: { v: number | null; show: boolean }): ReactNode {
+  return (
+    <div
+      className={cellCls("fp-td", "num", "c-calc", show && v == null && "nullv")}
+      style={{ color: v != null && v < 0 ? "var(--fp-danger)" : "var(--fp-ok)", fontWeight: 600 }}
+      data-tip={TIPS.ip}
+    >
+      {show ? fmt(v) : ""}
+    </div>
   );
 }

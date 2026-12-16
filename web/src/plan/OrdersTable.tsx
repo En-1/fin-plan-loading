@@ -6,7 +6,7 @@
 
 import { type ReactNode } from "react";
 
-import { fmt, fmtC, releaseOutput } from "./formulas";
+import { fmt, fmtC, r2, releaseOrders, releaseOutput } from "./formulas";
 import { addMonths, monthMeta, nextMonthInWindow } from "./months";
 import type { ScreenModel } from "./model";
 import type { OrdersRowInput, Vitrine } from "./formulas";
@@ -14,7 +14,7 @@ import { CellNum, CellText, cellCls } from "./Cells";
 import { CUT_W, COL_W, DIR_W, GROUP_W, GridTable, INPUT_W, Th, type ColumnDef } from "./GridTable";
 import { corrKey, type Drafts } from "./drafts";
 import { CorrCell, type EditingCell } from "./InputCells";
-import { draftBase } from "./model";
+import { CODE_TO_VITRINE, draftBase } from "./model";
 
 const monthShort = (key: string): string => monthMeta(key).short;
 
@@ -22,6 +22,8 @@ const TIPS = {
   ns: "ЗаяНеСогл — факт несогласованных заказов, срез на дату слепка. Справочно (прогноз закрытия), в расчёт не входит",
   os: "Остатки к запуску — сумма за весь слепок, одной суммой (В9): назначение месяца отнесения — в блоке «Выпуск по группам»",
   rv: "Расчётный выпуск направления = (Запущено − Брак) + Остатки + ЕщеЗаяв за пересечение окна с базисом, без переносов (033/REQ-1)",
+  dv: "Δвыпуска (033/REQ-2) = Расчётный выпуск − выпуск базиса за пересечение; базис воспроизводится вторым расчётом снимка, направление в базисе без строк — 0",
+  dz: "Δзаказов (033/REQ-2) = Σ ПланНовый строк − Σ ПланНовый строк базиса за то же пересечение (воспроизведение базиса)",
   pp: "План прошлый — базис: оперативный план по прошлому ФП, выбранная версия",
   ppAnnual: "План прошлый — годовой ФП (базисной версии нет, В6); месяцы без данных ГФП — «—»",
   zu: "ЗаяУтв — факт утверждённых заказов из слепка",
@@ -115,6 +117,26 @@ export function OrdersTable({
    *  (releaseOutput, 033/REQ-1: числа dirCalc — общий паритет с сервером). */
   const calcRelease = (direction: string): number | null =>
     releaseOutput(vitrine.dirCalc.get(direction), months, basisMonths);
+  // 033/REQ-2: воспроизведение базиса (блок снимка) — ПВ/ПН базиса за
+  // ПЕРЕСЕЧЕНИЕ по направлениям (КОД справочника → имя витрины);
+  // направления в базисе нет — 0 («—» только про отсутствие блока).
+  const repro = new Map<string, { pv: number; pn: number }>();
+  for (const item of model.snapshot.basis_repro ?? []) {
+    const dir = CODE_TO_VITRINE[item.direction_code] ?? item.direction_code;
+    repro.set(dir, { pv: Number(item.pv), pn: Number(item.pn) });
+  }
+  /** Δвыпуска/Δзаказов направления за пересечение (033/REQ-2): без
+   *  воспроизведения — null (пусто, как «Изм от» без базиса). */
+  const deltaRelease = (direction: string): { dv: number | null; dz: number | null } =>
+    repro.size === 0
+      ? { dv: null, dz: null }
+      : {
+          dv: r2((calcRelease(direction) ?? 0) - (repro.get(direction)?.pv ?? 0)),
+          dz: r2(
+            releaseOrders(vitrine.rowCalc, direction, months, basisMonths) -
+              (repro.get(direction)?.pn ?? 0),
+          ),
+        };
   // В6/П.5: ГФП-фолбэк — «План прошлый» из annual_plan (нет базисной версии):
   // тег в шапке блока + отличимый фон клеток + пометка месяцев без ГФП.
   const ppAnnual = model.ppFromAnnual;
@@ -133,6 +155,8 @@ export function OrdersTable({
     { key: "ns", w: CUT_W },
     { key: "os", w: CUT_W },
     { key: "rv", w: CUT_W },
+    { key: "dv", w: CUT_W },
+    { key: "dz", w: CUT_W },
   ];
   for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
     for (const mi of f === "km" ? openShown : shown) {
@@ -180,8 +204,16 @@ export function OrdersTable({
       Расч. выпуск
       <span className="cutsub">за пересечение</span>
     </Th>,
+    <Th key="h-dv" col={6} row="span2" className="span2" tip={TIPS.dv}>
+      Δвып
+      <span className="cutsub">за пересечение</span>
+    </Th>,
+    <Th key="h-dz" col={7} row="span2" className="span2" tip={TIPS.dz}>
+      Δзак
+      <span className="cutsub">за пересечение</span>
+    </Th>,
   );
-  let col = 6;
+  let col = 8;
   for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
     const n = f === "km" ? openShown.length : shown.length;
     if (n === 0) continue;
@@ -228,6 +260,8 @@ export function OrdersTable({
       const all = r.rows;
       // 033/REQ-1: «Расчётный выпуск» — итог направления за пересечение.
       const rv = calcRelease(r.direction);
+      // 033/REQ-2: Δвыпуска/Δзаказов того же направления (рядом с выпуском).
+      const delta = deltaRelease(r.direction);
       const cells: ReactNode[] = [];
       let ns: number | null = null;
       let os = 0;
@@ -259,6 +293,8 @@ export function OrdersTable({
         >
           {fmt(rv)}
         </div>,
+        <DeltaCell key="dv" v={delta.dv} tip={TIPS.dv} />,
+        <DeltaCell key="dz" v={delta.dz} tip={TIPS.dz} />,
       );
       for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
         let first = true;
@@ -328,6 +364,12 @@ export function OrdersTable({
         <div key="rv" className="fp-td num gsep nullv">
           —
         </div>,
+        <div key="dv" className="fp-td num nullv">
+          —
+        </div>,
+        <div key="dz" className="fp-td num nullv">
+          —
+        </div>,
       ];
       for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
         let first = true;
@@ -385,6 +427,16 @@ export function OrdersTable({
         v={null}
         sep
         tip="Расчётный выпуск — итог направления (строка заголовка), для строки группы — «—»"
+      />,
+      <CellNum
+        key="dv"
+        v={null}
+        tip="Δвыпуска — итог направления (строка заголовка), для строки группы — «—»"
+      />,
+      <CellNum
+        key="dz"
+        v={null}
+        tip="Δзаказов — итог направления (строка заголовка), для строки группы — «—»"
       />,
     ];
     for (const f of ["pp", "zu", "km", "ez", "pn"] as const) {
@@ -550,5 +602,19 @@ export function OrdersTable({
         rowClassName={(i) => (rows[i].kind === "dirhead" ? "dirhead" : undefined)}
       />
     </section>
+  );
+}
+
+/** Клетка Δ (033/REQ-2, паттерн izd CmpTable:170-176): цвет по знаку,
+ *  жирная; null — пусто (nullv, «Изм от» без базиса). */
+function DeltaCell({ v, tip }: { v: number | null; tip: string }): ReactNode {
+  return (
+    <div
+      className={cellCls("fp-td", "num", "c-calc", v == null && "nullv")}
+      style={{ color: v != null && v < 0 ? "var(--fp-danger)" : "var(--fp-ok)", fontWeight: 600 }}
+      data-tip={tip}
+    >
+      {v == null ? "" : fmt(v)}
+    </div>
   );
 }

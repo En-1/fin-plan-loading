@@ -94,8 +94,15 @@ export function trfKey(group: string, from: string, to: string): string {
 export function putCorrectionDraft(
   drafts: Drafts,
   d: Omit<DraftCorrection, "id">,
+  savedValue?: number | null,
 ): Drafts {
   const key = corrKey(d.direction, d.group, d.month);
+  // 036/П.3 (REQ-5): нулевой черновик гасится — значение клетки равно
+  // сохранённому («правка → вернул как было») → черновика нет: не считается
+  // в draftCount, «Сохранить» остаётся неактивной, пустая версия не пишется.
+  if (savedValue != null && r2(d.value) === r2(savedValue)) {
+    return removeCorrectionDraft(drafts, d.direction, d.group, d.month);
+  }
   return {
     ...drafts,
     corrections: [
@@ -160,11 +167,39 @@ export function removeCorrectionDraft(
   };
 }
 
+/** Сохранённая масса переноса полного ключа (группа · X · X+1) — «старое»
+ *  значение клетки переноса: null — пары в сохранённых нет. 036/П.3 (REQ-5):
+ *  черновик с массой = сохранённой — нулевой, гасится при вводе. */
+export function savedTransferMass(
+  saved: ManualInputs | undefined,
+  group: string,
+  from: string,
+  to: string,
+): number | null {
+  const key = trfKey(group, from, to);
+  return saved?.transfers.find((t) => trfKey(t.group, t.from, t.to) === key)
+    ?.mass ?? null;
+}
+
 /**
  * Поставить черновик переноса (итог-абсолют X→X+1). Q8: замещает ВСЕ исходящие
  * черновики из X той же группы (любого X+1 — приходящие +M не трогает).
  */
-export function putTransferDraft(drafts: Drafts, d: Omit<DraftTransfer, "id">): Drafts {
+export function putTransferDraft(
+  drafts: Drafts,
+  d: Omit<DraftTransfer, "id">,
+  savedMass?: number | null,
+): Drafts {
+  // 036/П.3 (REQ-5): итог = сохранённому переносу той же пары — нулевой
+  // черновик, гасится (клетка возвращается к сохранённой записи).
+  if (savedMass != null && r2(d.mass) === r2(savedMass)) {
+    return {
+      ...drafts,
+      transfers: drafts.transfers.filter(
+        (x) => trfKey(x.group, x.from, x.to) !== trfKey(d.group, d.from, d.to),
+      ),
+    };
+  }
   const rest = drafts.transfers.filter((x) => !(x.group === d.group && x.from === d.from));
   return { ...drafts, transfers: [...rest, { ...d, id: uid("dt") }] };
 }

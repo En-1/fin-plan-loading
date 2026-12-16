@@ -36,6 +36,9 @@ export interface ToolbarProps {
   /** «— новая (чистый лист)» первой строкой + версии под эталоном (П.1). */
   versionOptions: VersionOption[];
   onVersionChange: (id: number | null) => void;
+  /** 036/П.2 (REQ-3): мягкая точка «есть свежая версия» — в versions_under
+   *  есть версии свежее выбранной; индикатор, не блокер. */
+  versionFresh: boolean;
   /** 032/П.3: несохранённое формирование (пара базис × слепок с входами вне
    *  наборов версий) — индикатор с переходом одним кликом; null — скрыт. */
   unsavedFormation: { basis_batch_id: number; capture_id: number } | null;
@@ -210,6 +213,20 @@ export function PlanToolbar(props: ToolbarProps) {
             <span className="dot" />
           </button>
         )}
+        {/* 036/П.2 (REQ-3): мягкая точка «есть свежая версия» — в списке под
+            эталоном есть версии свежее выбранной. Индикатор, не блокер:
+            выбор версии — решение пользователя, 036/П.1 («свежего поверх
+            выбора» не существует); НИЧЕГО не переключает. */}
+        {props.versionFresh && (
+          <button
+            type="button"
+            className="fp-fresh-dot"
+            data-tip="Есть свежая версия"
+            aria-label="Есть свежая версия"
+          >
+            <span className="dot" />
+          </button>
+        )}
       </div>
       <div className="fp-tfield" data-tip={captureOpt?.full}>
         <span className="fp-flabel">Слепок</span>
@@ -235,7 +252,7 @@ export function PlanToolbar(props: ToolbarProps) {
                   : undefined
               }
             >
-              {(info.option as CaptureOption).full ?? info.option.label}
+              <span>{(info.option as CaptureOption).full ?? info.option.label}</span>
               {(info.option as CaptureOption).plan_count > 0 && (
                 <span className="fp-dot-p" data-tip="по этому слепку уже есть план">
                   {" "}
@@ -245,14 +262,15 @@ export function PlanToolbar(props: ToolbarProps) {
             </div>
           )}
         />
-        {/* 035/П.6: «есть свежее» — ТОЧКА у поля «Слепок» (тултип), не плашка;
-            мягкий индикатор, не блокер (028/П.3). */}
+        {/* 035/П.6 → 036/П.2 (REQ-4д): «есть свежее» — ТОЧКА у поля «Слепок»,
+            тултип короткий «Есть свежий слепок»; мягкий индикатор, не блокер
+            (028/П.3). */}
         {captureIsStale(props.captures, props.captureId) && (
           <button
             type="button"
             className="fp-fresh-dot"
-            data-tip="Показан не последний слепок — есть более свежий (мягкий индикатор, не блокер)"
-            aria-label="Есть более свежий слепок"
+            data-tip="Есть свежий слепок"
+            aria-label="Есть свежий слепок"
           >
             <span className="dot" />
           </button>
@@ -339,25 +357,31 @@ export function PlanToolbar(props: ToolbarProps) {
         >
           ⤓ Excel
         </Button>
+        {/* 036/П.2 (REQ-4в): «Согласовать» — ЗЕЛЁНАЯ (токен --fp-ok #257a35 на
+            #fff — 4,9:1 ≥ 4,5:1 для глифа-действия с тултипом). */}
         {props.canApprove && (
           <Button
             size="xs"
-            variant="default"
+            variant="outline"
             onClick={props.onApprove}
             loading={props.approving ?? false}
             title="Согласовать (✓): выбранный черновик — статус плана → согласован, версия становится эталоном в списке «Базис», строки не меняются; повтор идемпотентен"
+            styles={{ root: { color: "var(--fp-ok)", borderColor: "var(--fp-ok)" } }}
           >
             ✓
           </Button>
         )}
+        {/* 036/П.2 (REQ-4г, решение В2): «Отменить» — значок ✕, КРАСНАЯ
+            (токен --fp-danger #c92a2a на #fff — 5,9:1). */}
         <Button
           size="xs"
-          variant="default"
+          variant="outline"
           onClick={props.onResetDrafts}
           disabled={props.draftCount === 0}
-          title="Сбросить черновики (⟲): несохранённые правки экрана — удалить"
+          title="Отменить черновики (✕): несохранённые правки экрана — удалить"
+          styles={{ root: { color: "var(--fp-danger)", borderColor: "var(--fp-danger)" } }}
         >
-          ⟲
+          ✕
         </Button>
         {/* 035/П.5: «Сохранить» — ЕДИНСТВЕННАЯ кнопка с текстом (primary):
             диалог подтверждения открывается сразу (снимок сверки + «Записать»). */}

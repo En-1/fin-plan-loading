@@ -850,11 +850,24 @@ function parentForNew(effVersion, under, axis){
   return et ? et.v : null;
 }
 
+/* 036/П.2 (REQ-3): мягкая точка «есть свежая версия» — под эталоном есть
+   версии СВЕЖЕЕ выбранной (список — свежими сверху, как серверный
+   versions_under loaded_at DESC; web-аналог versionHasFresher сравнивает
+   loaded_at — в демо-данных datetime нет, позиция списка эквивалентна).
+   Индикатор, не блокер: выбор версии — решение пользователя (036/П.1,
+   «свежего поверх выбора» не существует), НИЧЕГО не переключает. */
+function versionHasFresher(under, current){
+  if (current == null || !under || !under.length) return false;
+  if (!under.some(function(x){ return x.v === current; })) return false;  // вне списка (чужой базис) — не сравнивать
+  return under[0].v !== current;   // список свежими сверху: есть кто-то выше выбранной
+}
+
 var FPDATA = { MONTHS: MONTHS, DEF_LOCKS: DEF_LOCKS, GROUPS_B: GROUPS_B, GOLD: GOLD, DIR_META: DIR_META, MAG: MAG,
   buildFixture: buildFixture, seedManual: seedManual, computeAll: computeAll,
   ezAt: ezAt, ppAt: ppAt, firstOpenIdx: firstOpenIdx, transferCell: transferCell, selfTest: selfTest, r2: r2,
   kgC: kgC, cmpTipData: cmpTipData, scopeInputs: scopeInputs, versionsUnderBasis: versionsUnderBasis, applyFreshVersion: applyFreshVersion,
-  basisOptions: basisOptions, modeOf: modeOf, versionScope: versionScope, parentForNew: parentForNew };
+  basisOptions: basisOptions, modeOf: modeOf, versionScope: versionScope, parentForNew: parentForNew,
+  versionHasFresher: versionHasFresher };
 if (typeof globalThis !== 'undefined') globalThis.FPDATA = FPDATA;
 /*@@DATA_END@@*/
 </script>
@@ -1067,14 +1080,25 @@ function toolbarHtml(){
       var uns = unsavedFormations();
       if (!uns.length) return '';
       return '<button class="usdot" data-act="jump" data-tip="Есть несохранённое формирование (базис ' + uns[0].basis + ', слепок #' + uns[0].snap + '). Щелчок — выставить эту пару (базис + слепок)" aria-label="Несохранённое формирование: базис ' + uns[0].basis + ', слепок #' + uns[0].snap + '. Перейти"><span class="dot"></span></button>';
+    })() +
+    /* 036/П.2 (REQ-3): мягкая точка «есть свежая версия» — под эталоном есть
+       версии СВЕЖЕЕ выбранной. Индикатор, не блокер: выбор версии — решение
+       пользователя (036/П.1, «свежего поверх выбора» не существует),
+       НИЧЕГО не переключает. */
+    (function(){
+      if (state.versionNew) return '';
+      var under = D.versionsUnderBasis(AXIS_VERSIONS, state.basis);
+      return D.versionHasFresher(under, state.version)
+        ? '<span class="fdot" data-tip="Есть свежая версия" role="img" aria-label="Есть свежая версия"><span class="dot"></span></span>'
+        : '';
     })() + '</span>' +
     '<span class="tfield"><span class="flabel">Слепок</span>' +
     '<select data-chg="snap" aria-label="Слепок — срез факта (последний по умолчанию)" data-tip="Слепок — срез ФАКТА (дата и время, своя ось: смену базиса/версии не следует — 035/П.3); ● — по этому слепку уже есть план">' + snapOpts() + '</select>' +
-    /* 035/П.6: «есть свежее» — ТОЧКА у поля «Слепок» (тултип), не плашка;
-       мягкий индикатор, не блокер (028/П.3). */
+    /* 035/П.6 → 036/П.2 (REQ-4д): «есть свежее» — ТОЧКА у поля «Слепок», тултип
+       короткий «Есть свежий слепок»; мягкий индикатор, не блокер (028/П.3). */
     (function(){
       return state.snapshot.id !== 413
-        ? '<span class="fdot" data-tip="Есть более свежий слепок — #413 · 19.11 08:15 (мягкий индикатор, не блокер)" role="img" aria-label="Есть более свежий слепок"><span class="dot"></span></span>'
+        ? '<span class="fdot" data-tip="Есть свежий слепок" role="img" aria-label="Есть свежий слепок"><span class="dot"></span></span>'
         : '';
     })() + '</span>' +
     /* 035/П.3/П.6: бейдж режима — производная (базис, ВЕРСИЯ): «Корректировка
@@ -1109,7 +1133,9 @@ function toolbarHtml(){
   h += '<div class="tspace"></div>';
   h += '<div class="pg-actions">' +
     '<button class="btn" data-act="xlsx" aria-label="Выгрузить в Excel" data-tip="Выгрузка в Excel: «что видно — то выгружается» (месяцы, замки, фильтры) · генерация на клиенте, реализация — окно 024">⤓ Excel</button>' +
-    '<button class="btn" data-act="resetdrafts" ' + (draftCount() === 0 ? 'disabled' : '') + ' data-tip="Сбросить черновики (⟲): несохранённые правки экрана — удалить" aria-label="Сбросить черновики">⟲</button>' +
+    /* 036/П.2 (REQ-4г, решение В2): «Отменить» — значок ✕, КРАСНАЯ
+       (btn-danger: #C92A2A на #fff — 5,9:1 ≥ 4,5:1). */
+    '<button class="btn btn-danger" data-act="resetdrafts" ' + (draftCount() === 0 ? 'disabled' : '') + ' data-tip="Отменить черновики (✕): несохранённые правки экрана — удалить" aria-label="Отменить черновики">✕</button>' +
     '<button class="btn btn-pri" data-act="save" ' + (draftCount() === 0 || state.scenario === 'empty' || state.scenario === 'error' ? 'disabled' : '') + '>Сохранить <span class="badge-n">' + draftCount() + '</span></button></div>';
   h += '</div>';
   return h;
@@ -1487,6 +1513,17 @@ function saveTrfEd(){
   var mass = D.r2(vb + vd);
   if (mass <= 0){ state.toast = 'Итог переноса должен быть больше 0 (убрать черновик — маркер ●)'; return; }
   var mk = D.MONTHS[o.mi].key, nk = D.MONTHS[Math.min(o.mi + 1, 4)].key;
+  /* 036/П.3 (REQ-5): итог = сохранённому переносу той же пары — черновик
+     гасится (клетка возвращается к сохранённой записи). */
+  var savedM = null;
+  manualOfPair().transfers.forEach(function(t){ if (t.group === o.group && t.from === mk && t.to === nk) savedM = t.mass; });
+  if (savedM != null && D.r2(savedM) === D.r2(mass)){
+    state.drafts.transfers = state.drafts.transfers.filter(function(t){ return !(t.group === o.group && t.from === mk && t.to === nk && t.kind === 'add'); });
+    recompute(); state.overlay = null;
+    state.toast = 'Итог переноса = сохранённому (' + fmt(mass) + ') — черновик погашен, записи нет';
+    render();
+    return;
+  }
   state.drafts.transfers = state.drafts.transfers.filter(function(t){ return !(t.group === o.group && t.from === mk && t.kind === 'add'); });
   var comp = 'База ' + fmt(vb) + ' + запуск ' + (vd >= 0 ? '+' : '−') + fmt(Math.abs(vd));
   state.drafts.transfers.push({ id: 'd-t' + Date.now(), group: o.group, from: mk, to: nk, mass: mass, base: vb, delta: vd, comp: comp, basis: '', kind: 'add' });
@@ -1865,18 +1902,38 @@ function commitInline(){
   var v = parseNum(raw);
   if (v == null){ state.toast = 'Не число — правка не записана'; render(); return; }
   if (o.kind === 'corr'){
-    state.drafts.corrections = state.drafts.corrections.filter(function(dc){ return !(dc.dir === o.dir && dc.group === o.group && dc.month === D.MONTHS[o.mi].key); });
-    state.drafts.corrections.push({ id: 'd-c' + Date.now(), dir: o.dir, group: o.group, month: D.MONTHS[o.mi].key, value: v, basis: '' });
-    recompute(); state.toast = 'Черновик: ' + o.dir + ' × ' + o.group + ' = ' + fmt(v) + ' · основание понадобится при «Сохранить» (⋯ — форма)';
+    var mkey = D.MONTHS[o.mi].key;
+    /* 036/П.3 (REQ-5): нулевой черновик гасится — значение клетки равно
+       сохранённому («правка → вернул как было»): черновика нет, счётчик не
+       растёт, «Сохранить» неактивна, пустая версия не пишется. */
+    var savedV = null;
+    manualOfPair().corrections.forEach(function(c){ if (c.dir === o.dir && c.group === o.group && c.month === mkey) savedV = c.value; });
+    state.drafts.corrections = state.drafts.corrections.filter(function(dc){ return !(dc.dir === o.dir && dc.group === o.group && dc.month === mkey); });
+    if (savedV != null && D.r2(savedV) === D.r2(v)){
+      recompute(); state.toast = 'Значение = сохранённому (' + fmt(v) + ') — черновик погашен, записи нет';
+    } else {
+      state.drafts.corrections.push({ id: 'd-c' + Date.now(), dir: o.dir, group: o.group, month: mkey, value: v, basis: '' });
+      recompute(); state.toast = 'Черновик: ' + o.dir + ' × ' + o.group + ' = ' + fmt(v) + ' · основание понадобится при «Сохранить» (⋯ — форма)';
+    }
   } else if (o.kind === 'trf'){
     /* итерация 6: быстрый путь — печать числа в клетке = итог-абсолют переноса X → X+1;
        замещает черновики-исходящие из X (приходящие +M не трогает — Q8) */
     if (v <= 0){ state.toast = 'Итог переноса должен быть > 0 (состав «база ± запуск» — ⋯ или двойной клик по клетке)'; render(); return; }
     var mk = D.MONTHS[o.mi].key;
-    state.drafts.transfers = state.drafts.transfers.filter(function(t){ return !(t.group === o.group && t.from === mk && t.kind === 'add'); });
-    state.drafts.transfers.push({ id: 'd-t' + Date.now(), group: o.group, from: mk, to: D.MONTHS[Math.min(o.mi + 1, 4)].key, mass: v, base: 0, delta: v, comp: '', basis: '', kind: 'add' });
-    recompute();
-    state.toast = 'Черновик переноса (итог): ' + o.group + ' ' + mk.slice(2) + ' → ' + D.MONTHS[Math.min(o.mi + 1, 4)].key.slice(2) + ' · ' + fmt(v) + ' г (− в ' + D.MONTHS[o.mi].short + ', + в ' + D.MONTHS[Math.min(o.mi + 1, 4)].short + ') · основание — до «Сохранить»';
+    var nk = D.MONTHS[Math.min(o.mi + 1, 4)].key;
+    /* 036/П.3 (REQ-5): итог = сохранённому переносу той же пары — черновик
+       гасится (клетка возвращается к сохранённой записи). */
+    var savedM = null;
+    manualOfPair().transfers.forEach(function(t){ if (t.group === o.group && t.from === mk && t.to === nk) savedM = t.mass; });
+    if (savedM != null && D.r2(savedM) === D.r2(v)){
+      state.drafts.transfers = state.drafts.transfers.filter(function(t){ return !(t.group === o.group && t.from === mk && t.to === nk && t.kind === 'add'); });
+      recompute(); state.toast = 'Итог переноса = сохранённому (' + fmt(v) + ') — черновик погашен, записи нет';
+    } else {
+      state.drafts.transfers = state.drafts.transfers.filter(function(t){ return !(t.group === o.group && t.from === mk && t.kind === 'add'); });
+      state.drafts.transfers.push({ id: 'd-t' + Date.now(), group: o.group, from: mk, to: nk, mass: v, base: 0, delta: v, comp: '', basis: '', kind: 'add' });
+      recompute();
+      state.toast = 'Черновик переноса (итог): ' + o.group + ' ' + mk.slice(2) + ' → ' + nk.slice(2) + ' · ' + fmt(v) + ' г (− в ' + D.MONTHS[o.mi].short + ', + в ' + D.MONTHS[Math.min(o.mi + 1, 4)].short + ') · основание — до «Сохранить»';
+    }
   }
   render();
 }
@@ -1978,9 +2035,17 @@ document.addEventListener('click', function(e){
     if (v == null){ $('#corr-verr').hidden = false; bad = true; } else $('#corr-verr').hidden = true;
     if (bs.length < 3){ $('#corr-berr').hidden = false; bad = true; } else $('#corr-berr').hidden = true;
     if (bad) return;
+    /* 036/П.3 (REQ-5): значение формы = сохранённому клетки — черновик
+       гасится (правка «вернул как было», основание не нужно). */
+    var savedV = null;
+    manualOfPair().corrections.forEach(function(c){ if (c.dir === o.dir && c.group === o.group && c.month === o.mkey) savedV = c.value; });
     state.drafts.corrections = state.drafts.corrections.filter(function(dc){ return !(dc.dir === o.dir && dc.group === o.group && dc.month === o.mkey); });
-    state.drafts.corrections.push({ id: 'd-c' + Date.now(), dir: o.dir, group: o.group, month: o.mkey, value: v, basis: bs });
-    recompute(); state.overlay = null; state.toast = 'Черновик корректировки записан (с основанием): ' + o.dir + ' × ' + o.group;
+    if (savedV != null && D.r2(savedV) === D.r2(v)){
+      recompute(); state.overlay = null; state.toast = 'Значение = сохранённому (' + fmt(v) + ') — черновик погашен, записи нет';
+    } else {
+      state.drafts.corrections.push({ id: 'd-c' + Date.now(), dir: o.dir, group: o.group, month: o.mkey, value: v, basis: bs });
+      recompute(); state.overlay = null; state.toast = 'Черновик корректировки записан (с основанием): ' + o.dir + ' × ' + o.group;
+    }
     render(); return;
   }
   if (act === 'trf'){
@@ -2017,6 +2082,16 @@ document.addEventListener('click', function(e){
     var mass = parseNum($('#trf-m').value);
     var bs2 = $('#trf-b') ? $('#trf-b').value.trim() : '';
     if (mass == null || mass <= 0){ var me = $('#trf-merr'); if (me) me.hidden = false; return; }
+    /* 036/П.3 (REQ-5): масса = сохранённому переносу той же пары — черновик
+       гасится (клетка возвращается к сохранённой записи). */
+    var trfTo = D.MONTHS[Math.min(toIdx, 4)].key;
+    var savedM2 = null;
+    manualOfPair().transfers.forEach(function(t){ if (t.group === o2.group && t.from === fromSel && t.to === trfTo) savedM2 = t.mass; });
+    state.drafts.transfers = state.drafts.transfers.filter(function(t){ return !(t.group === o2.group && t.from === fromSel && t.to === trfTo && t.kind === 'add'); });
+    if (savedM2 != null && D.r2(savedM2) === D.r2(mass)){
+      recompute(); state.overlay = null; state.toast = 'Итог переноса = сохранённому (' + fmt(mass) + ') — черновик погашен, записи нет';
+      render(); return;
+    }
     state.drafts.transfers.push({ id: 'd-t' + Date.now(), group: o2.group, from: fromSel, to: D.MONTHS[Math.min(toIdx, 4)].key, mass: mass, basis: bs2, kind: 'add' });
     recompute(); state.overlay = null; state.toast = 'Черновик переноса: ' + o2.group + ' ' + fromSel + ' → ' + D.MONTHS[Math.min(toIdx, 4)].key + ' (−' + fmt(mass) + ' / +' + fmt(mass) + ')' + (bs2 ? '' : ' · основание понадобится при «Сохранить»');
     render(); return;

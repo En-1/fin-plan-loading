@@ -86,6 +86,24 @@ export function captureIsStale(captures: { capture_id: number }[], selectedId: n
   return selectedId !== captures[0].capture_id;
 }
 
+/** 036/П.2 (REQ-3): мягкий индикатор «есть свежая версия» у поля «Версия» —
+ *  в versions_under снимка есть версия с loaded_at ПОЗЖЕ выбранной (список от
+ *  сервера свежими первыми: _versions_under — loaded_at DESC). Выбор версии —
+ *  явное решение пользователя (036/П.1: «свежего поверх выбора» не
+ *  существует) — точка лишь СООБЩАЕТ, ничего не переключает и не блокирует.
+ *  null-выбор («— новая») и пустой список — false; выбранной нет в списке
+ *  (запись под чужим базисом) — false: сравнивать не с чем. Аналог
+ *  captureIsStale — вычислимо из снимка, без запросов. */
+export function versionHasFresher(
+  versionsUnder: { load_batch_id: number; loaded_at: string }[],
+  selectedId: number | null,
+): boolean {
+  if (selectedId == null || versionsUnder.length === 0) return false;
+  const sel = versionsUnder.find((v) => v.load_batch_id === selectedId);
+  if (sel == null) return false;
+  return versionsUnder.some((v) => v.loaded_at > sel.loaded_at);
+}
+
 /** 028/Э2-1 (review-волна): статусы экранных версий плана — паритет серверных
  *  литералов STATUS_DRAFT / STATUS_AGREED (screen_version.py: «Сохранить»
  *  пишет черновик, approve — согласование). Фронт дублирует ЗНАЧЕНИЕМ, не

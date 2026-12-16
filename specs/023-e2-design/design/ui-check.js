@@ -517,7 +517,7 @@ setTimeout(() => {
     if (h.indexOf('v4 ⬡') < 0) throw new Error('версия — не компактная метка «v4 ⬡»');
     if (h.indexOf('Корректировка №4') < 0) throw new Error('нет бейджа режима «Корректировка №4» (производная базис × версия)');
     if (h.indexOf('class="fdot"') < 0) throw new Error('«есть свежее» — не точка у «Слепка» (fdot, 035/П.6)');
-    if (h.indexOf('⟲') < 0) throw new Error('«Сбросить черновики» — не глиф ⟲ (текст только у «Сохранить»)');
+    if (h.indexOf('✕') < 0) throw new Error('«Отменить черновики» — не глиф ✕ (036/П.2 REQ-4г; текст только у «Сохранить»)');
   });
   step('035/П.1: список «Базис» — только ЭТАЛОНЫ: файловые v3/v2 («· файл»), черновик v4 скрыт', () => {
     const h = pageHtml();
@@ -653,6 +653,53 @@ setTimeout(() => {
     if (h.indexOf('data-act="jump"') >= 0) throw new Error('индикатор не погас после перехода (пара стала текущей)');
     const km = 'Корректировка объёма заказов · Розница × Цепи · Декабрь 2026 · ';
     if (h.indexOf(km + fmtN(9000) + ' г') < 0) throw new Error('входы пары не показаны после перехода (правка 9 000,00)');
+  });
+  /* --- 036 (волна приёмки 035): REQ-5 нулевые черновики, REQ-4г/д косметика
+     тулбара, REQ-3 точка «есть свежая версия». Пара v2 × #407 (переход
+     индикатором) несет сохранённую правку 9 000 — материал «вернул как было».
+     --- */
+  step('036/П.3 (REQ-5): «правка → вернул как было» — черновик гасится, счётчик 0, «Сохранить» неактивна', () => {
+    fire({ 'data-act': 'corr', 'data-d': 'Розница', 'data-g': 'Цепи', 'data-m': '2' });
+    els['#inline-inp'] = Object.assign(fakeEl('input'), { id: 'inline-inp', value: '12000' });
+    fireKeyEl(els['#inline-inp'], 'Enter');
+    let h = pageHtml();
+    if (h.indexOf('Сохранить <span class="badge-n">1</span>') < 0) throw new Error('черновик не создан (нет бейджа «Сохранить 1»)');
+    if (h.indexOf('data-jtip="corr" data-d="Розница"') < 0) throw new Error('нет маркера черновика у клетки');
+    /* вернул как было: 9 000 = сохранённому значению клетки пары — черновик
+       НЕ кладётся (гасится), записи нет */
+    fire({ 'data-act': 'corr', 'data-d': 'Розница', 'data-g': 'Цепи', 'data-m': '2' });
+    els['#inline-inp'] = Object.assign(fakeEl('input'), { id: 'inline-inp', value: '9000' });
+    fireKeyEl(els['#inline-inp'], 'Enter');
+    h = pageHtml();
+    if (h.indexOf('Сохранить <span class="badge-n">0</span>') < 0) throw new Error('нулевая правка не погашена (бейдж не «Сохранить 0»)');
+    if (h.indexOf('data-act="save" disabled') < 0) throw new Error('«Сохранить» активна при нуле черновиков (пустая версия пишется)');
+    if (h.indexOf('data-jtip="corr" data-d="Розница"') >= 0) throw new Error('маркер черновика не погас');
+  });
+  step('036/П.2 (REQ-4г/д): «Отменить» — ✕ КРАСНАЯ (btn-danger); тултип точки свежести — «Есть свежий слепок»', () => {
+    const h = pageHtml();
+    if (h.indexOf('class="btn btn-danger" data-act="resetdrafts"') < 0) throw new Error('«Отменить» — не красная (btn-danger, REQ-4г)');
+    if (h.indexOf('aria-label="Отменить черновики">✕</button>') < 0) throw new Error('«Отменить» — не глиф ✕ (REQ-4г)');
+    if (h.indexOf('Отменить черновики (✕): несохранённые правки экрана — удалить') < 0) throw new Error('тултип «Отменить» не по REQ-4г');
+    if (h.indexOf('data-tip="Есть свежий слепок"') < 0) throw new Error('тултип точки свежести слепка не «Есть свежий слепок» (REQ-4д)');
+  });
+  step('036/П.2 (REQ-3): точка «Есть свежая версия» у «Версии» при НЕпоследней; гаснет на последней и «— новая»', () => {
+    fireChange({ 'data-chg': 'basis' }, 'v3');
+    let h = pageHtml();
+    const m = h.match(/<select data-chg="version"[\s\S]*?<\/select>/);
+    if (!m) throw new Error('нет селекта «Версия»');
+    const vals = [...m[0].matchAll(/<option value="([^"]+)"/g)].map(x => x[1]);
+    if (vals.length < 3) throw new Error('под базисом v3 меньше двух версий — нечего сравнивать: ' + vals.join(','));
+    if (h.indexOf('data-tip="Есть свежая версия"') >= 0) throw new Error('точка горит на последней версии (дефолт) — быть не должно');
+    fireChange({ 'data-chg': 'version' }, vals[vals.length - 1]);
+    h = pageHtml();
+    if (h.indexOf('class="fdot" data-tip="Есть свежая версия"') < 0) throw new Error('нет точки «Есть свежая версия» при не-последней версии');
+    if (h.indexOf('aria-label="Есть свежая версия"') < 0) throw new Error('нет aria-label точки «Есть свежая версия»');
+    fireChange({ 'data-chg': 'version' }, vals[1]);
+    h = pageHtml();
+    if (h.indexOf('data-tip="Есть свежая версия"') >= 0) throw new Error('точка не погасла на последней версии');
+    fireChange({ 'data-chg': 'version' }, 'new');
+    h = pageHtml();
+    if (h.indexOf('data-tip="Есть свежая версия"') >= 0) throw new Error('точка не погасла на «— новая»');
   });
   step('empty-сценарий', () => fire({ 'data-act': 'sc', 'data-sc': 'empty' }));
   step('error-сценарий + повтор', () => { fire({ 'data-act': 'sc', 'data-sc': 'error' }); fire({ 'data-act': 'retry' }); });

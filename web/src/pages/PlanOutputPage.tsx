@@ -26,12 +26,13 @@ import {
 import { exportPlanExcel } from "../plan/exportExcel";
 import { BalancePanel } from "../plan/BalancePanel";
 import { CmpTable } from "../plan/CmpTable";
-import { buildTransferDraft, correctionValue, fmt, type ManualInputs } from "../plan/formulas";
+import { buildTransferDraft, correctionValue, fmt, r2, type ManualInputs } from "../plan/formulas";
 import "../plan/screen.css";
 import {
   buildScreenModel,
   CODE_TO_VITRINE,
   computeVitrine,
+  draftBase,
   vitrineDirectionCode,
   type ScreenModel,
 } from "../plan/model";
@@ -46,6 +47,7 @@ import {
   pickUnsavedFormation,
   PLAN_STATUS_AGREED,
   snapshotCaptureList,
+  versionHasFresher,
   versionListOptions,
   versionSelectOptions,
   type FreshVersionEntry,
@@ -64,6 +66,7 @@ import {
   removeCorrectionDraft,
   removeOutgoingTransferDraft,
   removeTransferDraft,
+  savedTransferMass,
   type AuditBasisItem,
   type Drafts,
 } from "../plan/drafts";
@@ -473,6 +476,12 @@ export default function PlanOutputPage() {
       null
     );
   }, [snapshot, effectiveVersionId]);
+  /** 036/П.2 (REQ-3): мягкая точка «есть свежая версия» — в versions_under
+   *  есть версии свежее выбранной (индикатор, не блокер, ничего не меняет). */
+  const versionFresh = useMemo(
+    () => versionHasFresher(snapshot?.basis.versions_under ?? [], effectiveVersionId),
+    [snapshot, effectiveVersionId],
+  );
   // 028/П.5 (REQ-5) → 035/П.3: режим записи = производная (базис, версия),
   // слепок НЕ участвует (строгость v8 «слепок = основе версии → корректировка»
   // снята решением 16.12): выбранная версия с identity — «Корректировка №X»
@@ -579,17 +588,26 @@ export default function PlanOutputPage() {
 
   const commitCorr = (key: CorrKey, v: number) => {
     setEditing(null);
+    // 036/П.3 (REQ-5): черновик, равный сохранённому значению клетки, гасится
+    // (правка «вернул как было»: записи нет, счётчик не растёт).
+    const saved = model ? draftBase(model, key.direction, key.group, months[key.mi]) : null;
     setDrafts((d) =>
-      putCorrectionDraft(d, {
-        direction: key.direction,
-        group: key.group,
-        month: months[key.mi],
-        value: v,
-      }),
+      putCorrectionDraft(
+        d,
+        {
+          direction: key.direction,
+          group: key.group,
+          month: months[key.mi],
+          value: v,
+        },
+        saved,
+      ),
     );
     toast(
-      `Черновик: ${key.direction} × ${model?.groupName.get(key.group) ?? key.group} = ${fmt(v)} · ` +
-        "основание понадобится при «Сохранить» (⋯ — форма)",
+      saved != null && r2(saved) === r2(v)
+        ? `Значение = сохранённому (${fmt(v)}) — черновик погашен, записи нет`
+        : `Черновик: ${key.direction} × ${model?.groupName.get(key.group) ?? key.group} = ${fmt(v)} · ` +
+            "основание понадобится при «Сохранить» (⋯ — форма)",
     );
   };
 
@@ -597,22 +615,29 @@ export default function PlanOutputPage() {
     setEditing(null);
     const from = months[key.mi];
     const to = addMonths(from, 1);
+    const savedMass = savedTransferMass(model?.savedManual, key.group, from, to);
     setDrafts((d) =>
-      putTransferDraft(d, {
-        group: key.group,
-        from,
-        to,
-        mass: v,
-        base: 0,
-        delta: v,
-        comp: "",
-      }),
+      putTransferDraft(
+        d,
+        {
+          group: key.group,
+          from,
+          to,
+          mass: v,
+          base: 0,
+          delta: v,
+          comp: "",
+        },
+        savedMass,
+      ),
     );
     toast(
-      `Черновик переноса (итог): ${model?.groupName.get(key.group) ?? key.group} ` +
-        `${from.slice(2)} → ${to.slice(2)} · ${fmt(v)} г (− в ${monthMeta(from).short}, + в ${monthMeta(to).short})` +
-        (months.includes(to) ? "" : ` · ${monthMeta(to).short} вне окна`) +
-        " · основание — до «Сохранить»",
+      savedMass != null && r2(savedMass) === r2(v)
+        ? `Итог переноса = сохранённому (${fmt(v)}) — черновик погашен, записи нет`
+        : `Черновик переноса (итог): ${model?.groupName.get(key.group) ?? key.group} ` +
+            `${from.slice(2)} → ${to.slice(2)} · ${fmt(v)} г (− в ${monthMeta(from).short}, + в ${monthMeta(to).short})` +
+            (months.includes(to) ? "" : ` · ${monthMeta(to).short} вне окна`) +
+            " · основание — до «Сохранить»",
     );
   };
 
@@ -677,18 +702,26 @@ export default function PlanOutputPage() {
 
   const submitCorrForm = (key: CorrKey, v: number, basis: string) => {
     setCorrForm(null);
+    // 036/П.3 (REQ-5): равное сохранённому значение — черновик гасится.
+    const saved = model ? draftBase(model, key.direction, key.group, months[key.mi]) : null;
     setDrafts((d) =>
-      putCorrectionDraft(d, {
-        direction: key.direction,
-        group: key.group,
-        month: months[key.mi],
-        value: v,
-        basis,
-      }),
+      putCorrectionDraft(
+        d,
+        {
+          direction: key.direction,
+          group: key.group,
+          month: months[key.mi],
+          value: v,
+          basis,
+        },
+        saved,
+      ),
     );
     toast(
-      `Черновик корректировки записан (с основанием): ${key.direction} × ` +
-        `${model?.groupName.get(key.group) ?? key.group}`,
+      saved != null && r2(saved) === r2(v)
+        ? `Значение = сохранённому (${fmt(v)}) — черновик погашен, записи нет`
+        : `Черновик корректировки записан (с основанием): ${key.direction} × ` +
+            `${model?.groupName.get(key.group) ?? key.group}`,
     );
   };
 
@@ -701,15 +734,19 @@ export default function PlanOutputPage() {
     const from = months[key.mi];
     const to = addMonths(from, 1);
     setDrafts((d) =>
-      putTransferDraft(d, {
-        group: key.group,
-        from,
-        to,
-        mass: t.mass,
-        comp: t.comp,
-        base,
-        delta,
-      }),
+      putTransferDraft(
+        d,
+        {
+          group: key.group,
+          from,
+          to,
+          mass: t.mass,
+          comp: t.comp,
+          base,
+          delta,
+        },
+        savedTransferMass(model?.savedManual, key.group, from, to),
+      ),
     );
     setTrfEd(null);
     toast(`Черновик переноса: ${t.comp} = ${fmt(t.mass)} · ${from.slice(2)} → ${to.slice(2)}`);
@@ -718,7 +755,11 @@ export default function PlanOutputPage() {
   const submitTrfList = (group: string, from: string, mass: number, basis: string) => {
     const to = addMonths(from, 1);
     setDrafts((d) =>
-      putTransferDraft(d, { group, from, to, mass, basis, base: 0, delta: mass, comp: "" }),
+      putTransferDraft(
+        d,
+        { group, from, to, mass, basis, base: 0, delta: mass, comp: "" },
+        savedTransferMass(model?.savedManual, group, from, to),
+      ),
     );
     setTrfForm(null);
     toast(
@@ -1266,6 +1307,7 @@ export default function PlanOutputPage() {
           versionValue={versionValue}
           versionOptions={versionOptions}
           onVersionChange={handleVersionChange}
+          versionFresh={versionFresh}
           unsavedFormation={unsavedFormation}
           onJumpToFormation={handleJumpToFormation}
           captures={captureOptions}

@@ -28,6 +28,7 @@ import {
   removeCorrectionDraft,
   removeOutgoingTransferDraft,
   removeTransferDraft,
+  savedTransferMass,
   transferIsCancelled,
   trfKey,
 } from "./drafts.ts";
@@ -61,6 +62,57 @@ test("putCorrectionDraft: замещает черновик того же клю
   d = removeCorrectionDraft(d, "Розница", "00005", M[1]);
   assert.equal(d.corrections.length, 1);
   assert.equal(d.corrections[0].month, M[2]);
+});
+
+// ─── 036/П.3 (REQ-5): нулевые черновики гасятся ──────────────────────────────
+
+test("036/П.3: корректировка «вернул как было» — черновика нет, счётчик не растёт", () => {
+  // сохранённое значение клетки: Розница × 00005 × дек = 8500
+  let d = EMPTY_DRAFTS;
+  // ввод нового значения → черновик есть (счётчик растёт)
+  d = putCorrectionDraft(d, { direction: "Розница", group: "00005", month: M[1], value: 9000 }, 8500);
+  assert.equal(draftCount(d), 1);
+  // вернул как было (8500 = сохранённому) → черновик гасится: ввод, равный
+  // сохранённому, НЕ кладётся; прежний черновик ключа убран
+  d = putCorrectionDraft(d, { direction: "Розница", group: "00005", month: M[1], value: 8500 }, 8500);
+  assert.equal(draftCount(d), 0);
+  assert.equal(d.corrections.length, 0);
+  // ввод сразу = сохранённому (без черновика в сторе) — черновика нет
+  d = putCorrectionDraft(d, { direction: "Розница", group: "00005", month: M[1], value: 8500, basis: "осн." }, 8500);
+  assert.equal(draftCount(d), 0);
+  // дробный float-шум: r2 сравнение — 8500.004 «равно» 8500
+  d = putCorrectionDraft(d, { direction: "Розница", group: "00005", month: M[1], value: 8500.004 }, 8500);
+  assert.equal(d.corrections.filter((c) => c.month === M[1]).length, 0);
+  // соседний ключ без сохранённого значения — черновик кладётся (даже с тем же числом)
+  d = putCorrectionDraft(d, { direction: "Розница", group: "00005", month: M[2], value: 8500 }, null);
+  assert.equal(draftCount(d), 1);
+  // сохранённого нет (null) — правка не «нулевая», черновик кладётся
+  d = putCorrectionDraft(d, { direction: "Розница", group: "00005", month: M[0], value: 0 }, null);
+  assert.equal(draftCount(d), 2);
+});
+
+test("036/П.3: перенос «вернул как было» — черновик гасится (масса = сохранённой пары)", () => {
+  // сохранённый перенос 00002 · дек→янв = 40000
+  const saved: ManualInputs = {
+    corrections: [],
+    transfers: [{ group: "00002", from: M[1], to: M[2], mass: 40000 }],
+  };
+  assert.equal(savedTransferMass(saved, "00002", M[1], M[2]), 40000);
+  assert.equal(savedTransferMass(saved, "00002", M[0], M[1]), null);
+  assert.equal(savedTransferMass(undefined, "00002", M[1], M[2]), null);
+
+  let d = EMPTY_DRAFTS;
+  d = putTransferDraft(d, { group: "00002", from: M[1], to: M[2], mass: 51000 }, 40000);
+  assert.equal(draftCount(d), 1);
+  // итог = сохранённому — гасится, счётчик не растёт
+  d = putTransferDraft(d, { group: "00002", from: M[1], to: M[2], mass: 40000 }, 40000);
+  assert.equal(draftCount(d), 0);
+  // другой ключ — не нулевой
+  d = putTransferDraft(d, { group: "00002", from: M[1], to: M[2], mass: 40000 }, 51000);
+  assert.equal(draftCount(d), 1);
+  // сохранённой пары нет — черновик кладётся
+  d = putTransferDraft(d, { group: "00005", from: M[0], to: M[1], mass: 40000 }, null);
+  assert.equal(draftCount(d), 2);
 });
 
 test("Q8: итог-абсолют замещает исходящие черновики из X, приходящие +M не трогает", () => {

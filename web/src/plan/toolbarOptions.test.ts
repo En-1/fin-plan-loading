@@ -19,6 +19,7 @@ import {
   statusDot,
   STATUS_WORD,
   snapshotCaptureList,
+  versionHasFresher,
   versionListOptions,
   versionSelectOptions,
   type BasisVersionEntry,
@@ -84,6 +85,31 @@ test("028/П.3: «есть свежее» — только НЕпоследни�
   assert.equal(captureIsStale(caps, 53), true, "не-последний — «есть свежее»");
   assert.equal(captureIsStale(caps, null), false, "слепка нет (null) — не сравнивать");
   assert.equal(captureIsStale([], 54), false, "пустой список — не сравнивать");
+});
+
+// ─── 036/П.2 (REQ-3): мягкая точка «есть свежая версия» ─────────────────────
+
+test("036/П.2: versionHasFresher — в versions_under есть версии свежее выбранной", () => {
+  const under = [
+    ver(28, "2026-12-15", "2026-12-15T09:00", 55, "draft"),
+    ver(25, "2026-12-10", "2026-12-10T09:00", 54, "agreed"),
+  ];
+  assert.equal(versionHasFresher(under, 25), true, "выбрана v25 — v28 свежее (loaded_at позже)");
+  assert.equal(versionHasFresher(under, 28), false, "выбрана последняя v28 — точки нет");
+  assert.equal(versionHasFresher(under, null), false, "«— новая» — не сравнивать");
+  assert.equal(versionHasFresher([], 25), false, "пустой список — не сравнивать");
+  assert.equal(versionHasFresher(under, 99), false, "выбранной нет в списке (чужой базис) — не сравнивать");
+  assert.equal(
+    versionHasFresher(
+      [
+        ver(30, "2026-12-15", "2026-12-15T09:00", 55, "draft"),
+        ver(29, "2026-12-15", "2026-12-15T09:00", 54, "agreed"),
+      ],
+      30,
+    ),
+    false,
+    "равные loaded_at — не «свежее» (строго позже)",
+  );
 });
 
 // ─── 034/П.1 (REQ-1): статусы-точки, метки «Базис»/«Версия» ─────────────────

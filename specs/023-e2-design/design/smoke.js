@@ -175,4 +175,25 @@ if (D.parentForNew(null, [{ v: 'v4' }], axis35) !== 'v4') parOk = false;        
 if (D.parentForNew(null, [], axis35) !== 'v3') parOk = false;                         // цепочки нет → эталон оси (первый список базисов)
 console.log('parentForNew (035/П.4): версия; «— новая» — цепочка под базисом, затем эталон оси — ' + (parOk ? 'ok' : 'FAIL'));
 if (!parOk) { console.error('FAIL: parentForNew неверно выбирает родителя записи'); process.exit(1); }
+
+// 036/П.2 (REQ-3): мягкая точка «есть свежая версия» у поля «Версия» — под
+// эталоном есть версии свежее выбранной (список свежими сверху; web-аналог
+// versionHasFresher сравнивает loaded_at, в демо-данных позиция эквивалентна).
+// Индикатор, не блокер: выбор версии — решение пользователя (036/П.1),
+// точка ничего не переключает; «— новая», пустой список и выбранная вне
+// списка (запись под чужим базисом) — точки нет.
+const under36 = [
+  { v: 'v6', basis: 'v3', status: 'draft' },
+  { v: 'v5', basis: 'v3', status: 'draft' },
+  { v: 'v4', basis: 'v3', status: 'draft' }
+];
+let vFreshOk = true;
+if (!D.versionHasFresher(under36, 'v4')) vFreshOk = false;   // выбрана НЕ последняя — есть свежие (v6/v5)
+if (!D.versionHasFresher(under36, 'v5')) vFreshOk = false;    // v5 — не первая (v6 свежее) → точка есть
+if (D.versionHasFresher(under36, 'v6')) vFreshOk = false;    // последняя — точки нет
+if (D.versionHasFresher(under36, null)) vFreshOk = false;    // «— новая» — не сравнивать
+if (D.versionHasFresher([], 'v4')) vFreshOk = false;         // пустой список
+if (D.versionHasFresher(under36, 'v9')) vFreshOk = false;    // вне списка (чужой базис) — не сравнивать
+console.log('versionHasFresher (036/П.2): свежее выбранной есть → точка; последняя/новая/вне списка → нет — ' + (vFreshOk ? 'ok' : 'FAIL'));
+if (!vFreshOk) { console.error('FAIL: versionHasFresher неверно определяет «есть свежая версия»'); process.exit(1); }
 console.log('PASS');

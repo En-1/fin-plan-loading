@@ -8,10 +8,13 @@
 // записи версий с plan_status/plan_identity). Формат дат — dd.mm от ISO.
 
 /** Опция селекта слепка (П.3): план_count — подсветка «по этому слепку уже
- *  есть план»; серийное поле расширяет ComboboxItem (renderOption читает его). */
+ *  есть план»; серийные поля расширяют ComboboxItem (renderOption читает их). */
 export interface CaptureOption {
   value: string;
+  /** 035/П.6: СВЁРНУТАЯ метка «15.12 06:03» (дата+время, шапка одной строкой);
+   *  полная строка пункта — `full` («сл.NN · дд.мм · чч:мм», renderOption). */
   label: string;
+  full: string;
   capture_id: number;
   plan_count: number;
 }
@@ -24,15 +27,19 @@ export interface CaptureListEntry {
   plan_count: number;
 }
 
-/** «сл.54 · 08.12 · 06:03» — id, дата и ВРЕМЯ as_of (034/П.5: счётчик строк
- *  из метки убран — «есть план» маркерится точкой в renderOption). */
+/** 035/П.6: свёрнутая метка — «15.12 06:03» (дата и ВРЕМЯ as_of, без сл.NN —
+ *  ширина ~110); полная строка пункта — `full` «сл.NN · дд.мм · чч:мм»
+ * (034/П.5: счётчик строк убран — «есть план» маркерится точкой в renderOption).
+ * Два слепка одной минуты неразличимы — грань принята (свежие сверху). */
 export function captureSelectOptions(captures: CaptureListEntry[]): CaptureOption[] {
   return captures.map((c) => {
     const when = `${c.as_of.slice(8, 10)}.${c.as_of.slice(5, 7)}`;
-    const time = c.as_of.length > 10 ? ` · ${c.as_of.slice(11, 16)}` : "";
+    const time = c.as_of.length > 10 ? ` ${c.as_of.slice(11, 16)}` : "";
+    const fullTime = c.as_of.length > 10 ? ` · ${c.as_of.slice(11, 16)}` : "";
     return {
       value: String(c.capture_id),
-      label: `сл.${c.capture_id} · ${when}${time}`,
+      label: `${when}${time}`,
+      full: `сл.${c.capture_id} · ${when}${fullTime}`,
       capture_id: c.capture_id,
       plan_count: c.plan_count,
     };
@@ -115,14 +122,14 @@ export function statusDot(planStatus: string | null): string {
   return "";
 }
 
-const ddmm = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
 const ddmmyy = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(2, 4)}`;
 
-/** Опция селекта «Базис»/«Версия» (034/П.1, REQ-1): label — СВЁРНУТЫЙ формат
- *  «vNN · дд.мм ⬤» (точка статуса видна и в свёрнутой метке — бриф); полную
- *  однострочную строку «vNN · дд.мм.гг · сл.NN» рисует renderOption из
- *  остальных полей (как слепок .fp-capopt). Дата — as_of ?? loaded_at
- *  (файловые as_of несут не все). */
+/** Опция селекта «Базис»/«Версия» (034/П.1 → 035/П.6): label — КОМПАКТНАЯ
+ *  метка «v26 ⬤» / «v27 файл» (ширины ~90/90; дата/статус — в полной строке
+ *  пункта и тултипах); полную однострочную строку «vNN · дд.мм.гг · сл.NN»
+ *  рисует renderOption из остальных полей (как слепок .fp-capopt).
+ *  035/П.1: файловые (заголовка нет) — пометка «файл», БЕЗ точки статуса.
+ *  Дата — as_of ?? loaded_at (файловые as_of несут не все). */
 export interface VersionOption {
   value: string;
   label: string;
@@ -140,7 +147,7 @@ export function versionSelectOptions(versions: BasisVersionEntry[]): VersionOpti
     const dot = statusDot(v.plan_status);
     return {
       value: String(v.load_batch_id),
-      label: `v${v.load_batch_id} · ${ddmm(date)}${dot ? ` ${dot}` : ""}`,
+      label: `v${v.load_batch_id}${dot ? ` ${dot}` : " файл"}`,
       load_batch_id: v.load_batch_id,
       when: ddmmyy(date),
       capture_id: v.capture_id,
@@ -152,25 +159,43 @@ export function versionSelectOptions(versions: BasisVersionEntry[]): VersionOpti
 /** Значение строки «— новая (чистый лист)» (список «Версии», 034/П.1). */
 export const NEW_VERSION_VALUE = "new";
 
+/** Свежая версия из 409 stale_basis (035/П.5): load_batch ответа — основа для
+ *  синтеза опции «Версии», когда та вне отфильтрованного списка оси (черновик
+ *  под чужим базисом — в списке «Базис» черновиков нет, 035/П.1). */
+export interface FreshVersionEntry {
+  load_batch_id: number;
+  loaded_at: string;
+}
+
 /** Список «Версии» (034/П.1/П.2, REQ-1): «— новая (чистый лист)» ПЕРВОЙ
  *  строкой, далее рабочие версии выбранного эталона (новые сверху — серверский
  *  порядок versions_under); если действующая «Версия» НЕ под эталоном
  *  (stale-переключение на свежую версию ОСИ — она может быть записана под
- *  чужим эталоном), её опция синтезируется из списка оси, иначе селект
+ *  чужим эталоном), её опция синтезируется из списка оси либо из `extra`
+ *  (409 fresh_load_batch — черновики в списке оси скрыты), иначе селект
  *  показал бы пусто. Свёрнутая метка «новой» — «новая» (приглушённо, бриф);
  *  renderOption развернёт «— новая (чистый лист)». */
 export function versionListOptions(
   under: BasisVersionEntry[],
   currentId: number | null,
   axis: BasisVersionEntry[],
+  extra?: FreshVersionEntry | null,
 ): VersionOption[] {
   const options = versionSelectOptions(under);
-  if (
-    currentId != null &&
-    !options.some((o) => o.value === String(currentId)) &&
-    axis.some((v) => v.load_batch_id === currentId)
-  ) {
-    options.push(versionSelectOptions([axis.find((v) => v.load_batch_id === currentId)!])[0]);
+  if (currentId != null && !options.some((o) => o.value === String(currentId))) {
+    const fromAxis = axis.find((v) => v.load_batch_id === currentId);
+    if (fromAxis != null) {
+      options.push(versionSelectOptions([fromAxis])[0]);
+    } else if (extra != null && extra.load_batch_id === currentId) {
+      options.push({
+        value: String(extra.load_batch_id),
+        label: `v${extra.load_batch_id}`,
+        load_batch_id: extra.load_batch_id,
+        when: ddmmyy(extra.loaded_at.slice(0, 10)),
+        capture_id: null,
+        status: null,
+      });
+    }
   }
   return [
     {

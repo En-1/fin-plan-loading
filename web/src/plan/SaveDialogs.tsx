@@ -1,10 +1,12 @@
-// Диалоги записи входов (П.4, REQ-5): SaveModal — шаг 1 предпросмотр (правки
-// старое→новое, основания, итоги до/после, сверка балансов) → шаг 2 подтверждение
-// (поля оснований у безымянных — по желанию, 030/П.4; кнопка не блокируется
-// пустым основанием) → POST /declared-inputs/load. StaleDialog / ConflictDialog —
-// 409 ветки (I.13): «Обновить и переподтвердить» (черновики живы, повторный шаг 2)
-// и «Начать новую пачку» (новый client_ref, шаг 1 заново). Mantine Modal:
-// фокус-ловушка, Esc, возврат фокуса (чек-лист I.15).
+// Диалоги записи входов (П.4, REQ-5): SaveModal — 035/П.5 (REQ-5): ОДНОШАГОВОЕ
+// подтверждение «Сохранить» — снимок сверки (правки старое→новое, основания по
+// желанию, итоги до/после, сверка балансов) и кнопка «Записать», пишущая пачку
+// входов И версию плана одним действием (ступень «перейти к подтверждению»
+// убрана — владелец: «4 кнопки — это много»). StaleDialog / ConflictDialog —
+// 409 ветки (I.13): «Обновить Версию и переподтвердить» (применяет
+// fresh_operands и доводит запись до конца — 035/П.5) и «Начать новую пачку»
+// (новый client_ref). Mantine Modal: фокус-ловушка, Esc, возврат фокуса
+// (чек-лист I.15).
 
 import {
   Alert,
@@ -56,9 +58,7 @@ function basisFieldLabel(r: SaveRowInfo, groupNameOf: (code: string) => string):
 
 export interface SaveModalProps {
   opened: boolean;
-  step: 1 | 2;
   onClose: () => void;
-  onStepChange: (step: 1 | 2) => void;
   /** Развязанные строки пачки (сборщик saveflow.buildDeclaredBatch). */
   rows: SaveRowInfo[];
   /** Сборка невозможна (нет базиса/слепка, направление без кода) — шаг 2 закрыт. */
@@ -79,15 +79,15 @@ export interface SaveModalProps {
 }
 
 export function SaveModal(props: SaveModalProps) {
-  // 030/П.4: основание опционально — кнопка «Записать входы» не блокируется
-  // пустыми основаниями (поля шага 2 остались, заполняются по желанию).
+  // 030/П.4: основание опционально — кнопка «Записать» не блокируется
+  // пустыми основаниями (поля подтверждающего блока заполняются по желанию).
   const unnamed = props.rows.filter((r) => !r.basis.trim());
 
   return (
     <Modal
       opened={props.opened}
       onClose={props.onClose}
-      title={`Сохранить входы — ${props.step === 1 ? "предпросмотр" : "подтверждение"}`}
+      title="Сохранить — сверка и запись"
       {...MODAL_A11Y}
       size={640}
     >
@@ -97,75 +97,53 @@ export function SaveModal(props: SaveModalProps) {
           <Text size="sm" c="dimmed">
             {/* 034/П.3 (REQ-3): терминология — «базис» только про эталон сравнения;
                 «поверх чего пишем» — родитель записи (Версия), слово «базис» у
-                основы записи из диалога убрано (живой дефект 15.12). */}
+                основы записи из диалога убрано (живой дефект 15.12).
+                035/П.5: «Записать» пишет пачку входов И версию плана одним
+                действием (двух кликов хватает: «Сохранить» → «Записать»). */}
             Запись поверх слепка #{props.captureId} и версии {props.parentLabel} (родитель
             записи); создаётся новая версия плана — черновик; базис сравнения не меняется
             ({props.basisLabel}). Идемпотентность — client_ref отправки: повтор той же
             кнопки не плодит дублей.
           </Text>
 
-          {props.step === 1 && <SavePreviewBody {...props} />}
-          {props.step === 2 && (
-            <>
-              <Stack gap="xs">
-                {unnamed.length > 0 ? (
-                  <Text size="sm" fw={600}>
-                    Основания ({unnamed.length}) — по желанию (030/П.4)
-                  </Text>
-                ) : (
-                  <Text size="sm">
-                    У всех правок есть основания. Подтверди запись входов ({props.rows.length}).
-                  </Text>
-                )}
-                {unnamed.map((u, i) => (
-                  <Textarea
-                    key={u.draftId}
-                    label={basisFieldLabel(u, props.groupNameOf)}
-                    description="согласование с менеджером — попадёт в аудит (Р-7); заполни по желанию"
-                    placeholder="С кем и когда согласовано, что именно"
-                    value={props.basisById[u.draftId] ?? ""}
-                    onChange={(e) => props.onBasisChange(u.draftId, e.target.value)}
-                    data-autofocus={i === 0 ? true : undefined}
-                    autosize
-                    minRows={1}
-                  />
-                ))}
-              </Stack>
-              {props.blockReason && (
-                <Alert color="red" p="xs">{props.blockReason}</Alert>
-              )}
-              {props.error && <Alert color="red" p="xs">{props.error}</Alert>}
-            </>
-          )}
+          <SavePreviewBody {...props} />
+          <Stack gap="xs">
+            {unnamed.length > 0 ? (
+              <Text size="sm" fw={600}>
+                Основания ({unnamed.length}) — по желанию (030/П.4)
+              </Text>
+            ) : (
+              <Text size="sm">
+                У всех правок есть основания. Подтверди запись входов ({props.rows.length}).
+              </Text>
+            )}
+            {unnamed.map((u, i) => (
+              <Textarea
+                key={u.draftId}
+                label={basisFieldLabel(u, props.groupNameOf)}
+                description="согласование с менеджером — попадёт в аудит (Р-7); заполни по желанию"
+                placeholder="С кем и когда согласовано, что именно"
+                value={props.basisById[u.draftId] ?? ""}
+                onChange={(e) => props.onBasisChange(u.draftId, e.target.value)}
+                data-autofocus={i === 0 ? true : undefined}
+                autosize
+                minRows={1}
+              />
+            ))}
+          </Stack>
+          {props.error && <Alert color="red" p="xs">{props.error}</Alert>}
 
-          <Group justify="space-between" gap="sm" style={{ flexWrap: "wrap" }}>
-            <Text size="xs" c="dimmed">
-              Шаг {props.step} из 2 — {props.step === 1 ? "проверь правки" : "подтверждение"}
-            </Text>
-            <Group gap="sm">
-              <Button
-                variant="default"
-                onClick={props.step === 1 ? props.onClose : () => props.onStepChange(1)}
-              >
-                {props.step === 1 ? "Отмена" : "Назад"}
-              </Button>
-              {props.step === 1 ? (
-                <Button
-                  disabled={props.blockReason != null || props.rows.length === 0}
-                  onClick={() => props.onStepChange(2)}
-                >
-                  Перейти к подтверждению
-                </Button>
-              ) : (
-                <Button
-                  disabled={props.blockReason != null}
-                  loading={props.saving}
-                  onClick={props.onSubmit}
-                >
-                  Записать входы ({props.rows.length})
-                </Button>
-              )}
-            </Group>
+          <Group justify="flex-end" gap="sm" style={{ flexWrap: "wrap" }}>
+            <Button variant="default" onClick={props.onClose}>
+              Отмена
+            </Button>
+            <Button
+              disabled={props.blockReason != null || props.rows.length === 0}
+              loading={props.saving}
+              onClick={props.onSubmit}
+            >
+              Записать ({props.rows.length})
+            </Button>
           </Group>
         </Stack>
       </div>
@@ -347,10 +325,16 @@ export function StaleDialog(props: StaleDialogProps) {
           <Text size="xs" c="dimmed">
             {/* 034/П.3: кнопка называет, ЧТО обновится: «Версия» (родитель) и
                 слепок; Базис — эталон сравнения — выбирается руками и не
-                переключается (живой дефект 15.12: «создалась версия базиса»). */}
+                переключается (живой дефект 15.12: «создалась версия базиса»).
+                035/П.5: 409 несёт свежие операнды ОБОИХ осей разом (сервер
+                f29fe1d) — кнопка применяет обе и ДОИСПОЛНЯЕТ запись автоматом
+                (пачка + версия, без повторного ручного «Записать»); максимум
+                один цикл — повторный 409 (живая гонка) оставит подтверждение
+                ручным. */}
             «Обновить Версию и переподтвердить»: черновики сохранятся, витрина
             пересчитается от свежего снимка (Версия и слепок переключатся, Базис —
-            эталон сравнения — останется), подтверждение (шаг 2) откроется заново.
+            эталон сравнения — останется), и запись будет доведена до конца
+            автоматически — пачка входов и версия одним действием.
           </Text>
           <Group justify="flex-end" gap="sm">
             <Button variant="default" onClick={props.onClose}>

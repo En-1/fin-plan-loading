@@ -595,6 +595,12 @@ export interface ReleasePlanParams {
   /** 028/П.3 (REQ-3, чек-лист 33): селект слепка-основы — витрина пересобирается
    *  от выбранного слепка; серверная часть 027 П.5 уже в бою. Нет — последний. */
   capture_id?: number;
+  /** 035/П.4: селект «Версия» — запись цепочки под базисом: scoped-выдача входов
+   *  от НАБОРА ЕЁ записи (plan_version_input), не от пары. Нет — дефолт сервера
+   *  («последняя сохранённая под базисом»). */
+  version_batch_id?: number;
+  /** 035/П.2: «— новая» (чистый лист) — набор входов версии НЕ воспроизводится. */
+  version_is_new?: boolean;
 }
 
 /** Снимок операндов на окно: одна сессия чтения, один ответ. */
@@ -604,6 +610,8 @@ export async function getReleasePlan(params: ReleasePlanParams = {}): Promise<Re
   if (params.horizon != null) p.set("horizon", String(params.horizon));
   if (params.basis_batch_id != null) p.set("basis_batch_id", String(params.basis_batch_id));
   if (params.capture_id != null) p.set("capture_id", String(params.capture_id));
+  if (params.version_batch_id != null) p.set("version_batch_id", String(params.version_batch_id));
+  if (params.version_is_new != null) p.set("version_is_new", String(params.version_is_new));
   const qs = p.toString();
   return apiGet<ReleasePlanSnapshot>(`${API}/planning/release-plan${qs ? `?${qs}` : ""}`);
 }

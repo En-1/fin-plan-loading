@@ -25,9 +25,12 @@ import {
   deterministicClientRef,
   fmtMassG,
   mapSaveOutcome,
+  modeOfVersion,
+  parentForNewVersion,
   ruPlural,
   TRANSFER_DIRECTION_CODE,
   versionBanner,
+  versionScopeParams,
   VERSION_COMMENT,
 } from "./saveflow.ts";
 
@@ -810,3 +813,37 @@ test("034/П.2: null / пустой / чужеродный ответ — выб
   const foreign2 = { capture: { capture_id: null } } as unknown as Parameters<typeof applyFreshOperands>[1];
   assert.deepStrictEqual(applyFreshOperands(cur, foreign2), cur, "capture_id null — не применяем");
 });
+
+// ─── 035: чистые правила экрана «Версии» (П.2/П.3/П.4, REQ-2/3/4) ─────────────
+
+test("035/П.3: режим = (базис, версия) — слепок НЕ участвует; identity → «Корректировка №X»", () => {
+  const corr = modeOfVersion({ load_batch_id: 28, plan_version_id: 7, plan_identity: "abc" });
+  assert.equal(corr.isCorrection, true);
+  assert.equal(corr.text, "Корректировка №7", "бейдж короткий (полный текст — тултип, 035/П.6)");
+  assert.equal(corr.identity, "abc", "запись — новая версия ТОГО ЖЕ плана");
+  // строгость v8 снята: параметра-слепка у функции НЕТ (структурная гарантия)
+  const fresh = modeOfVersion({ load_batch_id: 28, plan_version_id: 7, plan_identity: "abc" });
+  assert.equal(fresh.isCorrection, true, "режим не зависит от слепка — тот же вход, тот же режим");
+  assert.deepEqual(modeOfVersion(null), { isCorrection: false, text: "Новый план", identity: null }, "«— новая» — новый план");
+  assert.deepEqual(
+    modeOfVersion({ load_batch_id: 99, plan_version_id: null, plan_identity: null }),
+    { isCorrection: false, text: "Новый план", identity: null },
+    "файловая (заголовка нет) — новый план",
+  );
+});
+
+test("035/П.2: versionScopeParams — выбранная версия/«— новая»/дефолт сервера", () => {
+  assert.deepEqual(versionScopeParams(false, null), {}, "селект не трогали — серверный дефолт (последняя под базисом)");
+  assert.deepEqual(versionScopeParams(true, 27), { version_batch_id: 27 }, "ручная версия — scoped её входов");
+  assert.deepEqual(versionScopeParams(true, null), { version_is_new: true }, "«— новая» — чистый лист (набор не воспроизводится)");
+});
+
+test("035/П.4: parentForNewVersion — версия; «— новая»: цепочка под базисом, затем эталон оси", () => {
+  const under = [{ load_batch_id: 28 }, { load_batch_id: 25 }];
+  const versions = [{ load_batch_id: 26 }, { load_batch_id: 22 }];
+  assert.equal(parentForNewVersion(27, under, versions), 27, "выбранная версия — родитель");
+  assert.equal(parentForNewVersion(null, under, versions), 28, "«— новая» с цепочкой — её последний батч (не отфильтрованная ось!)");
+  assert.equal(parentForNewVersion(null, [], versions), 26, "цепочки нет — свежий эталон оси (согласованный/файл)");
+  assert.equal(parentForNewVersion(null, null, null), null, "ни версий, ни эталонов — null");
+});
+

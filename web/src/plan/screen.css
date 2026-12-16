@@ -90,6 +90,35 @@
 .fp-tspace {
   flex: 1;
 }
+/* 035/П.6: окно — стрелки ‹ › (сдвиг старта на месяц) слева от чипов месяцев;
+   селекты окна свёрнуты в стрелки + микро-селект «3/4» (w=52 в Toolbar.tsx) —
+   контрол общий для обеих вкладок, функциональность прежняя. Текст стрелки —
+   --fp-ink на #fff (16,4:1 ≥ 4,5:1). */
+.fp-wnav {
+  display: flex;
+  gap: 3px;
+  flex: none;
+}
+.fp-wbtn {
+  border: 1px solid var(--fp-line);
+  background: #fff;
+  color: var(--fp-ink);
+  width: 24px;
+  height: 26px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0;
+  font-family: inherit;
+}
+.fp-wbtn:hover {
+  background: var(--fp-svc-bg);
+}
+.fp-wbtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 
 /* 034/П.1: тройка «Базис / Версия / Слепок» — подпись-серым значение-основным:
    .fp-tfield (flex, flex:none) + .fp-flabel (--fp-null #5c5f66 на #fff — 5,9:1
@@ -167,6 +196,24 @@
   line-height: 0;
 }
 .fp-unsaved-dot .dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--fp-warn);
+}
+/* 035/П.6: «есть свежее» — ТОЧКА у поля «Слепок» (не плашка, 028/П.3 → 035):
+   та же геометрия, что .fp-unsaved-dot (кнопка-носитель тултипа), тон
+   предупреждающий (--fp-warn #bf4a08 на #fff — 5,0:1 ≥ 3:1 для точки). */
+.fp-fresh-dot {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 3px;
+  display: inline-flex;
+  line-height: 0;
+}
+.fp-fresh-dot .dot {
   display: inline-block;
   width: 9px;
   height: 9px;

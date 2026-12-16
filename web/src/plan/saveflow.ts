@@ -78,6 +78,66 @@ export function applyFreshOperands(
   };
 }
 
+// ─── 035: селект «Версии» — чистые правила экрана (П.2/П.3/П.4/П.5) ──────────
+
+/** Заголовок экранной записи (структурное подмножество BasisVersionItem):
+ *  файловые версии заголовка не имеют — поля NULL. */
+export interface VersionEntryLite {
+  load_batch_id: number;
+  plan_version_id: number | null;
+  plan_identity: string | null;
+}
+
+/** 035/П.3 (REQ-3): режим записи = производная (базис, версия) — СЛЕПОК НЕ
+ *  участвует (строгость v8 «слепок = основе версии → корректировка» снята
+ *  решением 16.12): выбранная версия с identity — «Корректировка №X»
+ *  (запись — новая версия ТОГО ЖЕ плана: входы последней версии + текущие
+ *  черновики), «— новая»/файловая (без identity) — «Новый план» (identity
+ *  сгенерирует сервер). Бейдж КОРОТКИЙ (035/П.6: полный текст — тултип). */
+export function modeOfVersion(v: VersionEntryLite | null): {
+  isCorrection: boolean;
+  text: string;
+  identity: string | null;
+} {
+  if (v?.plan_identity) {
+    return {
+      isCorrection: true,
+      text: `Корректировка №${v.plan_version_id}`,
+      identity: v.plan_identity,
+    };
+  }
+  return { isCorrection: false, text: "Новый план", identity: null };
+}
+
+/** 035/П.2/П.4 (REQ-2/REQ-4): параметры среза снимка по селекту «Версии»:
+ *  выбранная версия — scoped-выдача ЕЁ входов (version_batch_id), «— новая» —
+ *  ЧИСТЫЙ ЛИСТ (version_is_new — набор версии НЕ воспроизводится); дефолт
+ *  (селект не трогали) — оба отсутствуют: сервер сам берёт «последнюю
+ *  сохранённую под базисом» (нет версий → «— новая»). */
+export function versionScopeParams(
+  userPicked: boolean,
+  versionId: number | null,
+): { version_batch_id?: number; version_is_new?: boolean } {
+  if (!userPicked) return {};
+  if (versionId == null) return { version_is_new: true };
+  return { version_batch_id: versionId };
+}
+
+/** 035/П.4 (REQ-2): родитель записи («поверх чего пишем», основа stale-409):
+ *  выбранная «Версия»; у «— новой» — последний батч ЦЕПОЧКИ под базисом
+ *  (versionsUnder[0]), при её отсутствии — свежий эталон оси (versions[0]:
+ *  список базисов отфильтрован до согласованных/файловых — черновики скрыты,
+ *  035/П.1, прежний «топ оси» из него не собирается). Экранная запись несёт
+ *  родителя ВСЕГДА (бриф 034/П.2). */
+export function parentForNewVersion(
+  effectiveVersionId: number | null,
+  versionsUnder: { load_batch_id: number }[] | null | undefined,
+  versions: { load_batch_id: number }[] | null | undefined,
+): number | null {
+  if (effectiveVersionId != null) return effectiveVersionId;
+  return versionsUnder?.[0]?.load_batch_id ?? versions?.[0]?.load_batch_id ?? null;
+}
+
 /** Код направления для групповой правки-переноса (сентинел словаря, миграция 0003). */
 export const TRANSFER_DIRECTION_CODE = "Итого";
 
@@ -470,7 +530,9 @@ export function mapSaveOutcome(o: SaveOutcome): SaveFlowPlan {
     case "stale":
       return {
         flow: "stale",
-        banner: `Слепок-основа или базис сменились: ${o.message} Подтверди правки на свежем снимке — черновики живы.`,
+        // 035/П.5: кнопка «Обновить Версию и переподтвердить» применяет fresh_operands
+        // И доводит запись до конца автоматом — баннер называет это действие.
+        banner: `Слепок-основа или версия оси сменились: ${o.message} «Обновить Версию и переподтвердить» применит свежие операнды и доведёт запись до конца — черновики живы.`,
         modalError: null,
         clearDrafts: false,
         reloadSnapshot: false,

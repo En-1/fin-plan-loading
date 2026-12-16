@@ -8,12 +8,15 @@ import { Button, SegmentedControl, Select, type ComboboxItem } from "@mantine/co
 import { IconDownload } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 
-import { addMonths, currentMonthKey, defaultWindowStart, monthMeta } from "./months";
+import { addMonths, defaultWindowStart, monthMeta } from "./months";
 import { captureIsStale, type CaptureOption, NEW_VERSION_VALUE, STATUS_WORD, statusDot, type VersionOption } from "./toolbarOptions";
 
 export interface ToolbarProps {
   tab: "plan" | "cmp";
   onTabChange: (tab: "plan" | "cmp") => void;
+  /** 035/П.6: окно — стрелки ‹ › (сдвиг старта на месяц) + микро-селект «3/4»
+   *  слева от чипов месяцев: селекты окна свёрнуты, функциональность прежняя
+   *  (контрол общий для обеих вкладок). */
   start: string | null; // месяц начала окна (null = по умолчанию: прошлый месяц, В1)
   onStartChange: (start: string | null) => void;
   horizon: number;
@@ -118,8 +121,10 @@ function renderVersionOption({ option }: { option: ComboboxItem }): ReactNode {
   return (
     <div className="fp-capopt">
       <span>
-        v{o.load_batch_id} · {o.when}
+        v{o.load_batch_id}
+        {o.when ? ` · ${o.when}` : ""}
         {o.capture_id != null ? ` · сл.${o.capture_id}` : ""}
+        {word == null ? " · файл" : ""}
       </span>
       {word != null && (
         <span className={`fp-dot-s ${o.status ?? ""}`} data-tip={word}>
@@ -133,13 +138,18 @@ function renderVersionOption({ option }: { option: ComboboxItem }): ReactNode {
 
 export function PlanToolbar(props: ToolbarProps) {
   // Старт окна (В1): по умолчанию — прошлый месяц (окно данных = прошлый + 3 = тек + 2);
-  // селекты показывают действующие значения, не пусто.
-  const cur = currentMonthKey();
+  // 035/П.6: стрелки сдвигают СТАРТ окна, действующее значение не пусто.
   const startValue = props.start ?? defaultWindowStart();
-  const startOptions = [-2, -1, 0, 1].map((d) => {
-    const m = addMonths(cur, d);
-    return { value: m, label: `с ${monthMeta(m).short}` };
-  });
+  /** Тултипы полей тройки (035/П.6: дата/статус — в тултипах, метки компактны). */
+  const tipOf = (o: { load_batch_id: number; when: string; capture_id: number | null; status: string | null } | undefined) =>
+    o == null
+      ? undefined
+      : `v${o.load_batch_id}${o.when ? ` · ${o.when}` : ""}${o.capture_id != null ? ` · сл.${o.capture_id}` : ""}${
+          o.status != null ? ` · ${STATUS_WORD[o.status] ?? o.status}` : " · файл"
+        }`;
+  const basisOpt = props.basisOptions.find((o) => o.value === String(props.basisId ?? ""));
+  const versionOpt = props.versionOptions.find((o) => o.value === props.versionValue);
+  const captureOpt = props.captures.find((o) => o.value === String(props.captureId ?? ""));
 
   return (
     <div className="fp-toolbar">
@@ -153,51 +163,31 @@ export function PlanToolbar(props: ToolbarProps) {
         aria-label="Страницы"
       />
       <div className="fp-tsep" />
-      <Select
-        size="xs"
-        w={140}
-        value={startValue}
-        onChange={(v) => props.onStartChange(v ?? null)}
-        data={startOptions}
-        aria-label="Месяц начала окна"
-        allowDeselect={false}
-      />
-      <Select
-        size="xs"
-        w={100}
-        value={String(props.horizon)}
-        onChange={(v) => props.onHorizonChange(Number(v ?? 4))}
-        data={[
-          { value: "3", label: "3 мес." },
-          { value: "4", label: "4 мес." },
-        ]}
-        aria-label="Горизонт"
-        allowDeselect={false}
-      />
-      {/* 034/П.1 (REQ-1): тройка «Базис / Версия / Слепок» одним рядом — единый
-          формат подпись-серым/значение-основным (.fp-tfield/.fp-flabel), узкие
-          ширины; пункты списков — ОДНОЙ строкой (renderOption, .fp-capopt);
-          статус — точкой ⬤ согласован / ⬡ черновик (tooltip со словом). */}
-      <div className="fp-tfield">
+      {/* 034/П.1 (REQ-1) → 035/П.6: тройка «Базис / Версия / Слепок» компактными
+          значениями «v26 ⬤» / «v27 ⬡» / «15.12 06:03» (ширины ~90/90/110) —
+          подпись-серым/значение-основным (.fp-tfield/.fp-flabel); дата/статус —
+          в тултипах полей и полных строках пунктов (renderOption, .fp-capopt);
+          статус — точкой ⬤ согласован / ⬡ черновик, файловые — «файл» без точки. */}
+      <div className="fp-tfield" data-tip={tipOf(basisOpt)}>
         <span className="fp-flabel">Базис</span>
         <Select
           size="xs"
-          w={170}
+          w={90}
           value={props.basisId == null ? "" : String(props.basisId)}
           onChange={(v) => props.onBasisChange(v ? Number(v) : null)}
           data={props.basisOptions}
-          placeholder="нет версий"
-          aria-label="Базис — эталон сравнения: версия прошлого плана (по умолчанию последний согласованный)"
+          placeholder="—"
+          aria-label="Базис — эталон: согласованная версия или файловый план (дефолт — последний согласованный)"
           allowDeselect={false}
           disabled={props.basisOptions.length === 0}
           renderOption={renderVersionOption}
         />
       </div>
-      <div className="fp-tfield">
+      <div className="fp-tfield" data-tip={tipOf(versionOpt)}>
         <span className="fp-flabel">Версия</span>
         <Select
           size="xs"
-          w={175}
+          w={90}
           value={props.versionValue}
           onChange={(v) => props.onVersionChange(v === NEW_VERSION_VALUE ? null : Number(v ?? 0) || null)}
           data={props.versionOptions}
@@ -221,18 +211,19 @@ export function PlanToolbar(props: ToolbarProps) {
           </button>
         )}
       </div>
-      <div className="fp-tfield">
+      <div className="fp-tfield" data-tip={captureOpt?.full}>
         <span className="fp-flabel">Слепок</span>
-        {/* 034/П.5: без счётчика строк, дата+время; «есть план» (plan_count > 0) —
+        {/* 034/П.5 → 035/П.6: свёрнутая метка «15.12 06:03» (дата+время, сл.NN —
+            в тултипе и полной строке пункта); «есть план» (plan_count > 0) —
             точкой ● (подсветка 028 сохранена). */}
         <Select
           size="xs"
-          w={165}
+          w={110}
           value={props.captureId == null ? "" : String(props.captureId)}
           onChange={(v) => v && props.onCaptureChange(Number(v))}
           data={props.captures}
           placeholder="нет"
-          aria-label="Слепок — срез факта формирования"
+          aria-label="Слепок — срез факта (последний по умолчанию)"
           allowDeselect={false}
           disabled={props.captures.length === 0}
           renderOption={(info) => (
@@ -244,7 +235,7 @@ export function PlanToolbar(props: ToolbarProps) {
                   : undefined
               }
             >
-              {info.option.label}
+              {(info.option as CaptureOption).full ?? info.option.label}
               {(info.option as CaptureOption).plan_count > 0 && (
                 <span className="fp-dot-p" data-tip="по этому слепку уже есть план">
                   {" "}
@@ -254,28 +245,68 @@ export function PlanToolbar(props: ToolbarProps) {
             </div>
           )}
         />
+        {/* 035/П.6: «есть свежее» — ТОЧКА у поля «Слепок» (тултип), не плашка;
+            мягкий индикатор, не блокер (028/П.3). */}
+        {captureIsStale(props.captures, props.captureId) && (
+          <button
+            type="button"
+            className="fp-fresh-dot"
+            data-tip="Показан не последний слепок — есть более свежий (мягкий индикатор, не блокер)"
+            aria-label="Есть более свежий слепок"
+          >
+            <span className="dot" />
+          </button>
+        )}
       </div>
-      {/* 028/П.5: индикатор режима записи — «Корректировка» (запись создаст новую
-          версию того же плана) либо «Новый план»; слепок — текущий срез витрины. */}
+      {/* 028/П.5 → 035/П.3: режим = производная (базис, версия): «Корректировка №X»
+          (запись — новая версия цепочки: входы последней версии + текущие
+          черновики) либо «Новый план»; полный текст — тултип. Слепок режим НЕ
+          меняет (строгость v8 «слепок = основе версии» снята, решения 16.12). */}
       <div
         className={`fp-mode${props.modeIsCorrection ? " corr" : ""}`}
         data-tip={
           props.modeIsCorrection
-            ? "Выбранный слепок = основе выбранной версии: «Сохранить» запишет НОВУЮ ВЕРСИЮ того же плана (plan_identity)"
-            : "Слепок не совпадает с основой выбранной версии: «Сохранить» создаст новый план (identity сгенерирует сервер)"
+            ? "Корректировка: «Сохранить» запишет НОВУЮ ВЕРСИЮ того же плана — входы последней версии + текущие черновики (накопление корректировок)"
+            : "Новый план: «Сохранить» создаст новый план (identity сгенерирует сервер); чистый лист — без воспроизведения входов версии"
         }
       >
         {props.modeText}
       </div>
-      {captureIsStale(props.captures, props.captureId) && (
-        <span
-          className="fp-capnew"
-          data-tip="Показан не последний слепок — есть более свежий (мягкий индикатор, не блокер)"
-        >
-          есть свежее
-        </span>
-      )}
       <div className="fp-tsep" />
+      {/* 035/П.6: окно — стрелки ‹ › (сдвиг старта на месяц) + микро-селект «3/4»
+          (горизонт), слева от чипов месяцев; чипы остаются в тулбаре. */}
+      <div className="fp-wnav" role="group" aria-label="Окно: сдвиг старта на месяц">
+        <button
+          type="button"
+          className="fp-wbtn"
+          onClick={() => props.onStartChange(addMonths(startValue, -1))}
+          aria-label="Окно на месяц раньше"
+          data-tip="Сдвинуть окно на месяц раньше"
+        >
+          ‹
+        </button>
+        <button
+          type="button"
+          className="fp-wbtn"
+          onClick={() => props.onStartChange(addMonths(startValue, 1))}
+          aria-label="Окно на месяц позже"
+          data-tip="Сдвинуть окно на месяц позже"
+        >
+          ›
+        </button>
+      </div>
+      <Select
+        size="xs"
+        w={52}
+        value={String(props.horizon)}
+        onChange={(v) => props.onHorizonChange(Number(v ?? 4))}
+        data={[
+          { value: "3", label: "3" },
+          { value: "4", label: "4" },
+        ]}
+        aria-label="Горизонт окна, месяцев"
+        allowDeselect={false}
+      />
       <MonthChips
         months={props.months}
         selected={props.selected}
@@ -284,6 +315,8 @@ export function PlanToolbar(props: ToolbarProps) {
         onToggleLock={props.onToggleLock}
       />
       <div className="fp-tspace" />
+      {/* 035/П.6: текст — только у «Сохранить N» (primary); остальные — глифы
+          с тултипами (владелец: «4 кнопки — это много»), ⤓ Excel — как был. */}
       <div className="fp-actions">
         {props.tab === "plan" && (
           <Button
@@ -291,9 +324,9 @@ export function PlanToolbar(props: ToolbarProps) {
             variant="default"
             onClick={props.onDownloadBasisTemplate}
             disabled={!props.canEdit}
-            title="Оперативный шаблон с меткой «Батч-основа: N» текущего слепка: заполните и загрузите в «Загрузке плана» — файл станет базисом, после этого правки можно сохранять"
+            title="Шаблон с базисом: оперативный шаблон с меткой «Батч-основа: N» текущего слепка: заполните и загрузите в «Загрузке плана» — файл станет базисом, после этого правки можно сохранять"
           >
-            Шаблон с базисом
+            📄
           </Button>
         )}
         <Button
@@ -312,14 +345,22 @@ export function PlanToolbar(props: ToolbarProps) {
             variant="default"
             onClick={props.onApprove}
             loading={props.approving ?? false}
-            title="Согласовать выбранный черновик (после еженедельного совещания): статус плана → согласован, строки не меняются; повтор идемпотентен"
+            title="Согласовать (✓): выбранный черновик — статус плана → согласован, версия становится эталоном в списке «Базис», строки не меняются; повтор идемпотентен"
           >
-            Согласовать
+            ✓
           </Button>
         )}
-        <Button size="xs" variant="default" onClick={props.onResetDrafts} disabled={props.draftCount === 0}>
-          Сбросить черновики
+        <Button
+          size="xs"
+          variant="default"
+          onClick={props.onResetDrafts}
+          disabled={props.draftCount === 0}
+          title="Сбросить черновики (⟲): несохранённые правки экрана — удалить"
+        >
+          ⟲
         </Button>
+        {/* 035/П.5: «Сохранить» — ЕДИНСТВЕННАЯ кнопка с текстом (primary):
+            диалог подтверждения открывается сразу (снимок сверки + «Записать»). */}
         <Button
           size="xs"
           onClick={props.onSave}

@@ -1,8 +1,10 @@
 // Тесты чистых хелперов тулбара витрины: 028 — селект слепка (лейблы,
 // подсветка plan_count, «есть свежее»), статусы/«Согласовать»; 032/П.3 —
 // несохранённое формирование; 034/П.1 — тройка полей (форматы меток,
-// статусы-точки, состав списка «Версии»), 034/П.5 — слепок-список (метка без
-// счётчика строк, дата+время, состав по правилу). node --test — паттерн
+// статусы-точки, состав списка «Версии»), 034/П.5 — слепок-список; 035/П.6 —
+// КОМПАКТНЫЕ метки шапки одной строкой («v26 ⬤»/«v27 файл», «15.12 06:03» —
+// полная строка в full/renderOption), 035/П.5 — синтез опции «Версии» из 409
+// fresh_load_batch (черновик вне отфильтрованной оси). node --test — паттерн
 // saveflow.test.ts 027.
 
 import assert from "node:assert/strict";
@@ -21,6 +23,7 @@ import {
   versionSelectOptions,
   type BasisVersionEntry,
   type CaptureListEntry,
+  type FreshVersionEntry,
 } from "./toolbarOptions.ts";
 
 const cap = (id: number, as_of: string, rows: number, plans: number): CaptureListEntry => ({
@@ -46,23 +49,26 @@ const ver = (
 
 // ─── 034/П.5 (REQ-5): метка слепка — без счётчика строк, дата + ВРЕМЯ ───────
 
-test("034/П.5: лейбл слепка — id, дата dd.mm и ВРЕМЯ из as_of, счётчика строк нет", () => {
+test("035/П.6: свёрнутая метка слепка — «дд.мм чч:мм» (сл.NN — в full и пункте), счётчика строк нет", () => {
   const opts = captureSelectOptions([
     cap(54, "2026-12-08T06:03", 12345, 1),
     cap(53, "2026-12-07", 999, 0),
   ]);
-  assert.equal(opts[0].label, "сл.54 · 08.12 · 06:03");
-  assert.equal(opts[1].label, "сл.53 · 07.12", "as_of без времени — метка без времени");
+  assert.equal(opts[0].label, "08.12 06:03", "компактная метка шапки (ширина ~110)");
+  assert.equal(opts[0].full, "сл.54 · 08.12 · 06:03", "полная строка пункта/тултипа — со сл.NN");
+  assert.equal(opts[1].label, "07.12", "as_of без времени — метка без времени");
+  assert.equal(opts[1].full, "сл.53 · 07.12");
   assert.ok(!opts[0].label.includes("стр"), "счётчик строк из метки убран (034/П.5)");
   assert.ok(!opts[0].label.includes("12 345"), "числа строк в метке нет");
   assert.equal(opts[0].value, "54");
 });
 
-test("034/П.1: все метки опций — ОДНОЙ строкой (без переносов)", () => {
+test("034/П.1 → 035/П.6: все метки опций — ОДНОЙ строкой (без переносов)", () => {
   const opts = captureSelectOptions([cap(54, "2026-12-08T06:03", 1, 2)]);
   const vers = versionSelectOptions([ver(26, "2026-11-14", "2026-11-14T09:00", 54, "agreed")]);
   for (const o of [...opts, ...vers]) {
     assert.ok(!o.label.includes("\n"), `метка однострочная: ${o.label}`);
+    if ("full" in o) assert.ok(!o.full.includes("\n"), `полная строка однострочная: ${o.full}`);
   }
 });
 
@@ -90,16 +96,16 @@ test("034/П.1: точка статуса — ⬤ согласован / ⬡ ч�
   assert.equal(STATUS_WORD.draft, "черновик");
 });
 
-test("034/П.1: свёрнутая метка версии — «vNN · дд.мм [+точка]», полные поля для пункта списка", () => {
+test("035/П.6: свёрнутая метка версии — «vNN ⬤/⬡/файл» (компакт, ~90), полные поля для пункта", () => {
   const opts = versionSelectOptions([
     ver(103, "2026-11-20", "2026-11-21T10:00", 54, "draft"),
     ver(101, "2026-11-13", "2026-11-14T10:00", 53, "agreed"),
     ver(99, null, "2026-11-07T10:00", null, null),
   ]);
-  assert.equal(opts[0].label, "v103 · 20.11 ⬡");
-  assert.equal(opts[1].label, "v101 · 13.11 ⬤");
-  assert.equal(opts[2].label, "v99 · 07.11", "файловая — без точки, дата от loaded_at");
-  // renderOption рисует полную строку из полей: «vNN · дд.мм.гг · сл.NN»
+  assert.equal(opts[0].label, "v103 ⬡");
+  assert.equal(opts[1].label, "v101 ⬤");
+  assert.equal(opts[2].label, "v99 файл", "файловая — пометка «файл», БЕЗ точки статуса (035/П.1)");
+  // renderOption рисует полную строку из полей: «vNN · дд.мм.гг · сл.NN [· файл]»
   assert.equal(opts[0].when, "20.11.26");
   assert.equal(opts[0].capture_id, 54);
   assert.equal(opts[0].status, "draft");
@@ -131,7 +137,42 @@ test("034/П.2: stale-переключение на версию НЕ под э�
     [NEW_VERSION_VALUE, "28", "27"],
     "действующая v27 (свежая версия оси, не под эталоном) — в списке, селект не пуст",
   );
-  assert.equal(opts[2].label, "v27 · 14.12 ⬡");
+  assert.equal(opts[2].label, "v27 ⬡");
+});
+
+// ─── 035/П.5 (REQ-5): синтез опции «Версии» из 409 fresh_load_batch ──────────
+
+test("035/П.5: свежая версия 409 — ЧЕРНОВИК вне отфильтрованной оси: опция синтезируется из extra (fresh_load_batch)", () => {
+  // 035/П.1: список оси — только согласованные+файловые; свежая v32 (черновик
+  // под чужим базисом) в нём НЕТ — после применения fresh_operands селект без
+  // синтеза показал бы пусто.
+  const under = [ver(28, "2026-12-15", "2026-12-15T09:00", 55, "draft")];
+  const axis = [ver(26, "2026-11-14", "2026-11-14T09:00", 54, "agreed")];
+  const extra: FreshVersionEntry = { load_batch_id: 32, loaded_at: "2026-12-16T10:00" };
+  const opts = versionListOptions(under, 32, axis, extra);
+  assert.deepEqual(
+    opts.map((o) => o.value),
+    [NEW_VERSION_VALUE, "28", "32"],
+    "действующая v32 из 409 — в списке (синтез из fresh_load_batch)",
+  );
+  assert.equal(opts[2].label, "v32", "метка синтезированной опции — компактная, без статуса");
+  assert.equal(opts[2].when, "16.12.26", "дата — от loaded_at ответа");
+  assert.equal(opts[2].status, null, "статус ответа не несёт — точки нет");
+});
+
+test("035/П.5: extra НЕ совпадает с действующей — синтеза нет; совпадает с осью — ось приоритетнее", () => {
+  const under = [ver(28, "2026-12-15", "2026-12-15T09:00", 55, "draft")];
+  const axis = [ver(26, "2026-11-14", "2026-11-14T09:00", 54, "agreed")];
+  const extra: FreshVersionEntry = { load_batch_id: 99, loaded_at: "2026-12-16T10:00" };
+  assert.deepEqual(
+    versionListOptions(under, 28, axis, extra).map((o) => o.value),
+    [NEW_VERSION_VALUE, "28"],
+    "действующая в списке — extra не приписывается",
+  );
+  const inAxis: FreshVersionEntry = { load_batch_id: 26, loaded_at: "2026-11-14T09:00" };
+  const opts = versionListOptions(under, 26, axis, inAxis);
+  assert.ok(!opts.slice(1).some((o) => o.label === "v26" && o.status == null), "v26 из оси (agreed, с точкой) — не замещается синтезом без статуса");
+  assert.deepEqual(opts.map((o) => o.value), [NEW_VERSION_VALUE, "28", "26"]);
 });
 
 test("034/П.1: действующая под эталоном — синтеза нет; нет версий — одна «— новая»", () => {

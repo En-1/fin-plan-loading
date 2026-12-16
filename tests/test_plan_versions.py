@@ -477,14 +477,16 @@ async def test_stale_capture_409(
         ) == 0
 
 
-async def test_stale_basis_409(
+async def test_write_from_nonlatest_version_passes(
     world, planning_client, auth_headers, planning_sessionmaker
 ) -> None:
-    """Свежая успешная версия той же оси → 409 stale_basis с fresh_operands.load_batch.
+    """036/П.1 (REQ-1): запись от НЕ-последней версии оси — БЕЗ 409.
 
-034/П.2: охраняется РОДИТЕЛЬ записи (основа «поверх чего пишем»), не эталон:
-эталон сравнения выбирается руками и может быть старым согласованным планом
-(кейс v26/v27). Родитель мира — 100; 101 — свежая версия той же оси."""
+Живой кейс 16.12 (№27): выбранная не-последняя версия объявлялась «устаревшей
+основой» (фильтр год+вид без цепочки — find_fresher_load_batch) → 409 → экран
+молча подменял выбранную на голову оси. Решение В1: свежесть записи — только
+ось слепка; родитель 100 при свежей версии 101 той же оси — запись проходит,
+созданная версия несёт родителя 100 (родитель = выбранной)."""
     async with planning_sessionmaker() as session:
         session.add(
             LoadBatch(
@@ -500,36 +502,34 @@ async def test_stale_basis_409(
                 capture_id=world["capture_id"],
             )
         )
-        session.add(
-            PlanOutputFact(
-                load_batch_id=101,
-                period=date(2027, 1, 1),
-                indicator_code="План выпуска",
-                plan_kind_code="Оперативный",
-                direction_code="ВЭД",
-                analytic_group_code="00001",
-                contract_type_code="С покупателем",
-                mass_g=Decimal("999.99"),
-            )
-        )
         await session.commit()
 
     response = await planning_client.post(
-        VERSIONS_URL, headers=auth_headers, json=_body(world)
+        VERSIONS_URL,
+        headers=auth_headers,
+        json=_body(world, client_ref="pv-nonlatest", plan_identity="axis-036"),
     )
-    assert response.status_code == 409, response.text
-    detail = response.json()["detail"]
-    assert detail["code"] == "stale_basis"
-    assert detail["fresh_operands"]["load_batch"]["id"] == 101
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["created"] is True
+    assert body["plan_identity"] == "axis-036"  # identity — цепочки записи
+    async with planning_sessionmaker() as session:
+        parent = await session.scalar(
+            select(PlanVersion.parent_batch_id).where(
+                PlanVersion.id == body["version_id"]
+            )
+        )
+        assert parent == 100  # родитель = выбранная версия, не голова оси
 
 
 async def test_old_basis_with_fresh_parent_writes(
     world, planning_client, auth_headers, planning_sessionmaker
 ) -> None:
-    """034/П.2: охраняется РОДИТЕЛЬ (основа записи), не эталон — выбранный
+    """034/П.2: охранялся РОДИТЕЛЬ (основа записи), не эталон — выбранный
     руками согласованный базис не обязан быть последней версией оси (живой кейс
     15.12: эталон v26 при свежем v27). Эталон 100 + родитель 101 (свежий) —
-    запись проходит без 409: разведение понятий, stale-409 — только про основу."""
+    запись проходит без 409. 036/П.1: свежесть родителя снята ВООБЩЕ — тест
+    остаётся регрессом «запись со свежим родителем проходит»."""
     async with planning_sessionmaker() as session:
         session.add(
             LoadBatch(
@@ -554,51 +554,6 @@ async def test_old_basis_with_fresh_parent_writes(
     )
     assert response.status_code == 200, response.text
     assert response.json()["created"] is True
-
-
-async def test_stale_cycle_fresh_parent_passes_without_second_409(
-    world, planning_client, auth_headers, planning_sessionmaker
-) -> None:
-    """Тест цикла 034/П.2 (обязателен брифом): родитель 100, свежая версия оси
-    101 → 409 с fresh_operands.load_batch=101 («Обновить Версию и
-    переподтвердить» применяет её как НОВОГО РОДИТЕЛЯ) → повтор с parent=101 и
-    НОВЫМ client_ref (тело изменилось — состав ключа 034/П.6) проходит без
-    повторного 409. Цикл разомкнут на стороне сервера."""
-    async with planning_sessionmaker() as session:
-        session.add(
-            LoadBatch(
-                id=101,
-                loaded_at=datetime(2026, 11, 25, 8, 0),
-                loaded_by="op@karatov.co",
-                source_file="fresh.xlsx",
-                param_year=2027,
-                param_plan_kind="Оперативный",
-                as_of=date(2026, 11, 25),
-                row_count=1,
-                status="succeeded",
-                capture_id=world["capture_id"],
-            )
-        )
-        await session.commit()
-
-    first = await planning_client.post(
-        VERSIONS_URL, headers=auth_headers, json=_body(world, client_ref="pv-cycle-1")
-    )
-    assert first.status_code == 409, first.text
-    fresh = first.json()["detail"]["fresh_operands"]
-    assert fresh["load_batch"]["id"] == 101
-
-    second = await planning_client.post(
-        VERSIONS_URL,
-        headers=auth_headers,
-        json=_body(
-            world,
-            client_ref="pv-cycle-2",
-            parent_batch_id=fresh["load_batch"]["id"],
-        ),
-    )
-    assert second.status_code == 200, second.text
-    assert second.json()["created"] is True
 
 
 async def test_rejects_missing_parent(world, planning_client, auth_headers) -> None:
@@ -1184,16 +1139,17 @@ async def test_correction_with_identity_new_version_same_plan(
     assert third.status_code == 200, third.text
     assert third.json()["plan_identity"] != identity
 
-async def test_stale_409_carries_both_operands(
+async def test_stale_409_capture_axis_only(
     world, planning_client, auth_headers, planning_sessionmaker
 ) -> None:
-    """035/П.5 (живой дефект 16.12 — двойной stale-цикл при сохранении):
-    слепок И родитель устарели РАЗОМ → 409 несёт fresh_operands ОБЕИХ осей
-    (прежде отказ поднимала первая сработавшая проверка — слепок раньше
-    основы, и 409 нёс операнды только одной оси: экран чинил её, вторая
-    объявляла устаревание СЛЕДУЮЩИМ POST'ом — второй 409, «обновить версию —
-    записать входы» дважды). Повтор с ОБОИМИ применёнными операндами — 200
-    без второго 409: цикл разомкнут на одной итерации."""
+    """036/П.1 (актуализация 035/П.5): 409 записи — ОДНА ось, слепок.
+
+Прежде (035) 409 нёс fresh_operands ОБЕИХ осей — выбранная не-последняя
+версия объявлялась «устаревшей основой», экран подменял её головой оси
+(живой дефект №27 16.12). Решение В1: ось «основа-версия» убрана — свежая
+версия 101 той же оси НЕ операнд ответа (load_batch=None), 409 только по
+слепку. Повтор с применённым слепком при НЕизменном родителе 100 — 200 без
+второго 409: выбранная версия не подменяется, цикл один."""
     fresh_capture = await _publish(
         planning_client,
         auth_headers,
@@ -1223,11 +1179,11 @@ async def test_stale_409_carries_both_operands(
     )
     assert first.status_code == 409, first.text
     fresh = first.json()["detail"]["fresh_operands"]
-    # ОБЕ оси в одном отказе: свежий слепок и свежая версия оси.
+    # ОДНА ось: свежий слепок; свежая версия 101 оси — НЕ операнд ответа.
     assert fresh["capture"]["capture_id"] == fresh_capture
-    assert fresh["load_batch"]["id"] == 101
+    assert fresh["load_batch"] is None
 
-    # Повтор с обоими применёнными операндами — без второго 409.
+    # Повтор с применённым СЛЕПОКОМ, родитель прежний (не-последний) — без 409.
     second = await planning_client.post(
         VERSIONS_URL,
         headers=auth_headers,
@@ -1235,15 +1191,22 @@ async def test_stale_409_carries_both_operands(
             world,
             client_ref="pv-both-2",
             capture_id=fresh_capture,
-            parent_batch_id=101,
+            parent_batch_id=100,
         ),
     )
     assert second.status_code == 200, second.text
     assert second.json()["created"] is True
+    async with planning_sessionmaker() as session:
+        parent = await session.scalar(
+            select(PlanVersion.parent_batch_id).where(
+                PlanVersion.id == second.json()["version_id"]
+            )
+        )
+        assert parent == 100  # выбранная версия не подменена головой оси
 
 
 async def test_correction_accumulates_chain_inputs(
-    world, planning_client, auth_headers
+    world, planning_client, auth_headers, planning_sessionmaker
 ) -> None:
     """035/П.4 (снимает живой дефект 6): запись в корректировке — новая версия
     цепочки НЕСЁТ ВСЕ накопленные корректировки (входы последней версии +
@@ -1301,6 +1264,96 @@ async def test_correction_accumulates_chain_inputs(
     }
     assert corrections[("ВЭД", "2027-01-01")] == "20.000"
     assert len(body["transfers"]) == 1  # перенос набора v1 воспроизводится
+
+    # 036/П.1 (REQ-2, живой кейс №27 16.12): запись от НЕ-последней версии
+    # цепочки — v3 свежее v2 существует, но выбор v2 — решение пользователя:
+    # запись проходит БЕЗ 409, родитель/identity от v2, входы = входы v2 +
+    # новая пачка (НЕ входы v3 — «свежего поверх выбора» не существует).
+    third_batch = await _declare(
+        planning_client,
+        auth_headers,
+        "pv-acc-3",
+        [_declared_row(world["capture_id"], mass_g="30.000")],
+    )
+    third = await planning_client.post(
+        VERSIONS_URL,
+        headers=auth_headers,
+        json=_body(
+            world,
+            client_ref="pv-acc-3",
+            plan_identity=v1["plan_identity"],
+            parent_batch_id=v2["load_batch_id"],
+            declared_batch_ids=[
+                world["corr_batch"], world["trf_batch"], second_batch, third_batch
+            ],
+        ),
+    )
+    assert third.status_code == 200, third.text
+    v3 = third.json()
+    assert v3["plan_identity"] == v1["plan_identity"]
+
+    fourth_batch = await _declare(
+        planning_client,
+        auth_headers,
+        "pv-acc-4",
+        [_declared_row(world["capture_id"], mass_g="40.000")],
+    )
+    from_notlatest = await planning_client.post(
+        VERSIONS_URL,
+        headers=auth_headers,
+        json=_body(
+            world,
+            client_ref="pv-acc-4",
+            plan_identity=v2["plan_identity"],
+            parent_batch_id=v2["load_batch_id"],  # v2 — НЕ последняя (есть v3)
+            declared_batch_ids=[
+                world["corr_batch"], world["trf_batch"], second_batch, fourth_batch
+            ],
+        ),
+    )
+    assert from_notlatest.status_code == 200, from_notlatest.text
+    v4 = from_notlatest.json()
+    assert v4["plan_identity"] == v1["plan_identity"]  # identity = выбранной v2
+    async with planning_sessionmaker() as session:
+        parent = await session.scalar(
+            select(PlanVersion.parent_batch_id).where(
+                PlanVersion.id == v4["version_id"]
+            )
+        )
+        assert parent == v2["load_batch_id"]  # родитель = выбранная версия
+        inputs = set(
+            (
+                await session.execute(
+                    select(PlanVersionInput.declared_batch_id).where(
+                        PlanVersionInput.version_id == v4["version_id"]
+                    )
+                )
+            ).scalars()
+        )
+        # входы = строки входов v2 (corr/trf/second) + новая пачка; v3 НЕТ.
+        assert inputs == {
+            world["corr_batch"], world["trf_batch"], second_batch, fourth_batch
+        }
+
+    # Витрина от записи от v2: действующее значение ключа — свежая правка
+    # (40.000), перенос набора жив; входы v3 в запись не попали.
+    vitrine4 = await planning_client.get(
+        VITRINE_URL,
+        headers=auth_headers,
+        params={
+            "start": "2026-12-01",
+            "horizon": 3,
+            "version_batch_id": v4["load_batch_id"],
+        },
+    )
+    assert vitrine4.status_code == 200, vitrine4.text
+    body4 = vitrine4.json()
+    corrections4 = {
+        (row["direction_code"], row["period"]): row["mass_g"]
+        for row in body4["declared_current"]
+    }
+    assert corrections4[("ВЭД", "2027-01-01")] == "40.000"
+    assert len(body4["transfers"]) == 1
 
 
 

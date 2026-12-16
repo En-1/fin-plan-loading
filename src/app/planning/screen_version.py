@@ -45,7 +45,7 @@ from app.declared_inputs.models import (
     DeclaredRejectedError,
 )
 from app.declared_inputs.writer import (
-    check_fresh_operands,
+    check_fresh_capture,
     load_capture,
     load_load_batch,
 )
@@ -584,23 +584,16 @@ async def load_operands(
     corrections, transfers = await _manual_from_batches(session, body.declared_batch_ids)
 
     if check_fresh:
-        # 034/П.2: stale-защита оси — по РОДИТЕЛЮ записи («поверх чего пишем»),
-        # не по эталону: эталон сравнения выбирается руками и не обязан быть
-        # последней версией оси (кейс v26: согласованный эталон при свежем v27).
-        # NULL-родитель — без защиты оси (экранные записи несут всегда).
-        # 035/П.5: свежесть слепка И родителя — ОДНИМ 409 (fresh_operands обеих
-        # осей): по-одному отказ поднимала первая сработавшая — экран чинил одну
-        # ось, вторая объявляла устаревание следующим POST'ом (двойной цикл 16.12).
-        parent = (
+        # 036/П.1 (REQ-1, решение В1 16.12): свежесть записи — ТОЛЬКО ось
+        # слепка. Выбранная «Версия» (родитель записи) — явное решение
+        # пользователя: «свежего поверх выбора» не существует, не-последняя
+        # основа не 409 (прежде фильтр год+вид без цепочки объявлял её
+        # «устаревшей» — живой кейс №27: подмена выбранной на голову оси).
+        # 409 — stale_basis слепка с fresh_operands.capture. Существование
+        # родителя — валидация на приёме (422, не свежесть), как прежде.
+        if body.parent_batch_id is not None:
             await load_load_batch(session, body.parent_batch_id)
-            if body.parent_batch_id is not None
-            else None
-        )
-        await check_fresh_operands(
-            session,
-            {capture.capture_id: capture},
-            {} if parent is None else {parent.id: parent},
-        )
+        await check_fresh_capture(session, capture)
 
     # Строки заказов: пары (направление × группа) из фактов ∪ плана ∪ входов — тот же
     # состав пар, что строит витрина (`model.ts`). Порядок пар сортирован: ответ и

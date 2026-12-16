@@ -82,10 +82,11 @@ if (!unsavedOk) { console.error('FAIL: unsaved-список не по канон
 
 // 034/П.1/П.2 (окно fin-plan, тулбар «Базис / Версия / Слепок»):
 // versionsUnderBasis — список селекта «Версия» (рабочие версии ПОД эталоном:
-// basis записи = эталону сравнения); applyFreshVersion — stale-409 «свежая
-// версия оси» переключает ВЕРСИЮ (родитель записи) и слепок; Базиса (эталона)
-// в выборе НЕТ — автоподменить его физически нельзя (живой дефект 15.12:
-// запись v28 понесла basis 27 при выбранном v26, «создалась версия базиса»).
+// basis записи = эталону сравнения); applyFreshVersion — stale-409 «свежий
+// слепок» применяет ТОЛЬКО ось слепка (036/П.1: «Версия» (родитель записи) —
+// выбор пользователя, не подменяется); Базиса (эталона) в выборе НЕТ —
+// автоподменить его физически нельзя (живой дефект 15.12: запись v28 понесла
+// basis 27 при выбранном v26, «создалась версия базиса»).
 const axis34 = [
   { v: 'v4', basis: 'v3', status: 'draft' },
   { v: 'v3', basis: null, status: null },
@@ -98,11 +99,12 @@ console.log('versionsUnderBasis (034/П.1): версии под эталоном
 if (!underOk) { console.error('FAIL: versionsUnderBasis отдал не версии эталона'); process.exit(1); }
 let freshOk = true;
 const applied34 = D.applyFreshVersion({ version: 'v4', snap: 412 }, { version: 'v5', snap: 413 });
-if (applied34.version !== 'v5' || applied34.snap !== 413) freshOk = false;   // оба операнда ответа применены
+if (applied34.version !== 'v4' || applied34.snap !== 413) freshOk = false;   // 036/П.1: только слепок — версия не подменяется
 if ('basis' in applied34) freshOk = false;                                   // эталона в выборе нет — подменить нельзя
+if (D.applyFreshVersion({ version: 'v4', snap: 412 }, { version: 'v5' }).snap !== 412) freshOk = false;   // слепка в ответе нет — не применяется
 if (D.applyFreshVersion({ version: 'v4', snap: 412 }, null).version !== 'v4') freshOk = false;   // ответа нет — выбор прежний
 if (D.applyFreshVersion({ version: 'v4', snap: 412 }, {}).snap !== 412) freshOk = false;         // чужеродная форма — не применяется
-console.log('applyFreshVersion (034/П.2): Версия+слепок переключаются, Базиса в выборе НЕТ — ' + (freshOk ? 'ok' : 'FAIL'));
+console.log('applyFreshVersion (036/П.1): СЛЕПОК переключается, Версия остаётся, Базиса в выборе НЕТ — ' + (freshOk ? 'ok' : 'FAIL'));
 if (!freshOk) { console.error('FAIL: applyFreshVersion сломал выбор или внёс эталон'); process.exit(1); }
 
 // 035/П.1 (модель «эталон — цепочка — факт», решения владельца 16.12):
@@ -162,8 +164,9 @@ if (JSON.stringify(D.versionScope(false, 'v4')) !== '{}' || JSON.stringify(D.ver
 console.log('versionScope (035/П.2/П.4): выбранная → version_batch_id; «— новая» → version_is_new; дефолт → пусто — ' + (scopeOk ? 'ok' : 'FAIL'));
 if (!scopeOk) { console.error('FAIL: versionScope неверно отображает селект «Версии»'); process.exit(1); }
 
-// 035/П.4: parentForNew — родитель записи («поверх чего пишем», основа
-// stale-оси): выбранная «Версия»; у «— новой» — последний батч ЦЕПОЧКИ под
+// 035/П.4 → 036/П.1: parentForNew — родитель записи («поверх чего пишем»;
+// оси свежести у родителя больше нет — выбранная версия не обязана быть
+// последней): выбранная «Версия»; у «— новой» — последний батч ЦЕПОЧКИ под
 // базисом, при её отсутствии — свежий эталон оси (web-аналог:
 // parentForNewVersion).
 let parOk = true;

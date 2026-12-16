@@ -515,20 +515,23 @@ async def test_stale_capture_rejected_with_fresh_operand(
     assert await _register_counts(seeded) == (0, 0, 0)
 
 
-async def test_stale_load_batch_rejected_with_fresh_operand(
+async def test_write_from_nonlatest_load_batch_passes(
     planning_client, auth_headers, seeded
 ) -> None:
+    """036/П.1 (REQ-1): свежесть записи — только ось слепка.
+
+Строки пачки несут РОДИТЕЛЯ записи версии («поверх чего пишем» — выбор
+пользователя): свежая версия 13 той же оси НЕ объявляет основу 12
+«устаревшей» (до 036 — 409 fresh_operands.load_batch; живой кейс №27 —
+подмена выбранной версии головой оси)."""
     await _add_load_batch(
         seeded, 13, plan_kind="Оперативный", loaded_at=datetime(2026, 11, 12, 8, 0, 0)
     )
     response = await planning_client.post(
         LOAD_URL, headers=auth_headers, json=_body("qs-s2", [_row(load_batch_id=12)])
     )
-    assert response.status_code == 409, response.text
-    body = response.json()["detail"]
-    assert body["code"] == "stale_basis"
-    assert body["fresh_operands"]["load_batch"]["id"] == 13
-    assert await _register_counts(seeded) == (0, 0, 0)
+    assert response.status_code == 200, response.text
+    assert response.json()["row_count"] == 1
 
 
 async def test_fresher_plan_of_other_axis_is_not_stale(

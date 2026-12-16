@@ -53,28 +53,27 @@ export interface ScreenSelection {
   captureId: number | null;
 }
 
-/** 034/П.2 (наследие 032/П.4): применить fresh_operands из 409 — «ВЕРСИЯ»
- *  (родитель записи: load_batch.id ответа) и слепок переключаются на
- *  ЗНАЧЕНИЯ ОТВЕТА; «Базис» (эталон) НЕ трогается — выбирается руками и не
- *  автопереключается (живой дефект 15.12: stale молча подменил эталон).
- *  Пачка пересоберётся от свежего снимка: строки Р-3 несут РОДИТЕЛЯ,
- *  метка пары — эталон; повтор шага 2 уйдёт по свежим операндам — цикл 409
- *  разомкнут (кейс «базис v26/v27 одной оси»: Базис остаётся v26, Версия
- *  переключается на v27 — запись проходит без повторного 409).
+/** 036/П.1 (REQ-2, решение В1 16.12): применить fresh_operands из 409 —
+ *  ТОЛЬКО ось СЛЕПКА (capture ответа). Выбранная «Версия» (родитель записи)
+ *  НЕ подменяется: «свежего поверх выбора» не существует (живой кейс №27 —
+ *  подмена выбранной на голову оси уводила запись в чужую цепочку).
+ *  «Базис» (эталон) и прежде не трогался — выбирается руками (дефект 15.12).
+ *  Пачка пересоберётся от свежего снимка: строки Р-3 несут ПРЕЖНЕГО
+ *  РОДИТЕЛЯ, метка пары — эталон; повтор уйдёт по свежему слепку — цикл 409
+ *  один (load_batch в ответе игнорируется: сервер с 036 несёт только слепок).
  *  Чужеродная форма ответа (числа нет) НЕ применяется: витрина перечитается с
- *  прежним выбором — как до 032; сервер при повторе честно вернёт 409 снова. */
+ *  прежним выбором; сервер при повторе честно вернёт 409 снова. */
 export function applyFreshOperands(
   selection: ScreenSelection,
   fresh: FreshOperands | null,
 ): ScreenSelection {
   if (!fresh || typeof fresh !== "object") return selection;
-  const version = typeof fresh.load_batch?.id === "number" ? fresh.load_batch.id : null;
   const capture =
     typeof fresh.capture?.capture_id === "number" ? fresh.capture.capture_id : null;
-  if (version == null && capture == null) return selection;
+  if (capture == null) return selection;
   return {
-    versionId: version ?? selection.versionId,
-    captureId: capture ?? selection.captureId,
+    versionId: selection.versionId,
+    captureId: capture,
   };
 }
 

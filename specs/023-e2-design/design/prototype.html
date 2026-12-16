@@ -782,18 +782,19 @@ function scopeInputs(inputs, pair){
 }
 
 /* 034 (окно fin-plan, тулбар «Базис / Версия / Слепок»): версии ПОД базисом —
-   список селекта «Версия» (basis записи = эталону); stale-409 «свежая версия
-   оси» переключает ВЕРСИЮ (родитель записи) и слепок, Базис (эталон
-   сравнения) не трогает — его в выборе НЕТ вовсе (структурная гарантия,
-   web-аналог: ScreenSelection без поля эталона, saveflow.applyFreshOperands). */
+   список селекта «Версия» (basis записи = эталону); 036/П.1: stale-409
+   «свежий слепок» переключает ТОЛЬКО слепок — «Версия» (родитель записи) и
+   «Базис» (эталон сравнения) НЕ подменяются («свежего поверх выбора» не
+   существует, живой кейс №27); эталона в выборе НЕТ вовсе (структурная
+   гарантия, web-аналог: ScreenSelection без поля эталона,
+   saveflow.applyFreshOperands). */
 function versionsUnderBasis(versions, basisId){
   return versions.filter(function(v){ return v.basis === basisId; });
 }
 function applyFreshVersion(sel, fresh){
   var out = { version: sel.version, snap: sel.snap };
   if (!fresh || typeof fresh !== 'object') return out;   // нет/чужеродный ответ — выбор прежний (как web applyFreshOperands)
-  if (fresh.version) out.version = fresh.version;
-  if (fresh.snap) out.snap = fresh.snap;
+  if (fresh.snap) out.snap = fresh.snap;   // 036/П.1: ТОЛЬКО ось слепка — версию (родитель записи) не подменяем
   return out;
 }
 
@@ -899,8 +900,8 @@ var AXIS_SEED = [
 /* 035: бут-состояние оси — «Сброс» демо-панели возвращает ось и селекты
    тройки к нему (сценарии 032/034/035 дописывают записи сверху). */
 var AXIS_VERSIONS = AXIS_SEED.slice();
-/* 034/П.2: свежая версия оси из 409 (чужая запись поверх v4 от слепка #413,
-   под ЧУЖИМ эталоном v2 — случай синтеза действующей вне списка базиса). */
+/* 034/П.2 → 036/П.1: демо-409 — свежий СЛЕПОК #413 (поле version — наследие
+   034: ось «Версия» из 409 ушла, применением не читается). */
 var FRESH409 = { version: 'v5', snap: 413, when: '19.11', at: '08:15' };
 
 function boot(){
@@ -1130,8 +1131,8 @@ function basisOpts(){
 
 /* 034/П.1 → 035/П.6: список «Версии» — «— новая (чистый лист)» ПЕРВОЙ строкой,
    далее рабочие версии выбранного эталона (versionsUnderBasis, новые сверху);
-   действующая вне списка (stale-переключение на свежую версию ОСИ — чужая
-   запись под другим базисом) синтезируется из списка оси, иначе селект
+   действующая вне списка (запись от версии под ЧУЖИМ базисом — выбор жив при
+   смене базиса) синтезируется из списка оси, иначе селект
    показал бы пусто. Метка — КОМПАКТНАЯ (035/П.6: «vNN ⬡/⬤», дата и слепок —
    в тултипе селекта); статус — точкой, файловая — без точки. */
 function versionOpts(){
@@ -1812,14 +1813,13 @@ function resetDlgHtml(o){
     '<div class="dlg-f"><button class="btn" data-act="oclose">Оставить</button><button class="btn btn-danger" data-act="reset-yes">Сбросить ' + draftCount() + '</button></div></div></div>';
 }
 function staleDlgHtml(o){
-  return '<div class="ovl" data-ovl="stale"><div class="dlg-s" role="dialog" aria-modal="true"><div class="dlg-h"><h3>409 · свежая версия оси</h3><button class="ibtn" data-act="oclose">✕</button></div>' +
-    '<div class="dlg-b"><p style="margin:0 0 8px">Сохранение отклонено: слепок-основа и версия-основа записи обновились под тобой — 409 несёт свежие операнды ОБОИХ осей разом (слепок + версия, 035/П.5).</p>' +
+  return '<div class="ovl" data-ovl="stale"><div class="dlg-s" role="dialog" aria-modal="true"><div class="dlg-h"><h3>409 · свежий слепок</h3><button class="ibtn" data-act="oclose">✕</button></div>' +
+    '<div class="dlg-b"><p style="margin:0 0 8px">Сохранение отклонено: слепок-основа записи обновился под тобой — 409 несёт свежий операнд ОДНОЙ оси, слепка (036/П.1: ось «Версия» записью не проверяется — выбранная версия не подменяется).</p>' +
     '<table class="mini"><thead><tr><th></th><th>Твоя витрина</th><th>Свежий ответ</th></tr></thead><tbody>' +
     '<tr><td>Слепок</td><td>#' + state.snapshot.id + ' (' + state.snapshot.at + ')</td><td><b>#' + FRESH409.snap + ' (' + FRESH409.when + ' ' + FRESH409.at + ')</b></td></tr>' +
-    '<tr><td>Версия</td><td>' + state.version + '</td><td><b>' + FRESH409.version + '</b> (чужая запись 19.11 08:40)</td></tr>' +
     '</tbody></table>' +
-    '<p style="margin:10px 0 0;font-size:12.5px;color:var(--fp-null)">«Обновить Версию и переподтвердить»: черновики сохранятся, витрина пересчитается от свежего снимка (Версия и слепок переключатся, Базис — эталон сравнения — останется), и запись будет доведена до конца автоматически — пачка входов и версия одним действием.</p></div>' +
-    '<div class="dlg-f"><button class="btn" data-act="oclose">Отмена</button><button class="btn btn-pri" data-act="stale-refresh">Обновить Версию и переподтвердить</button></div></div></div>';
+    '<p style="margin:10px 0 0;font-size:12.5px;color:var(--fp-null)">«Обновить слепок и переподтвердить»: черновики сохранятся, витрина пересчитается от свежего снимка (слепок переключится, Версия — родитель записи — и Базис — эталон сравнения — останутся), и запись будет доведена до конца автоматически — пачка входов и версия одним действием.</p></div>' +
+    '<div class="dlg-f"><button class="btn" data-act="oclose">Отмена</button><button class="btn btn-pri" data-act="stale-refresh">Обновить слепок и переподтвердить</button></div></div></div>';
 }
 function conflictDlgHtml(o){
   return '<div class="ovl" data-ovl="conflict"><div class="dlg-s" role="dialog" aria-modal="true"><div class="dlg-h"><h3>409 · конфликт пачки</h3><button class="ibtn" data-act="oclose">✕</button></div>' +
@@ -2285,7 +2285,7 @@ function scenario(sc){
   }
   if (sc === 'empty'){ state.scenario = 'empty'; render(); return; }
   if (sc === 'error'){ state.scenario = 'error'; render(); return; }
-  if (sc === 'stale'){ state.staleArmed = true; state.toast = 'Смоделирована чужая запись: версия ' + FRESH409.version + ' от слепка #' + FRESH409.snap + ' — сохранение получит 409 «свежая версия оси»'; render(); return; }
+  if (sc === 'stale'){ state.staleArmed = true; state.toast = 'Смоделирован свежий слепок #' + FRESH409.snap + ' — сохранение получит 409 «свежий слепок» (ось «Версия» записью не проверяется — 036/П.1)'; render(); return; }
   if (sc === 'conflict'){ state.conflictArmed = true; state.toast = 'Конфликт armed: сохранение вернёт 409 client_ref_conflict'; render(); return; }
   /* 032/П.3: несохранённое формирование — сохранённая правка ЧУЖОЙ пары
      (базис v2 × слепок #407): в витрине своей пары её не видно, индикатор
@@ -2309,25 +2309,18 @@ function refreshSnapshot(){
   state.toast = 'Витрина пересчитана от слепка #413; черновики сохранены';
 }
 
-/* 034/П.2 → 035/П.5: применить свежие операнды из 409 (кнопка диалога «Обновить
-   Версию и переподтвердить» и «Обновить» стале-баннера): ВЕРСИЯ (родитель
-   записи) и слепок переключаются на значения ответа — 409 несёт свежие
-   операнды ОБОИХ осей разом (сервер f29fe1d: check_fresh_operands) —, Базис
-   (эталон сравнения) остаётся — его в выборе НЕТ вовсе (applyFreshVersion),
-   автоподмены эталона не может быть (живой дефект 15.12: «создалась версия
-   базиса»). Операнды применены — запись доисполняется АВТОМАТОМ
-   (stale-refresh), повторного 409 нет (двойной цикл 16.12 разомкнут). */
+/* 034/П.2 → 035/П.5 → 036/П.1: применить свежий СЛЕПОК из 409 (кнопка
+   «Обновить слепок и переподтвердить» и «Обновить» стале-баннера): ось
+   одна — слепок переключается на значение ответа; «Версия» (родитель
+   записи) и «Базис» (эталон) — выбор пользователя, НЕ подменяются
+   (живой кейс №27: подмена выбранной версии уводила запись в чужую
+   цепочку). Слепок применён — запись доисполняется АВТОМАТОМ
+   (stale-refresh), повторного 409 нет. */
 function applyFresh409(){
   var fr = D.applyFreshVersion({ version: state.version, snap: state.snapshot.id }, { version: FRESH409.version, snap: FRESH409.snap });
-  if (fr.version !== state.version){
-    if (!AXIS_VERSIONS.some(function(x){ return x.v === fr.version; }))
-      AXIS_VERSIONS.unshift({ v: fr.version, basis: 'v2', status: 'draft', when: FRESH409.when, snap: FRESH409.snap });
-    state.version = fr.version;
-    state.versionNew = false;
-  }
   state.staleArmed = false;
   if (fr.snap !== state.snapshot.id) refreshSnapshot();
-  else { recompute(); state.toast = 'Свежие операнды применены: Версия ' + state.version + ', слепок #' + fr.snap + '; Базис — ' + state.basis + ' — не менялся'; }
+  else { recompute(); state.toast = 'Свежий слепок #' + fr.snap + ' применён: Версия ' + state.version + ' и Базис ' + state.basis + ' не менялись'; }
 }
 
 boot();

@@ -277,6 +277,12 @@ async def check_fresh_operands(
     попадают свежие операнды КАЖДОЙ несвежей оси (свежая ось — None, как
     прежде). Нескольких слепков/основ — свежей оси берётся самый свежий операнд
     (экранный флоу несёт по одному).
+
+    036/П.1 (решение В1 16.12): ось «основа-версия» УШЛА из прод-пути записи —
+    оба вызова несут ТОЛЬКО слепки (publish_declared — origins пуст, запись
+    версии — `check_fresh_capture`): выбранная версия — решение пользователя,
+    «свежего поверх выбора» не существует. Функция остаётся двухосевой для
+    неэкранных проверок и тестов.
     """
     stale_capture: CaptureBatch | None = None
     fresh_capture: CaptureBatch | None = None
@@ -482,10 +488,13 @@ async def publish_declared(
             captures[row.capture_id] = await load_capture(session, row.capture_id)
         if row.load_batch_id not in load_batches:
             load_batches[row.load_batch_id] = await load_load_batch(session, row.load_batch_id)
-    # 035/П.5: свежесть ОБОИХ осей — одним 409 (fresh_operands слепка И основы
-    # строк разом): по-одному отказ поднимала первая сработавшая — экран чинил
-    # одну ось, вторая объявляла устаревание следующим POST'ом (двойной цикл).
-    await check_fresh_operands(session, captures, load_batches)
+    # 036/П.1 (REQ-1, решение В1 16.12): свежесть записи — ТОЛЬКО ось слепка.
+    # Строки пачки несут РОДИТЕЛЯ записи версии («поверх чего пишем» — выбор
+    # пользователя): не-последняя версия НЕ «устаревшая основа», ось load_batch
+    # уходит из fresh-проверки записи (035/П.5-объединение осей снято тем же
+    # решением). `check_fresh_load_batch` остаётся для одиночных неэкранных
+    # проверок (юнит-тест 030).
+    await check_fresh_operands(session, captures, {})
 
     current_values = {
         row.full_key: await current_value(session, row.full_key) for row in body.rows

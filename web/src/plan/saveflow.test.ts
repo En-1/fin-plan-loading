@@ -749,9 +749,13 @@ test("032/П.1 (наследие): метка — всегда ПОЛНАЯ па
   assert.ok(marked.every((v) => typeof v === "number"), "оба поля пары — числа");
 });
 
-// ─── 034/П.2 (REQ-2): применение fresh_operands из 409 stale_basis ──────────
+// ─── 036/П.1 (REQ-2): применение fresh_operands из 409 — ТОЛЬКО ось слепка ────
 
-test("034/П.2: свежая версия оси из 409 — «Версия» (родитель) на значение ответа, слепок не трогается", () => {
+test("036/П.1: load_batch из 409 ИГНОРИРУЕТСЯ — «Версия» (родитель записи) НЕ подменяется", () => {
+  // Живой кейс №27 16.12: выбранная не-последняя версия — «основа» записи;
+  // 409 по оси «основа-версия» подменял её головой оси (запись уходила в
+  // чужую цепочку). Решение В1: «свежего поверх выбора» не существует —
+  // применяем ТОЛЬКО слепок, load_batch ответа не участвует.
   const sel = applyFreshOperands(
     { versionId: 28, captureId: 412 },
     {
@@ -763,15 +767,13 @@ test("034/П.2: свежая версия оси из 409 — «Версия» (
       },
     },
   );
-  assert.deepStrictEqual(sel, { versionId: 27, captureId: 412 });
+  assert.deepStrictEqual(sel, { versionId: 28, captureId: 412 }, "versionId не меняется");
 });
 
-test("034/П.2: кейс «базис v26/v27 одной оси» — Версия переключается на v27, повторного 409 НЕТ (цикла нет)", () => {
-  // Базис (эталон) v26 выбран руками; сосед записал v27 той же оси: первый POST
-  // → 409 fresh_operands.load_batch.id=27; применяем — «Версия» (родитель) на
-  // v27, БАЗИС ОСТАЁТСЯ v26 (не в выборе); повтор шага 2 собирает строки от
-  // v27 (последняя версия оси: свежесть проходит) с новым client_ref (состав
-  // ключа 034/П.6) — следующего 409 нет, fresh null, выбор стабилен.
+test("036/П.1: кейс «выбрана v26, сосед записал v27» — выбор стабилен, оси версии больше нет", () => {
+  // Сервер с 036 несёт в 409 только слепок; даже если ответ содержит
+  // load_batch (форма прежняя), применяем только слепок: «Версия» остаётся
+  // выбранной, повтор записи идёт от неё же — подмены нет.
   const stale = {
     load_batch: {
       id: 27,
@@ -781,13 +783,13 @@ test("034/П.2: кейс «базис v26/v27 одной оси» — Верси
     },
   };
   const applied = applyFreshOperands({ versionId: 26, captureId: 54 }, stale);
-  assert.strictEqual(applied.versionId, 27, "«Версия» переключена на свежий v27 из ответа");
+  assert.strictEqual(applied.versionId, 26, "«Версия» остаётся выбранной v26");
   assert.strictEqual(applied.captureId, 54, "слепок был свежим — не менялся");
   const retried = applyFreshOperands(applied, null);
   assert.deepStrictEqual(retried, applied, "повторного 409 нет — применять нечего");
 });
 
-test("034/П.2: свежий слепок из 409 — слепок на значение ответа, «Версия» не трогается", () => {
+test("036/П.1: свежий слепок из 409 — слепок на значение ответа, «Версия» не трогается", () => {
   const sel = applyFreshOperands(
     { versionId: 26, captureId: 54 },
     { capture: { capture_id: 55, as_of: "2026-12-14T08:00:00", grain: "summary" } },
@@ -795,9 +797,9 @@ test("034/П.2: свежий слепок из 409 — слепок на зна�
   assert.deepStrictEqual(sel, { versionId: 26, captureId: 55 });
 });
 
-test("034/П.2: «Базис» (эталон) в выборе ОТСУТСТВУЕТ — stale не может подменить эталон (дефект 15.12)", () => {
+test("036/П.1: «Базис» (эталон) в выборе ОТСУТСТВУЕТ — stale не может подменить эталон (дефект 15.12)", () => {
   // структура — гарантия: селекция не несёт поля эталона, применить его
-  // физически нельзя (stale-409 обновляет Версию и слепок, не Базис).
+  // физически нельзя (stale-409 обновляет только слепок, не Базис/Версию).
   const applied = applyFreshOperands({ versionId: 26, captureId: 54 }, {
     load_batch: { id: 27, loaded_at: "2026-12-14T09:00:00", param_year: 2026, param_plan_kind: "Оперативный" },
   });
@@ -805,10 +807,10 @@ test("034/П.2: «Базис» (эталон) в выборе ОТСУТСТВУ
   assert.ok(!("basis" in applied), "поля basis в выборе нет");
 });
 
-test("034/П.2: null / пустой / чужеродный ответ — выбор НЕ меняется (как до 034)", () => {
+test("036/П.1: null / пустой / чужеродный ответ — выбор НЕ меняется", () => {
   const cur = { versionId: 26, captureId: 54 };
   assert.deepStrictEqual(applyFreshOperands(cur, null), cur, "fresh null");
-  assert.deepStrictEqual(applyFreshOperands(cur, {}), cur, "пустой объект — оба операнда отсутствуют");
+  assert.deepStrictEqual(applyFreshOperands(cur, {}), cur, "пустой объект — операндов нет");
   // e.freshOperands приходит как unknown: чужеродная форма не ломает экран
   const foreign1 = { load_batch: { id: "27" } } as unknown as Parameters<typeof applyFreshOperands>[1];
   assert.deepStrictEqual(applyFreshOperands(cur, foreign1), cur, "id строкой — не число, не применяем");

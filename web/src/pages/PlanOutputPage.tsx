@@ -747,9 +747,9 @@ export default function PlanOutputPage() {
    *  POST /planning/versions одним client_ref (повтор — 200 обеих, дублей
    *  нет), разбор исхода. 409 — ветки stale/conflict (диалоги; код приходит и
    *  от записи версии — разбор общий), 422/сеть — {detail} в модали (черновики
-   *  живы), успех — погашение черновиков + свежий снимок. Сервер f29fe1d несёт
-   *  fresh_operands обеих осей РАЗОМ — после применения обеих повторный POST
-   *  не встречает второй 409 (двойной цикл 16.12 разомкнут). */
+   *  живы), успех — погашение черновиков + свежий снимок. С 036/П.1 409
+   *  несёт fresh_operands ОДНОЙ оси (слепок): после её применения повторный
+   *  POST уходит по свежему слепку и прежнему родителю — второго 409 нет. */
   const writeOnce = useCallback(
     async (args: {
       snapshot: ReleasePlanSnapshot;
@@ -870,23 +870,21 @@ export default function PlanOutputPage() {
     });
   };
 
-  /** 409 stale → 035/П.5 (REQ-5): «Обновить Версию и переподтвердить» —
-   *  применить fresh_operands (Версия + слепок; Базис-эталон НЕ трогается —
-   *  руками и навсегда до смены, живой дефект 15.12) И ДОИСПОЛНИТЬ запись
-   *  автоматом: снимок перечитывается от свежих операндов, пачка и версия
-   *  пишутся от него — без повторного ручного «Записать». Максимум ОДИН
-   *  авто-цикл (staleCycles): повторный 409 — живая гонка (кто-то записал
-   *  между POST'ами) — оставляет ручное подтверждение. Сервер f29fe1d несёт
-   *  fresh_operands ОБОИХ осей разом (слепок и основа) — applyFreshOperands
-   *  применяет обе, повторный POST уходит по свежим операндам обеих осей
-   *  (двойной цикл 16.12 разомкнут). Черновики живы: пачка та же, 409 ничего
-   *  не записал — повтора с другим телом нет. */
+  /** 409 stale → 036/П.1 (REQ-2): «Обновить слепок и переподтвердить» —
+   *  применить fresh_operands (ТОЛЬКО слепок; «Версия» (родитель записи) и
+   *  «Базис» (эталон) НЕ трогаются — выбор версии явный, «свежего поверх
+   *  выбора» не существует, живой кейс №27; Базис — руками и навсегда,
+   *  дефект 15.12) И ДОИСПОЛНИТЬ запись автоматом: снимок перечитывается от
+   *  свежего слепка, пачка и версия пишутся от него — без повторного ручного
+   *  «Записать». Максимум ОДИН авто-цикл (staleCycles): повторный 409 — живая
+   *  гонка (кто-то записал между POST'ами) — оставляет ручное подтверждение.
+   *  Повторный POST уходит по свежему слепку и прежнему родителю (409 с 036
+   *  несёт одну ось). Черновики живы: пачка та же, 409 ничего не записал —
+   *  повтора с другим телом нет. */
   const handleStaleConfirm = useCallback(async () => {
+    // 036/П.1: применяем ТОЛЬКО слепок — sel.versionId === effectiveVersionId
+    // всегда; версия/базис записи не подменяются.
     const sel = applyFreshOperands({ versionId: effectiveVersionId, captureId }, staleFresh);
-    if (sel.versionId !== effectiveVersionId) {
-      setUserPickedVersion(true); // операнд из ответа — явный выбор, автодефолт не мешает
-    }
-    setVersionId(sel.versionId);
     setCaptureId(sel.captureId);
     setStaleOpen(false);
     setSaveFlow("idle");
@@ -909,16 +907,17 @@ export default function PlanOutputPage() {
         horizon,
         basis_batch_id: basisId ?? undefined,
         capture_id: sel.captureId ?? undefined,
-        // селект «Версии» после применения — ручной (операнд ответа):
-        // versionScopeParams(true, …) — входы применённой версии/чистый лист
+        // селект «Версии» — ПРЕЖНИЙ выбор (ось версии из 409 не приходит):
+        // versionScopeParams(true, …) — входы выбранной версии/чистый лист
         ...versionScopeParams(true, sel.versionId),
       });
       setSnapshot(data);
       const model2 = buildScreenModel(data);
       // родитель/identity — как у штатной записи, но от СВЕЖЕГО снимка:
-      // применённая версия (основа stale-оси), её identity (запись цепочки);
-      // версии нет в выдаче (черновик под чужим базисом) — «— новая», identity
-      // NULL: новый план (осознанная грань, см. заморозку)
+      // выбранная версия (родитель записи — НЕ операнд 409 с 036), её
+      // identity (запись цепочки); версии нет в выдаче (черновик под чужим
+      // базисом) — «— новая», identity NULL: новый план (осознанная грань,
+      // см. заморозку 035)
       const entry =
         data.basis.versions_under.find((v) => v.load_batch_id === sel.versionId) ??
         data.basis.versions.find((v) => v.load_batch_id === sel.versionId) ??
@@ -1384,7 +1383,7 @@ export default function PlanOutputPage() {
         onConfirm={handleStaleConfirm}
         message={saveMsg ?? "Версия записи устарела."}
         fresh={staleFresh}
-        current={{ captureId: snapshot.snapshot.capture_id, versionLabel: parentLabel }}
+        current={{ captureId: snapshot.snapshot.capture_id }}
       />
 
       <ConflictDialog

@@ -281,15 +281,14 @@ export interface StaleDialogProps {
   onConfirm: () => void;
   message: string;
   fresh: FreshOperands | null;
-  /** 034/П.3: строка «Версия» (родитель записи) — Базис из диалога убран. */
-  current: { captureId: number; versionLabel: string };
+  /** 036/П.1: ось одна — СЛЕПОК; строки «Версия»/«Базис» из диалога убраны. */
+  current: { captureId: number };
 }
 
 export function StaleDialog(props: StaleDialogProps) {
   const freshCapture = props.fresh?.capture ?? null;
-  const freshBatch = props.fresh?.load_batch ?? null;
   return (
-    <Modal opened={props.opened} onClose={props.onClose} title="409 · свежая версия оси" {...MODAL_A11Y} size={480}>
+    <Modal opened={props.opened} onClose={props.onClose} title="409 · свежий слепок" {...MODAL_A11Y} size={480}>
       <div className="fp-screen">
         <Stack gap="sm">
           <Text size="sm">{props.message}</Text>
@@ -313,34 +312,24 @@ export function StaleDialog(props: StaleDialogProps) {
                   </b>
                 </td>
               </tr>
-              <tr>
-                <td>Версия</td>
-                <td>{props.current.versionLabel}</td>
-                <td>
-                  <b>{freshBatch ? `v${freshBatch.id}` : "—"}</b>
-                </td>
-              </tr>
             </tbody>
           </table>
           <Text size="xs" c="dimmed">
-            {/* 034/П.3: кнопка называет, ЧТО обновится: «Версия» (родитель) и
-                слепок; Базис — эталон сравнения — выбирается руками и не
-                переключается (живой дефект 15.12: «создалась версия базиса»).
-                035/П.5: 409 несёт свежие операнды ОБОИХ осей разом (сервер
-                f29fe1d) — кнопка применяет обе и ДОИСПОЛНЯЕТ запись автоматом
-                (пачка + версия, без повторного ручного «Записать»); максимум
-                один цикл — повторный 409 (живая гонка) оставит подтверждение
-                ручным. */}
-            «Обновить Версию и переподтвердить»: черновики сохранятся, витрина
-            пересчитается от свежего снимка (Версия и слепок переключатся, Базис —
-            эталон сравнения — останется), и запись будет доведена до конца
-            автоматически — пачка входов и версия одним действием.
+            {/* 036/П.1 (REQ-2): кнопка называет, ЧТО обновится: СЛЕПОК — ось
+                одна. «Версия» (родитель записи) и «Базис» (эталон) — выбор
+                пользователя, 409 их не меняет (живой кейс №27: подмена
+                выбранной версии уводила запись в чужую цепочку); запись
+                доисполняется автоматом — максимум один цикл. */}
+            «Обновить слепок и переподтвердить»: черновики сохранятся, витрина
+            пересчитается от свежего снимка (слепок переключится, Версия и
+            Базис — эталон сравнения — останутся), и запись будет доведена до
+            конца автоматически — пачка входов и версия одним действием.
           </Text>
           <Group justify="flex-end" gap="sm">
             <Button variant="default" onClick={props.onClose}>
               Отмена
             </Button>
-            <Button onClick={props.onConfirm}>Обновить Версию и переподтвердить</Button>
+            <Button onClick={props.onConfirm}>Обновить слепок и переподтвердить</Button>
           </Group>
         </Stack>
       </div>

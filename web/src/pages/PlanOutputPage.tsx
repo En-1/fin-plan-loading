@@ -220,6 +220,9 @@ export default function PlanOutputPage() {
   const [trfForm, setTrfForm] = useState<TrfKey | null>(null);
   const [trfFormFrom, setTrfFormFrom] = useState<string | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
+  /** 033/П.7 (REQ-7г): confirm-диалог «Согласовать» — статус и эталон меняются
+   *  одним кликом, подтверждение ДО вызова (образец — reset-модал ниже). */
+  const [approveOpen, setApproveOpen] = useState(false);
   /** Основания сохранённых входов (GET /audit, фон) — тултипы стр. 2 и формы. */
   const [auditItems, setAuditItems] = useState<AuditBasisItem[]>([]);
   const [saveFlow, setSaveFlow] = useState<SaveFlow>("idle"); // триггеры — П.4
@@ -1173,7 +1176,7 @@ export default function PlanOutputPage() {
       <h1>План выпуска</h1>
       <Group gap="xs" wrap="wrap">
         {snapshot?.snapshot ? (
-          <span className="fp-chip ok" data-tip="Момент фиксации слепка регистра захвата (все виды source_code)">
+          <span className="fp-chip ok" data-tip="Момент фиксации слепка">
             <span className="dot" />
             слепок #{snapshot.snapshot.capture_id} от {dateShort(snapshot.snapshot.as_of)} {snapshot.snapshot.as_of.slice(11, 16)}
           </span>
@@ -1183,7 +1186,7 @@ export default function PlanOutputPage() {
         {snapshot?.basis.selected && (
           <span
             className="fp-chip"
-            data-tip="Базис — эталон сравнения: выбранная версия прошлого плана (по умолчанию последний согласованный)"
+            data-tip="Базис — эталон сравнения (прошлый план)"
           >
             базис: {basisLabel}
           </span>
@@ -1317,7 +1320,7 @@ export default function PlanOutputPage() {
           modeIsCorrection={modeInfo.isCorrection}
           canApprove={canApproveDraft(selVersion)}
           approving={approving}
-          onApprove={() => void handleApprove()}
+          onApprove={() => setApproveOpen(true)}
           months={months}
           selected={selected}
           onToggleMonth={toggleMonth}
@@ -1506,6 +1509,36 @@ export default function PlanOutputPage() {
             </Button>
             <Button color="red" onClick={resetDrafts}>
               Сбросить
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+
+      {/* 033/П.7 (REQ-7г): «Согласовать» — confirm-диалог ДО действия (образец —
+          reset-модал выше / SaveDialogs): статус → согласованный, версия
+          станет эталоном; строки плана не меняются. */}
+      <Modal
+        opened={approveOpen}
+        onClose={() => setApproveOpen(false)}
+        title="Согласовать черновик?"
+        trapFocus
+        closeOnEscape
+        returnFocus
+        size={440}
+      >
+        <Stack gap="sm">
+          <Text size="sm">Статус → согласованный, версия станет эталоном.</Text>
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setApproveOpen(false)}>
+              Отмена
+            </Button>
+            <Button
+              onClick={() => {
+                setApproveOpen(false);
+                void handleApprove();
+              }}
+            >
+              Согласовать
             </Button>
           </Group>
         </Stack>

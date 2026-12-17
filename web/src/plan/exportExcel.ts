@@ -3,7 +3,9 @@
 // экрана — «что видно — то и выгружается» (месяцы, замки, фильтры строк). Листы:
 // «Заказы», «Выпуск», «Правки» (черновики: строка, месяц, старое → новое, основание)
 // и «Сравнение итогов»; шапка каждого листа — подпись среза (слепок, базис, окно,
-// дата выгрузки). Числа — граммы/2 знака ЧИСЛОВЫМ форматом (не текстом). NULL-ячейки —
+// дата выгрузки). 033/REQ-7е: экранные колонки отчётной пачки — «Расч. выпуск»/
+// «Δвып»/«Δзак» («Заказы», итог направления за пересечение) и «Изм ПВ»
+// («Выпуск», итог за пересечение). Числа — граммы/2 знака ЧИСЛОВЫМ форматом (не текстом). NULL-ячейки —
 // ЧИСЛОМ 0 (031/П.8, решение владельца 08.12: колонки суммируются — «—» ломал сумму);
 // на ЭКРАНЕ «—» остаётся (правило NULL ≠ 0 экрана не меняется — fmt формул).
 //
@@ -16,9 +18,9 @@
 // тонкая выгрузка exportPlanExcel — Blob + <a download> по паттерну fetchAndDownload
 // (web/src/api.ts:394-419), но БЕЗ серверного запроса: файл собран здесь.
 
-import { draftBase, type ScreenModel } from "./model.ts";
+import { draftBase, CODE_TO_VITRINE, type ScreenModel } from "./model.ts";
 import { dateShort, monthMeta } from "./months.ts";
-import { r2, type Vitrine } from "./formulas.ts";
+import { pvChange, r2, releaseOrders, releaseOutput, type Vitrine } from "./formulas.ts";
 import type { Drafts } from "./drafts.ts";
 import type { Cell, Workbook, Worksheet } from "exceljs";
 
@@ -162,13 +164,24 @@ function buildOrdersSheet(ws: Worksheet, input: PlanExportInput): void {
   const months = model.months;
   const openShown = selected.filter((i) => locks[i]);
 
-  // Колонки полей после 4 служебных: km — только открытые показанные месяцы
+  // 033/REQ-7е: «Расч. выпуск»/«Δвып»/«Δзак» — одномоментные колонки
+  // направления за пересечение (как OrdersTable): пересечение = месяцы окна
+  // с плановыми строками базиса; Δ — от блока basis_repro (воспроизведение,
+  // REQ-2; Коды справочника → имена витрины).
+  const basisMonths = new Set(model.snapshot.basis_plan.map((r) => r.period));
+  const repro = new Map<string, { pv: number; pn: number }>();
+  for (const item of model.snapshot.basis_repro ?? []) {
+    const dir = CODE_TO_VITRINE[item.direction_code] ?? item.direction_code;
+    repro.set(dir, { pv: Number(item.pv), pn: Number(item.pn) });
+  }
+
+  // Колонки полей после 7 служебных: km — только открытые показанные месяцы
   // (как на экране: «Коррект ручная» появляется с открытием замка).
   const spec: { field: OrdersField; mi: number }[] = [];
   for (const f of ORDERS_FIELDS) {
     for (const mi of f === "km" ? openShown : selected) spec.push({ field: f, mi });
   }
-  sheetHeader(ws, sliceSignature(input), [20, 26, 14, 14, ...spec.map(() => 13)]);
+  sheetHeader(ws, sliceSignature(input), [20, 26, 14, 14, 14, 13, 13, ...spec.map(() => 13)]);
 
   // Шапка (строки 2–3): поле сверху, месяц снизу; служебные — вертикальный merge.
   const snap = model.snapshot.snapshot;
@@ -181,16 +194,23 @@ function buildOrdersSheet(ws: Worksheet, input: PlanExportInput): void {
   thCell(ws, 2, 3, `ЗаяНеСогл (на ${todayShort})`);
   ws.mergeCells(2, 4, 3, 4);
   thCell(ws, 2, 4, `Остатки (Σ за слепок)`);
+  // 033/REQ-7е: три одномоментные колонки направления (экран OrdersTable).
+  ws.mergeCells(2, 5, 3, 5);
+  thCell(ws, 2, 5, "Расч. выпуск (за пересечение)");
+  ws.mergeCells(2, 6, 3, 6);
+  thCell(ws, 2, 6, "Δвып (за пересечение)");
+  ws.mergeCells(2, 7, 3, 7);
+  thCell(ws, 2, 7, "Δзак (за пересечение)");
   for (const f of ORDERS_FIELDS) {
     const first = spec.findIndex((s) => s.field === f);
     const count = spec.filter((s) => s.field === f).length;
     if (count === 0) continue;
-    const col = 5 + first;
+    const col = 8 + first;
     if (count > 1) ws.mergeCells(2, col, 2, col + count - 1);
     thCell(ws, 2, col, ORDERS_TITLES[f]);
   }
   spec.forEach((s, i) => {
-    thCell(ws, 3, 5 + i, monthMeta(months[s.mi]).short);
+    thCell(ws, 3, 8 + i, monthMeta(months[s.mi]).short);
   });
 
   const rowCalc = (direction: string, group: string, mi: number) =>
@@ -219,8 +239,23 @@ function buildOrdersSheet(ws: Worksheet, input: PlanExportInput): void {
     leftCell(ws.getCell(r, 1), direction, true);
     massCell(ws.getCell(r, 3), ns);
     massCell(ws.getCell(r, 4), osHas ? r2(os) : null);
+    // 033/REQ-7е: расчётный выпуск (REQ-1) и дельты от воспроизведения
+    // (REQ-2) — как в заголовке направления на экране; без basis_repro
+    // дельты НЕ заполняются (как «Изм от» без базиса, В11/П.3).
+    const rv = releaseOutput(vitrine.dirCalc.get(direction), months, basisMonths);
+    massCell(ws.getCell(r, 5), rv);
+    if (repro.size === 0) {
+      ws.getCell(r, 6).value = null;
+      ws.getCell(r, 7).value = null;
+    } else {
+      massCell(ws.getCell(r, 6), r2((rv ?? 0) - (repro.get(direction)?.pv ?? 0)));
+      massCell(
+        ws.getCell(r, 7),
+        r2(releaseOrders(vitrine.rowCalc, direction, months, basisMonths) - (repro.get(direction)?.pn ?? 0)),
+      );
+    }
     spec.forEach((s, i) => {
-      const cell = ws.getCell(r, 5 + i);
+      const cell = ws.getCell(r, 8 + i);
       if (s.field === "km") {
         let v: number | null = null;
         let has = false;
@@ -261,9 +296,14 @@ function buildOrdersSheet(ws: Worksheet, input: PlanExportInput): void {
           return v == null ? acc : (acc ?? 0) + v;
         }, null),
       );
+      // 033/REQ-7е: rv/Δ — итог НАПРАВЛЕНИЯ (строка заголовка); для строки
+      // группы на экране «—» — в файле 0 (031/П.8, колонки суммируются).
+      massCell(ws.getCell(r, 5), null);
+      massCell(ws.getCell(r, 6), null);
+      massCell(ws.getCell(r, 7), null);
       spec.forEach((s, i) => {
         const c = per[s.mi];
-        const cell = ws.getCell(r, 5 + i);
+        const cell = ws.getCell(r, 8 + i);
         if (s.field === "pp") massCell(cell, c.pp);
         else if (s.field === "zu") massCell(cell, c.zu);
         // серебро: ввод заблокирован — «—» (как на экране)
@@ -287,13 +327,17 @@ function buildOrdersSheet(ws: Worksheet, input: PlanExportInput): void {
       leftCell(ws.getCell(r, 2), "В тч подряд (Д)");
       massCell(ws.getCell(r, 3), null);
       massCell(ws.getCell(r, 4), null);
+      // 033/REQ-7е: rv/Δ — итог направления, справочная строка — «—» → 0.
+      massCell(ws.getCell(r, 5), null);
+      massCell(ws.getCell(r, 6), null);
+      massCell(ws.getCell(r, 7), null);
       spec.forEach((s, i) => {
         if (s.field === "zu") {
           let v = 0;
           for (const row of rowsOfDir) v += row.months[months[s.mi]]?.zayaUtvD ?? 0;
-          massCell(ws.getCell(r, 5 + i), r2(v));
+          massCell(ws.getCell(r, 8 + i), r2(v));
         } else {
-          massCell(ws.getCell(r, 5 + i), null);
+          massCell(ws.getCell(r, 8 + i), null);
         }
       });
       r += 1;
@@ -319,16 +363,35 @@ function buildOutputSheet(ws: Worksheet, input: PlanExportInput): void {
   const { model, vitrine, selected, ostAssign } = input;
   const months = model.months;
 
+  // 033/REQ-7е: «Изм ПВ» (REQ-5, как OutputTable): пересечение окна с базисом
+  // и «Итого»-строки базиса по группе×месяцу (bp, model.ts:145-150); месяца
+  // в bp нет — 0. Базис не выбран — колонка не заполняется (как «Изм от»).
+  const basisMonths = new Set(model.snapshot.basis_plan.map((r) => r.period));
+  const hasBasis = model.snapshot.basis.selected != null;
+  const bpMap = (group: string): ReadonlyMap<string, number> => {
+    const m = new Map<string, number>();
+    const g = model.input.groups.find((x) => x.group === group);
+    if (g) {
+      for (const [month, v] of Object.entries(g.months)) {
+        if (v != null && v.bp != null) m.set(month, v.bp);
+      }
+    }
+    return m;
+  };
+
   const spec: { field: OutputField; mi: number }[] = [];
   for (const f of OUTPUT_FIELDS) {
     for (const mi of selected) spec.push({ field: f, mi });
   }
-  sheetHeader(ws, sliceSignature(input), [26, 14, ...spec.map(() => 13)]);
+  sheetHeader(ws, sliceSignature(input), [26, 14, ...spec.map(() => 13), 14]);
 
   ws.mergeCells(2, 1, 3, 1);
   thCell(ws, 2, 1, "Группа");
   ws.mergeCells(2, 2, 3, 2);
   thCell(ws, 2, 2, `Остатки (отнесение: ${monthMeta(months[ostAssign]).short})`);
+  // 033/REQ-7е: итоговая колонка за пересечение (не по месяцам, как на экране).
+  ws.mergeCells(2, 3 + spec.length, 3, 3 + spec.length);
+  thCell(ws, 2, 3 + spec.length, "Изм ПВ (за пересечение)");
   for (const f of OUTPUT_FIELDS) {
     const first = spec.findIndex((s) => s.field === f);
     const count = spec.filter((s) => s.field === f).length;
@@ -355,6 +418,14 @@ function buildOutputSheet(ws: Worksheet, input: PlanExportInput): void {
       else if (s.field === "tr") massCell(cell, c.tr);
       else massCell(cell, c.pv);
     });
+    // 033/REQ-7е: «Изм ПВ» строки = ПВ группы − «Итого»-строки базиса за
+    // пересечение (pvChange, REQ-5); без базиса — не заполняется.
+    if (hasBasis) {
+      massCell(
+        ws.getCell(r, 3 + spec.length),
+        pvChange(vitrine.groups.get(group), bpMap(group), months, basisMonths),
+      );
+    }
     r += 1;
   }
 
@@ -387,6 +458,23 @@ function buildOutputSheet(ws: Worksheet, input: PlanExportInput): void {
     }
     massCell(ws.getCell(r, 3 + i), has ? r2(v) : null);
   });
+
+  // 033/REQ-7е: «Изм ПВ» Итого — по золотым группам (как ПВ-итог строки,
+  // OutputTable); без базиса — не заполняется.
+  if (hasBasis) {
+    let ipSum = 0;
+    for (const group of model.goldGroups) {
+      const per = vitrine.groups.get(group);
+      const bp = bpMap(group);
+      for (let mi = 0; mi < months.length; mi++) {
+        if (!basisMonths.has(months[mi])) continue;
+        const d = per?.[mi];
+        if (d) ipSum += d.pv;
+        ipSum -= bp.get(months[mi]) ?? 0;
+      }
+    }
+    massCell(ws.getCell(r, 3 + spec.length), r2(ipSum));
+  }
 
   ws.views = [{ state: "frozen", xSplit: 1, ySplit: 3 }];
 }

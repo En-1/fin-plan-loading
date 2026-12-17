@@ -23,9 +23,9 @@ const FIELDS = ["god", "oper", "izg", "izd"] as const;
 
 const TIPS = {
   god: "Год ФП — план с plan_kind «годовой»",
-  oper: "Оперативный ФП — ИТОГО планового выпуска текущего расчёта: живое число, то же, что Итого «Выпуска по группам» (В7)",
+  oper: "Оперативный ФП — итого планового выпуска текущего расчёта",
   izg: "Изм от Года = Оперативный − Год",
-  izd: "Изм от «даты» = Оперативный − план базисной версии. Наведи — строки: изменения по направлениям (заявки) и переносы, кг, только с комментарием",
+  izd: "Изм от «даты» = Оперативный − план базисной версии",
 };
 
 interface CmpTableProps {
@@ -158,12 +158,12 @@ export function CmpTable({ model, vitrine, selected, manual, basisAsOfShort }: C
       const hasBasis = Boolean(basisAsOfShort);
       const izd = hasBasis && bp != null ? r2(oper - bp) : null;
       const lines = tipLines(manual, group, gold, month);
-      const noBasisTip = "Базис не создан — «Изм от» пусто; создай базис шаблоном с меткой слепка (В11, окно 026)";
+      const noBasisTip = "Базис не создан — «Изм от» пусто";
       const noLinesTip = !hasBasis
         ? noBasisTip
         : group == null
-          ? "Изменения по направлениям и переносы с комментарием — нет"
-          : `${izdTitle} = Оперативный − «Итого»-строки базиса (план выпуска). Изменений с комментарием нет`;
+          ? "Изменений с комментарием нет"
+          : `${izdTitle} = Оперативный − план базиса`;
       const izdCell = (p: Partial<JsTipAnchorProps> = {}) => (
         <div
           className={cellCls("fp-td", "num", "gsep", hasBasis && izd == null && "nullv")}

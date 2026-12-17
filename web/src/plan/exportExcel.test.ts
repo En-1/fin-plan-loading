@@ -127,6 +127,12 @@ function snapshotFixture(): ReleasePlanSnapshot {
       { direction_code: "Итого", analytic_group_code: "00001", period: "2026-12-01", mass_g: "52681.06" },
       { direction_code: "Итого", analytic_group_code: "00005", period: "2026-12-01", mass_g: "15000" },
     ],
+    // 033/REQ-7е: блок воспроизведения базиса (Δвып/Δзак) — значения выбраны
+    // читаемыми дельтами: ВЭД pv 27000/pn 90000, Розница pv 90000/pn 60000.
+    basis_repro: [
+      { direction_code: "ВЭД", pv: "27000", pn: "90000" },
+      { direction_code: "Розница", pv: "90000", pn: "60000" },
+    ],
     annual_plan: [
       { direction_code: "Розница", analytic_group_code: "00001", period: "2026-12-01", mass_g: "50000" },
       { direction_code: "Розница", analytic_group_code: "00001", period: "2027-01-01", mass_g: "45000" },
@@ -235,29 +241,107 @@ test("Заказы: массы — числа с форматом «граммы
   const r = findRow2(ws, "Клиенты ВЭД", "Бриллианты");
   assert.ok(r > 0, "строка группы ВЭД × Бриллианты");
   // План новый дек = ЗаяУтв 30000 + ЕщеЗаяв 17681.06 (M0+M1 влитие + КМ 1000)
-  const pn = ws.getCell(r, 17);
+  const pn = ws.getCell(r, 20);
   assert.equal(typeof pn.value, "number", "План новый — число, не текст");
   assert.equal(pn.value, 47681.06);
   assert.equal(pn.numFmt, "#,##0.00");
   // Коррект ручная: черновик поверх сохранённого (янв 5000, дек 1000)
-  assert.equal(ws.getCell(r, 12).value, 5000);
-  assert.equal(ws.getCell(r, 11).value, 1000);
-  assert.equal(ws.getCell(r, 12).numFmt, "#,##0"); // В5/П.9: корректировка — вывод 0 знаков
+  assert.equal(ws.getCell(r, 15).value, 5000);
+  assert.equal(ws.getCell(r, 14).value, 1000);
+  assert.equal(ws.getCell(r, 15).numFmt, "#,##0"); // В5/П.9: корректировка — вывод 0 знаков
   // 031/П.8: NULL в файле — ЧИСЛО 0 (колонки суммируются); на экране «—» —
   // путь экрана fmt формул (правило NULL ≠ 0 экрана не меняется).
   const rr = findRow2(ws, "Розница", "Бриллианты");
   assert.ok(rr > 0);
-  assert.equal(ws.getCell(rr, 7).value, 0);
+  assert.equal(ws.getCell(rr, 10).value, 0);
   assert.equal(fmt(null), "—", "экран: NULL остаётся «—»");
   assert.equal(ws.getCell(rr, 7).numFmt, "#,##0.00", "NULL-ячейка — числовой формат");
 });
 
 test("Заказы: колонки «Коррект ручная» — только открытые ПОКАЗАННЫЕ месяцы", async () => {
   const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Заказы")!;
-  // 4 служебных + pp/zu/ez/pn × 3 мес + km × 2 (ноя.26 закрыт — km нет)
-  assert.equal(ws.columnCount, 18);
-  assert.equal(ws.getCell(2, 11).value, "Коррект ручная");
-  assert.deepEqual([ws.getCell(3, 11).value, ws.getCell(3, 12).value], ["дек.26", "янв.27"]);
+  // 7 служебных (4 + Расч. выпуск + Δвып + Δзак) + pp/zu/ez/pn × 3 мес + km × 2 (ноя.26 закрыт — km нет)
+  assert.equal(ws.columnCount, 21);
+  assert.equal(ws.getCell(2, 14).value, "Коррект ручная");
+  assert.deepEqual([ws.getCell(3, 14).value, ws.getCell(3, 15).value], ["дек.26", "янв.27"]);
+});
+
+// 033/REQ-7е («что видно — то выгружается»): колонки направления за пересечение
+// {дек.26, янв.27} (basis_plan фикстуры). rv = (ΣЗапуск − ΣБрак) + Остатки +
+// ΣЕщеЗаяв: ВЭД — запуска нет, только ЕщеЗаяв строк (дек 14681.06 = 17681.06 +
+// 5000 − 8000 перезаказ серебра, янв 15000); Розница — (61000 − 1000) + 1000
+// (дек) + 35000 (янв). Дельты — от basis_repro (ВЭД pv 27000/pn 90000):
+// Δвып 2681.06, Δзак = Σ ПН строк 97681.06 − 90000.
+test("Заказы: «Расч. выпуск»/«Δвып»/«Δзак» — итог направления за пересечение (REQ-1/REQ-2)", async () => {
+  const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Заказы")!;
+  assert.equal(ws.getCell(2, 5).value, "Расч. выпуск (за пересечение)");
+  assert.equal(ws.getCell(2, 6).value, "Δвып (за пересечение)");
+  assert.equal(ws.getCell(2, 7).value, "Δзак (за пересечение)");
+  const headVe = findRow(ws, "Клиенты ВЭД", 1);
+  assert.ok(headVe > 0, "строка заголовка ВЭД");
+  assert.equal(ws.getCell(headVe, 5).value, 29681.06);
+  assert.equal(ws.getCell(headVe, 5).numFmt, "#,##0.00");
+  assert.equal(ws.getCell(headVe, 6).value, 2681.06);
+  assert.equal(ws.getCell(headVe, 7).value, 7681.06);
+  const headRr = findRow(ws, "Розница", 1);
+  assert.ok(headRr > 0);
+  assert.equal(ws.getCell(headRr, 5).value, 96000);
+  assert.equal(ws.getCell(headRr, 6).value, 6000);
+  assert.equal(ws.getCell(headRr, 7).value, -54000); // отрицательная дельта — число, не текст
+  assert.equal(ws.getCell(headRr, 7).numFmt, "#,##0.00");
+  // Строки групп: rv/Δ — итог НАПРАВЛЕНИЯ («—» на экране, 0 в файле, 031/П.8)
+  const g = findRow2(ws, "Клиенты ВЭД", "Бриллианты");
+  assert.ok(g > 0);
+  assert.equal(ws.getCell(g, 5).value, 0);
+  assert.equal(ws.getCell(g, 6).value, 0);
+  assert.equal(ws.getCell(g, 7).value, 0);
+});
+
+test("Заказы: без basis_repro Δвып/Δзак НЕ заполняются (как «Изм от» без базиса)", async () => {
+  const snap = snapshotFixture();
+  snap.basis_repro = null;
+  const ws = (await buildPlanWorkbook(buildInput(undefined, snap))).getWorksheet("Заказы")!;
+  const headVe = findRow(ws, "Клиенты ВЭД", 1);
+  assert.ok(headVe > 0);
+  assert.equal(ws.getCell(headVe, 5).value, 29681.06, "rv остаётся: пересечение есть");
+  assert.equal(ws.getCell(headVe, 6).value, null, "Δвып без воспроизведения — пусто");
+  assert.equal(ws.getCell(headVe, 7).value, null, "Δзак без воспроизведения — пусто");
+});
+
+// 033/REQ-5+REQ-7е: «Изм ПВ» = Σ(ПВ_тек − «Итого»-строки базиса) за пересечение.
+// Бриллианты: (58181.06 − 52681.06) + (50000 − 0) = 55500; Цепи: (14800 − 15000) +
+// (2500 − 0) = 2300; Серебро: 1000 − 0; Итого (золото): 55500 + 2300.
+test("Выпуск: «Изм ПВ» — итог за пересечение по группам и Итого (REQ-5)", async () => {
+  const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Выпуск")!;
+  assert.equal(ws.getCell(2, 18).value, "Изм ПВ (за пересечение)");
+  const rBr = findRow(ws, "Бриллианты", 1);
+  assert.ok(rBr > 0);
+  assert.equal(ws.getCell(rBr, 18).value, 55500);
+  assert.equal(ws.getCell(rBr, 18).numFmt, "#,##0.00");
+  const rCe = findRow(ws, "Цепи", 1);
+  assert.ok(rCe > 0);
+  assert.equal(ws.getCell(rCe, 18).value, 2300);
+  const rAg = findRow(ws, "Серебро", 1);
+  assert.ok(rAg > 0);
+  assert.equal(ws.getCell(rAg, 18).value, 1000);
+  const rIt = findRow(ws, "Итого", 1);
+  assert.ok(rIt > 0);
+  assert.equal(ws.getCell(rIt, 18).value, 57800); // золото-группы: 55500 + 2300
+});
+
+test("Выпуск: без базиса «Изм ПВ» НЕ заполняется (как «Изм от», В11/П.3)", async () => {
+  const snap = snapshotFixture();
+  snap.basis = { selected: null, versions: [] };
+  snap.basis_plan = [];
+  snap.basis_repro = null;
+  const ws = (await buildPlanWorkbook(buildInput({ basisLabel: "—" }, snap))).getWorksheet("Выпуск")!;
+  assert.equal(ws.getCell(2, 18).value, "Изм ПВ (за пересечение)", "колонка на месте");
+  const rBr = findRow(ws, "Бриллианты", 1);
+  assert.ok(rBr > 0);
+  assert.equal(ws.getCell(rBr, 18).value, null, "ячейка не заполняется");
+  const rIt = findRow(ws, "Итого", 1);
+  assert.ok(rIt > 0);
+  assert.equal(ws.getCell(rIt, 18).value, null, "Итого не заполняется");
 });
 
 test("Заказы: «что видно — то выгружается» — фильтры строк Подряд/Серебро", async () => {
@@ -265,7 +349,7 @@ test("Заказы: «что видно — то выгружается» — ф
   assert.ok(findRow(on, "Серебро", 2) > 0, "серебро-группа выгружается при фильтре вкл");
   const d = findRow(on, "В тч подряд (Д)", 2);
   assert.ok(d > 0, "строка «В тч подряд» выгружается при фильтре вкл");
-  assert.equal(on.getCell(d, 9).value, 7000); // ЗаяУтвД дек
+  assert.equal(on.getCell(d, 12).value, 7000); // ЗаяУтвД дек
   const off = (
     await buildPlanWorkbook(buildInput({ filters: { pod: false, silver: false } }))
   ).getWorksheet("Заказы")!;
@@ -274,7 +358,7 @@ test("Заказы: «что видно — то выгружается» — ф
   // Итог направления серебро включает и при скрытых строках (как на экране)
   const head = findRow(off, "Клиенты ВЭД", 1);
   assert.ok(head > 0);
-  assert.equal(off.getCell(head, 17).value, 62681.06);
+  assert.equal(off.getCell(head, 20).value, 62681.06);
 });
 
 test("Выпуск: плановый выпуск и Итого — числа; перенос со знаком; остатки отнесением", async () => {
@@ -397,9 +481,9 @@ test("П.5/В6: ГФП-фолбэк «План прошлый» — нет ба�
   );
   const rr = findRow2(ws, "Розница", "Бриллианты");
   assert.ok(rr > 0);
-  assert.equal(ws.getCell(rr, 5).value, 0); // ПП ноя: нет ГФП (031/П.8: 0 в файле)
-  assert.equal(ws.getCell(rr, 6).value, 50000); // ПП дек: из ГФП
-  assert.equal(ws.getCell(rr, 7).value, 45000); // ПП янв: из ГФП
+  assert.equal(ws.getCell(rr, 8).value, 0); // ПП ноя: нет ГФП (031/П.8: 0 в файле)
+  assert.equal(ws.getCell(rr, 9).value, 50000); // ПП дек: из ГФП
+  assert.equal(ws.getCell(rr, 10).value, 45000); // ПП янв: из ГФП
   // В8/П.7: базиса нет — «Изм от …» без даты
   const cmp = (await buildPlanWorkbook(input)).getWorksheet("Сравнение итогов")!;
   assert.equal(cmp.getCell(3, 9).value, "Изм от");

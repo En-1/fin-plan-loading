@@ -5,7 +5,7 @@
 // пояснений и отдельная легенда ОТСУТСТВУЮТ (происхождение — ⓘ и «?» блоков).
 
 import { Button, SegmentedControl, Select, type ComboboxItem } from "@mantine/core";
-import { IconDownload } from "@tabler/icons-react";
+import { IconDeviceFloppy, IconFileText, IconDownload } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 
 import { addMonths, defaultWindowStart, monthMeta } from "./months";
@@ -98,8 +98,8 @@ export function MonthChips({
               aria-label={`${open ? "Закрыть" : "Открыть"} месяц ${meta.label}`}
               data-tip={
                 open
-                  ? "Месяц открыт для ввода — нажми, чтобы закрыть (замок ручной, без маркировки источника)"
-                  : "Месяц закрыт для ввода — нажми, чтобы открыть (замок ручной)"
+                  ? "Месяц открыт для ввода — нажми, чтобы закрыть"
+                  : "Месяц закрыт для ввода — нажми, чтобы открыть"
               }
             >
               {open ? "🔓" : "🔒"}
@@ -114,7 +114,7 @@ export function MonthChips({
 /** 034/П.1 (REQ-1): пункт списков «Базис»/«Версии» — ОДНОЙ строкой:
  *  «vNN · дд.мм.гг · сл.NN» + точка статуса (⬤ согласован / ⬡ черновик) с
  *  тултипом-словом; «— новая (чистый лист)» — приглушённо. Свёрнутая метка
- *  (option.label) — компактный формат «vNN · дд.мм ⬤» (бриф П.1). */
+ *  (option.label) — «vNN»/«vNN файл» (033/REQ-7б: точка статуса — у поля). */
 function renderVersionOption({ option }: { option: ComboboxItem }): ReactNode {
   const o = option as unknown as VersionOption;
   if (o.isNew) {
@@ -166,16 +166,20 @@ export function PlanToolbar(props: ToolbarProps) {
         aria-label="Страницы"
       />
       <div className="fp-tsep" />
-      {/* 034/П.1 (REQ-1) → 035/П.6: тройка «Базис / Версия / Слепок» компактными
-          значениями «v26 ⬤» / «v27 ⬡» / «15.12 06:03» (ширины ~90/90/110) —
-          подпись-серым/значение-основным (.fp-tfield/.fp-flabel); дата/статус —
-          в тултипах полей и полных строках пунктов (renderOption, .fp-capopt);
-          статус — точкой ⬤ согласован / ⬡ черновик, файловые — «файл» без точки. */}
+      {/* 034/П.1 (REQ-1) → 035/П.6 → 033/П.7: тройка «Базис / Версия / Слепок»
+          компактными значениями «v26» / «v27» / «15.12 06:03» (ширины
+          ~90/90/110) — подпись-серым/значение-основным (.fp-tfield/.fp-flabel);
+          дата/статус — в тултипах полей и полных строках пунктов (renderOption,
+          .fp-capopt). 033/REQ-7а: дропдауны — ПО СОДЕРЖИМОМУ (comboboxProps
+          width max-content): опция помещается целиком, дропдаун шире поля.
+          033/REQ-7б: точка статуса — У ПОЛЯ (⬤ зелёная согласован / ⬡ серая
+          черновик, .fp-dot-s), файловые — «файл» без точки. */}
       <div className="fp-tfield" data-tip={tipOf(basisOpt)}>
         <span className="fp-flabel">Базис</span>
         <Select
           size="xs"
           w={90}
+          comboboxProps={{ width: "max-content" }}
           value={props.basisId == null ? "" : String(props.basisId)}
           onChange={(v) => props.onBasisChange(v ? Number(v) : null)}
           data={props.basisOptions}
@@ -185,12 +189,21 @@ export function PlanToolbar(props: ToolbarProps) {
           disabled={props.basisOptions.length === 0}
           renderOption={renderVersionOption}
         />
+        {basisOpt?.status != null && (
+          <span
+            className={`fp-dot-s ${basisOpt.status}`}
+            data-tip={STATUS_WORD[basisOpt.status] ?? basisOpt.status}
+          >
+            {statusDot(basisOpt.status)}
+          </span>
+        )}
       </div>
       <div className="fp-tfield" data-tip={tipOf(versionOpt)}>
         <span className="fp-flabel">Версия</span>
         <Select
           size="xs"
           w={90}
+          comboboxProps={{ width: "max-content" }}
           value={props.versionValue}
           onChange={(v) => props.onVersionChange(v === NEW_VERSION_VALUE ? null : Number(v ?? 0) || null)}
           data={props.versionOptions}
@@ -200,13 +213,21 @@ export function PlanToolbar(props: ToolbarProps) {
           styles={props.versionValue === NEW_VERSION_VALUE ? { input: { color: "var(--fp-null)" } } : undefined}
           renderOption={renderVersionOption}
         />
+        {versionOpt?.status != null && (
+          <span
+            className={`fp-dot-s ${versionOpt.status}`}
+            data-tip={STATUS_WORD[versionOpt.status] ?? versionOpt.status}
+          >
+            {statusDot(versionOpt.status)}
+          </span>
+        )}
         {/* 034/П.4 (REQ-4): маркер несохранённых правок — точка у поля «Версия»
             (переезд индикатора 032/П.3): клик выставляет пару формирования. */}
         {props.unsavedFormation && (
           <button
             type="button"
             className="fp-unsaved-dot"
-            data-tip={`Есть несохранённое формирование (базис v${props.unsavedFormation.basis_batch_id}, слепок ${props.unsavedFormation.capture_id}). Щелчок — выставить эту пару (базис + слепок)`}
+            data-tip="Несохранённое формирование — клик выставляет пару базис + слепок"
             aria-label={`Несохранённое формирование: базис v${props.unsavedFormation.basis_batch_id}, слепок ${props.unsavedFormation.capture_id}. Перейти`}
             onClick={() => props.onJumpToFormation(props.unsavedFormation!)}
           >
@@ -236,6 +257,7 @@ export function PlanToolbar(props: ToolbarProps) {
         <Select
           size="xs"
           w={110}
+          comboboxProps={{ width: "max-content" }}
           value={props.captureId == null ? "" : String(props.captureId)}
           onChange={(v) => v && props.onCaptureChange(Number(v))}
           data={props.captures}
@@ -284,8 +306,8 @@ export function PlanToolbar(props: ToolbarProps) {
         className={`fp-mode${props.modeIsCorrection ? " corr" : ""}`}
         data-tip={
           props.modeIsCorrection
-            ? "Корректировка: «Сохранить» запишет НОВУЮ ВЕРСИЮ того же плана — входы последней версии + текущие черновики (накопление корректировок)"
-            : "Новый план: «Сохранить» создаст новый план (identity сгенерирует сервер); чистый лист — без воспроизведения входов версии"
+            ? "Корректировка: «Сохранить» запишет новую версию того же плана"
+            : "Новый план: «Сохранить» создаст новый план"
         }
       >
         {props.modeText}
@@ -342,9 +364,11 @@ export function PlanToolbar(props: ToolbarProps) {
             variant="default"
             onClick={props.onDownloadBasisTemplate}
             disabled={!props.canEdit}
-            title="Шаблон с базисом: оперативный шаблон с меткой «Батч-основа: N» текущего слепка: заполните и загрузите в «Загрузке плана» — файл станет базисом, после этого правки можно сохранять"
+            title="Шаблон с базисом: заполнить и загрузить в «Загрузке плана» — файл станет базисом"
           >
-            📄
+            {/* 033/REQ-7в: иконка «документ» (прежде эмодзи 📄) — простой
+                контурный глиф, как у «Согласовать»/«Отменить». */}
+            <IconFileText size={14} />
           </Button>
         )}
         <Button
@@ -353,7 +377,7 @@ export function PlanToolbar(props: ToolbarProps) {
           leftSection={<IconDownload size={14} />}
           onClick={props.onExport}
           disabled={!props.canEdit}
-          title="Выгрузка текущего экрана: «что видно — то выгружается» — месяцы, замки, фильтры строк; xlsx собирается в браузере (exceljs), серверного запроса нет"
+          title="Выгрузка текущего экрана — «что видно — то выгружается»"
         >
           ⤓ Excel
         </Button>
@@ -365,7 +389,7 @@ export function PlanToolbar(props: ToolbarProps) {
             variant="outline"
             onClick={props.onApprove}
             loading={props.approving ?? false}
-            title="Согласовать (✓): выбранный черновик — статус плана → согласован, версия становится эталоном в списке «Базис», строки не меняются; повтор идемпотентен"
+            title="Согласовать черновик: статус → согласованный, версия станет эталоном"
             styles={{ root: { color: "var(--fp-ok)", borderColor: "var(--fp-ok)" } }}
           >
             ✓
@@ -378,15 +402,17 @@ export function PlanToolbar(props: ToolbarProps) {
           variant="outline"
           onClick={props.onResetDrafts}
           disabled={props.draftCount === 0}
-          title="Отменить черновики (✕): несохранённые правки экрана — удалить"
+          title="Отменить несохранённые правки черновиков"
           styles={{ root: { color: "var(--fp-danger)", borderColor: "var(--fp-danger)" } }}
         >
           ✕
         </Button>
         {/* 035/П.5: «Сохранить» — ЕДИНСТВЕННАЯ кнопка с текстом (primary):
-            диалог подтверждения открывается сразу (снимок сверки + «Записать»). */}
+            диалог подтверждения открывается сразу (снимок сверки + «Записать»).
+            033/REQ-7в: иконка «дискета» (IconDeviceFloppy) — простой глиф. */}
         <Button
           size="xs"
+          leftSection={<IconDeviceFloppy size={14} />}
           onClick={props.onSave}
           disabled={!props.canEdit || props.draftCount === 0}
           loading={props.saving ?? false}

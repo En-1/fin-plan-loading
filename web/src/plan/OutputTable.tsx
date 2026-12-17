@@ -179,7 +179,7 @@ export function OutputTable({
     // Последняя строка — Итого (чистая, итерация 4).
     if (index === allGroups.length) {
       const cells: ReactNode[] = [
-        <div key="g" className="fp-td l rsep" data-tip="Итого — золото-группы (В4): серебро видно строками, в ИТОГО не входит">
+        <div key="g" className="fp-td l rsep" data-tip="Итого — только золото-группы">
           Итого
         </div>,
       ];
@@ -379,7 +379,8 @@ export function OutputTable({
   );
 }
 
-/** Тултип клетки «Перенос»: итог и состав (база ± запуск черновика либо сохранённого). */
+/** Тултип клетки «Перенос»: итог и состав (база ± запуск черновика либо сохранённого).
+ *  033/REQ-7д: одна фраза о смысле — итог и состав; инструкция ввода убрана. */
 function trCellTip(
   month: string,
   tr: number,
@@ -390,11 +391,7 @@ function trCellTip(
   const comp =
     outDraft?.comp ??
     model.savedManual.transfers.find((t) => t.group === group && t.from === month)?.comp;
-  return (
-    `Итог ${fmt(tr)} г` +
-    (comp ? ` · состав: ${comp}` : "") +
-    " · клик — быстрый ввод итога (Enter — черновик) · ⋯/двойной клик — редактор «База ⟲ ± Плановый запуск»"
-  );
+  return `Итог ${fmt(tr)} г${comp ? ` · состав: ${comp}` : ""}`;
 }
 
 /** Клетка «Изм ПВ» (033/REQ-5, паттерн izd): цвет по знаку, жирная;

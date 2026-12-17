@@ -142,10 +142,12 @@ export function statusDot(planStatus: string | null): string {
 
 const ddmmyy = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(2, 4)}`;
 
-/** Опция селекта «Базис»/«Версия» (034/П.1 → 035/П.6): label — КОМПАКТНАЯ
- *  метка «v26 ⬤» / «v27 файл» (ширины ~90/90; дата/статус — в полной строке
- *  пункта и тултипах); полную однострочную строку «vNN · дд.мм.гг · сл.NN»
- *  рисует renderOption из остальных полей (как слепок .fp-capopt).
+/** Опция селекта «Базис»/«Версия» (034/П.1 → 035/П.6 → 033/П.7): label — КОМПАКТНАЯ
+ *  метка «v26» / «v26 файл» (ширины ~90/90). 033/REQ-7б: точку статуса (⬤/⬡)
+ *  из СТРОКИ метки убрали — в инпуте она была чёрным текстом; зелёная/серая
+ *  точка рендерится У ПОЛЯ селекта (Toolbar, .fp-dot-s), в пунктах списка —
+ *  как раньше (renderOption из полей опции). Полную однострочную строку
+ *  «vNN · дд.мм.гг · сл.NN» рисует renderOption.
  *  035/П.1: файловые (заголовка нет) — пометка «файл», БЕЗ точки статуса.
  *  Дата — as_of ?? loaded_at (файловые as_of несут не все). */
 export interface VersionOption {
@@ -162,10 +164,10 @@ export interface VersionOption {
 export function versionSelectOptions(versions: BasisVersionEntry[]): VersionOption[] {
   return versions.map((v) => {
     const date = v.as_of ?? v.loaded_at.slice(0, 10);
-    const dot = statusDot(v.plan_status);
+    const file = v.plan_status == null;
     return {
       value: String(v.load_batch_id),
-      label: `v${v.load_batch_id}${dot ? ` ${dot}` : " файл"}`,
+      label: `v${v.load_batch_id}${file ? " файл" : ""}`,
       load_batch_id: v.load_batch_id,
       when: ddmmyy(date),
       capture_id: v.capture_id,

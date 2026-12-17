@@ -318,23 +318,37 @@ async def test_hidden_capture_rejected(planning_client, auth_headers, seeded) ->
     )
 
 
-async def test_negative_transfer_rejected(planning_client, auth_headers, seeded) -> None:
-    """030/П.2: минус у ПЕРЕНОСА (оси различны) — итог-абсолют, строго положителен."""
-    await _assert_rejected(
-        planning_client,
-        auth_headers,
-        seeded,
-        _body(
-            "qs-x",
-            [_row(request_period="2026-11-01", mass_g="-0.001")],
+async def test_negative_transfer_accepted(
+    planning_client, auth_headers, seeded
+) -> None:
+    """033/П.6: минус у ПЕРЕНОСА (оси различны) — знаковая величина, принимается:
+    −M тождественен обратному переносу X+1 → X (transfer_cell: to +M, from −M)."""
+    response = await planning_client.post(
+        LOAD_URL,
+        headers=auth_headers,
+        json=_body(
+            "qs-negtrf",
+            [_row(request_period="2026-11-01", mass_g="-100.000")],
         ),
-        fragment="строго положительна",
     )
+    assert response.status_code == 200, response.text
+
+    current = await planning_client.get(
+        "/api/v1/fin-plan/declared-inputs/current", headers=auth_headers
+    )
+    items = current.json()["items"]
+    assert len(items) == 1
+    assert items[0]["mass_g"] == "-100.000"
+
+    audit = await planning_client.get(
+        "/api/v1/fin-plan/declared-inputs/audit", headers=auth_headers
+    )
+    entries = audit.json()["items"]
+    assert entries[0]["new_mass_g"] == "-100.000"
 
 
 async def test_zero_transfer_rejected(planning_client, auth_headers, seeded) -> None:
-    """030/П.2: нулевой перенос — не отмена (отмена живёт у корректировки), а пустой
-    итог-абсолют: 422, как у минуса."""
+    """033/П.6: нулевой перенос — пустой итог (отмена живёт у корректировки): 422."""
     await _assert_rejected(
         planning_client,
         auth_headers,
@@ -343,7 +357,7 @@ async def test_zero_transfer_rejected(planning_client, auth_headers, seeded) -> 
             "qs-x",
             [_row(request_period="2026-11-01", mass_g="0.000")],
         ),
-        fragment="строго положительна",
+        fragment="0 запрещён",
     )
 
 

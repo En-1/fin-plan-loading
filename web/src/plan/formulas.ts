@@ -28,6 +28,13 @@ export function fmt(v: number | null | undefined): string {
   return v == null ? "—" : RU.format(v);
 }
 
+/** Клетка переноса к показу со ЗНАКОМ клетки: «−51 681,06» / «+5 000,00»
+ *  (033/П.6). Знак клетки ≠ знак массы: from-месяц получает −M, to-месяц +M —
+ *  отрицательная масса переворачивает клетки (минус = обратный перенос X+1 → X). */
+export function signedG(v: number): string {
+  return (v < 0 ? "−" : "+") + fmt(Math.abs(v));
+}
+
 const RU0 = new Intl.NumberFormat("ru-RU", {
   minimumFractionDigits: 0,
   maximumFractionDigits: 0,
@@ -137,7 +144,8 @@ export interface ManualTransfer {
   group: string;
   from: MonthKey;
   to: MonthKey;
-  /** Итог-абсолют переноса X → X+1 (в X −M, в X+1 +M, конвенция §5). */
+  /** Знаковая масса переноса X → X+1: в X −M, в X+1 +M; минус = обратный
+   *  перенос X+1 → X (033/П.6, конвенция §5). */
   mass: number;
   basis?: string;
   /** Состав ввода «База … ± запуск …» — в комментарии черновика. */
@@ -613,13 +621,14 @@ export function balSignal(b: BalanceMonth): { cls: BalanceSignalCls; label: stri
 
 // ─── Редактор переноса «База ⟲ ± Плановый запуск = итог» (итерация 6) ───────────────────
 
-/** Черновик переноса из редактора: итог-абсолют + состав в комментарии. Итог ≤ 0 — не пишется. */
+/** Черновик переноса из редактора: знаковая масса + состав в комментарии
+ *  (033/П.6: минус = обратный перенос X+1 → X). Итог 0 — не пишется. */
 export function buildTransferDraft(base: number, delta: number): {
   mass: number;
   comp: string;
 } | null {
   const mass = r2(base + delta);
-  if (mass <= 0) return null;
+  if (mass === 0) return null;
   const comp = `База ${fmt(base)} + запуск ${delta >= 0 ? "+" : "−"}${fmt(Math.abs(delta))}`;
   return { mass, comp };
 }

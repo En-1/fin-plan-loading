@@ -117,7 +117,8 @@ class ManualCorrection:
 
 @dataclass(frozen=True, slots=True)
 class ManualTransfer:
-    """Действующий перенос: итог-абсолют (в from −M, в to +M — конвенция §5)."""
+    """Действующий перенос: знаковая масса (в from −M, в to +M; минус = обратный
+    перенос X+1 → X — 033/П.6, конвенция §5)."""
 
     group: str
     from_month: date

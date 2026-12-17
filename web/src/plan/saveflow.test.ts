@@ -236,7 +236,7 @@ test("корректировка = строка с РАВНЫМИ периода
   assert.equal(r.rows[0].newMass, 8500);
 });
 
-test("перенос = пара периодов Р-8 (request_period=X, period=X+1), масса итог-абсолют, состав в комментарии", () => {
+test("перенос = пара периодов Р-8 (request_period=X, period=X+1), знаковая масса, состав в комментарии", () => {
   const d = draftTrf(
     EMPTY_DRAFTS,
     "00005",
@@ -252,12 +252,25 @@ test("перенос = пара периодов Р-8 (request_period=X, period=
   const row = r.payload.rows[0];
   assert.equal(row.request_period, M[1]); // X — исходящий (минус в клетке X)
   assert.equal(row.period, M[2]); // X+1 — приходящий (плюс)
-  assert.equal(row.mass_g, "51000.000"); // итог-абсолют, БЕЗ знака
+  assert.equal(row.mass_g, "51000.000"); // положительный перенос — как есть (знаковая масса)
   assert.equal(row.direction_code, TRANSFER_DIRECTION_CODE); // «Итого» — групповая правка
   assert.equal(row.external_ref, "Недовыпуск цеха, ПДО 14.11 · База 46 681,06 + запуск +5 000,00");
   // предпросмотр: клетка конвенции не вpayload — знаки показывает модаль (−X/+X+1)
   assert.equal(r.rows[0].oldMass, null);
   assert.equal(r.rows[0].newMass, 51000);
+});
+
+test("033/П.6: минус-перенос — знаковая масса в payload, сборка не блокирует", () => {
+  const d = draftTrf(EMPTY_DRAFTS, "00005", M[1], M[2], -12000, "Возврат плана в X, ПДО 18.12");
+  const r = build(d);
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  const row = r.payload.rows[0];
+  assert.equal(row.request_period, M[1]); // X — исходящий; минус разворачивает клетки
+  assert.equal(row.period, M[2]);
+  assert.equal(row.mass_g, "-12000.000"); // ЗНАК: минус = обратный перенос X+1 → X
+  assert.equal(row.direction_code, TRANSFER_DIRECTION_CODE);
+  assert.equal(r.rows[0].newMass, -12000);
 });
 
 test("перенос поверх сохранённого: тот же полный ключ (код направления от сохранённого), «было» из снимка", () => {
@@ -434,7 +447,7 @@ test("основание из шага 2 (basisById) попадает в пач�
   }
 });
 
-test("блокировки сборки: без базиса / без слепка / направление без кода / перенос ≤ 0 / пустая пачка", () => {
+test("блокировки сборки: без базиса / без слепка / направление без кода / перенос 0 / пустая пачка", () => {
   const noBasis = snap({ basis: { selected: null, versions: [] } });
   const resNoBasis = build(draftCorr(EMPTY_DRAFTS, "Розница", "00005", M[2], 1, "осн"), { snapshot: noBasis });
   assert.equal(resNoBasis.ok, false);
@@ -449,7 +462,7 @@ test("блокировки сборки: без базиса / без слепк
   assert.equal(unknown.ok, false);
   if (!unknown.ok) assert.match(unknown.error, /без кода справочника/);
 
-  // перенос с неположительным итогом (страховка конвенции «итог-абсолют > 0»)
+  // перенос с нулевой массой (страховка 033/П.6: 0 запрещён — пустого итога не бывает)
   const trfZero = build(draftTrf(EMPTY_DRAFTS, "00002", M[1], M[2], 0, "осн"));
   assert.equal(trfZero.ok, false);
 

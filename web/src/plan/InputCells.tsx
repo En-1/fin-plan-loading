@@ -6,7 +6,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { fmt, fmtC } from "./formulas";
+import { fmt, fmtC, signedG } from "./formulas";
 import { numToInput, parseNum, type DraftCorrection, type DraftTransfer } from "./drafts";
 import { cellCls } from "./Cells";
 import { JsTip } from "./JsTip";
@@ -230,9 +230,10 @@ export function CorrCell({
 
 // ─── Клетка «Перенос» (таблица выпуска) ─────────────────────────────────────
 
-/** Строка черновика переноса в тултипе маркера: пара, итог, состав. */
+/** Строка черновика переноса в тултипе маркера: пара, клетки со знаком (033/П.6:
+ *  from-месяц −M, to-месяц +M — минус-масса переворачивает клетки). */
 function transferDraftLine(t: DraftTransfer): string {
-  return `${t.from.slice(2)} → ${t.to.slice(2)}: −${fmt(t.mass)} / +${fmt(t.mass)}`;
+  return `${t.from.slice(2)} → ${t.to.slice(2)}: ${signedG(-t.mass)} / ${signedG(t.mass)}`;
 }
 
 export function TrfCell({
@@ -275,9 +276,9 @@ export function TrfCell({
           initial={outDraft?.mass ?? null}
           placeholder="85 000"
           ariaLabel={ariaLabel}
-          tip="Итог переноса из X в X+1: в X минус, в следующем плюс · Enter — черновик · Esc — отмена · двойной клик — редактор «База ± Плановый запуск»"
+          tip="Итог переноса X → X+1 (минус = обратный перенос X+1 → X): в X минус, в следующем плюс · Enter — черновик · Esc — отмена · двойной клик — редактор «База ± Плановый запуск»"
           check={(v) =>
-            v <= 0 ? "Итог переноса должен быть больше 0 (состав «база ± запуск» — ⋯ или двойной клик)" : null
+            v === 0 ? "Итог переноса не может быть 0 (минус — обратный перенос; состав «база ± запуск» — ⋯ или двойной клик)" : null
           }
           onCommit={onCommit}
           onCancel={onCancel}

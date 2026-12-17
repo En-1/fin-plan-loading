@@ -19,7 +19,7 @@ import {
 } from "@mantine/core";
 
 import { getDeclaredAudit, type DeclaredAuditItem } from "../api";
-import { fmt, fmtC, r2 } from "./formulas";
+import { fmt, fmtC, r2, signedG } from "./formulas";
 import { addMonths, monthMeta } from "./months";
 import { numToInput, parseNum } from "./drafts";
 
@@ -327,8 +327,8 @@ export function TransferEditorModal({
       setErrD("Введите число (например +5000 или −5000)");
       return;
     }
-    if (r2(b + d) <= 0) {
-      setErrD("Итог должен быть больше 0 (перенос массы положителен; убрать черновик — маркер ●)");
+    if (r2(b + d) === 0) {
+      setErrD("Итог не может быть 0 (минус — обратный перенос X+1 → X; убрать черновик — маркер ●)");
       return;
     }
     onSubmit(b, d);
@@ -418,10 +418,10 @@ export function TransferEditorModal({
             = Перенос: <b>{mass == null ? "—" : fmt(mass)}</b>
           </span>
           <span>
-            в {meta.fromShort}: <b>−{mass == null ? "—" : fmt(mass)}</b>
+            в {meta.fromShort}: <b>{mass == null ? "—" : signedG(-mass)}</b>
           </span>
           <span>
-            в {meta.toShort}: <b>+{mass == null ? "—" : fmt(mass)}</b>
+            в {meta.toShort}: <b>{mass == null ? "—" : signedG(mass)}</b>
           </span>
         </div>
         {meta.toOutsideWindow && (
@@ -432,8 +432,8 @@ export function TransferEditorModal({
         )}
         <Text size="xs" c="dimmed">
           Быстрый путь — клик по клетке «Перенос» и печать итога сразу (это и есть итог). Этот
-          редактор — когда нужен состав «база ± запуск». В БД пишется итог-абсолют (в{" "}
-          {meta.fromShort} минус, в {meta.toShort} плюс, конвенция ФД §4); состав попадает в
+          редактор — когда нужен состав «база ± запуск». В БД пишется знаковая масса (минус ={" "}
+          обратный перенос {meta.toShort} → {meta.fromShort}, конвенция ФД §4); состав попадает в
           комментарий черновика.
         </Text>
         <Group justify="space-between" gap="sm" style={{ flexWrap: "wrap" }}>
@@ -524,8 +524,8 @@ export function TransferListModal({
   const m = parseNum(mass.trim());
 
   const submit = () => {
-    if (m == null || m <= 0) {
-      setErrM("Введите положительное число");
+    if (m == null || m === 0) {
+      setErrM("Введите число (0 запрещён; минус — обратный перенос X+1 → X)");
       return;
     }
     setErrM(null);
@@ -544,8 +544,8 @@ export function TransferListModal({
       <div className="fp-screen">
       <Stack gap="sm">
         <Text size="sm" c="dimmed">
-          Итог переноса (итог-абсолют) из месяца X в X+1: в X — <b>минус</b>, в X+1 —{" "}
-          <b>плюс</b> (конвенция ФД §4). Быстрый ввод итога — кликом по клетке таблицы;
+          Итог переноса из месяца X в X+1 — знаковая масса: в X −M, в X+1 +M; минус = обратный
+          перенос X+1 → X (конвенция ФД §4). Быстрый ввод итога — кликом по клетке таблицы;
           редактор «База ± Плановый запуск» — кнопкой ⋯; форма — полный список пар. Ключ правки —
           declared-input с двумя периодами (ось Р-8).
         </Text>
@@ -575,11 +575,11 @@ export function TransferListModal({
             <span>
               Итог переноса, г <span style={{ color: "var(--fp-danger)" }}>*</span>{" "}
               <Text size="xs" c="dimmed" span inherit style={{ fontWeight: 400 }}>
-                (положительное число — как в БД, итог-абсолют)
+                (минус — обратный перенос X+1 → X; 0 запрещён)
               </Text>
             </span>
           }
-          placeholder="например, 85 000"
+          placeholder="например, 85 000 или −40 000"
           inputMode="decimal"
           value={mass}
           error={errM}
@@ -610,10 +610,10 @@ export function TransferListModal({
         />
         <div className="fp-prevsign">
           <span>
-            В месяце X: <b>−{m == null || m <= 0 ? "—" : fmt(m)}</b>
+            В месяце X: <b>{m == null || m === 0 ? "—" : signedG(-m)}</b>
           </span>
           <span>
-            В X+1: <b>+{m == null || m <= 0 ? "—" : fmt(m)}</b>
+            В X+1: <b>{m == null || m === 0 ? "—" : signedG(m)}</b>
           </span>
         </div>
         {toOutside && (

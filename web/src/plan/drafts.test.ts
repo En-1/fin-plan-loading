@@ -115,7 +115,7 @@ test("036/П.3: перенос «вернул как было» — чернов
   assert.equal(draftCount(d), 2);
 });
 
-test("Q8: итог-абсолют замещает исходящие черновики из X, приходящие +M не трогает", () => {
+test("Q8: черновик переноса (знаковая масса) замещает исходящие из X, приходящие +M не трогает", () => {
   let d = EMPTY_DRAFTS;
   // исходящий черновик из X(дек) и приходящий в дек из ноя
   d = putTransferDraft(d, { group: "00002", from: M[1], to: M[2], mass: 40000 });
@@ -124,7 +124,7 @@ test("Q8: итог-абсолют замещает исходящие черно
   d = putTransferDraft(d, { group: "00005", from: M[1], to: M[2], mass: 5000 });
   assert.equal(d.transfers.length, 3);
 
-  // новый итог-абсолют X(дек)→X+1: замещает ТОЛЬКО исходящие из X группы 00002
+  // новый итог X(дек)→X+1: замещает ТОЛЬКО исходящие из X группы 00002
   d = putTransferDraft(d, { group: "00002", from: M[1], to: M[2], mass: 51000, comp: "База 0 + запуск +51 000,00" });
   assert.equal(d.transfers.length, 3);
   const dec = d.transfers.filter((t) => t.group === "00002" && t.from === M[1]);

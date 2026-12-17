@@ -67,8 +67,8 @@ class DeclaredRowPayload(BaseModel):
         ...,
         description=(
             "Масса, граммы, 3 знака. Корректировка (period == request_period) —"
-            " аддитивная дельта, знак допустим; перенос — итог-абсолют, строго > 0;"
-            " 0 — отмена"
+            " аддитивная дельта, знак допустим, 0 — отмена; перенос — знаковая"
+            " масса (минус = обратный перенос), 0 запрещён"
         ),
     )
     origin: str = Field(..., max_length=10, description="manual | calculated")

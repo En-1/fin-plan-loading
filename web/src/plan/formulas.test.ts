@@ -382,7 +382,7 @@ test("пример владельца: ⟲ База 46 681,06 + запуск +5 
   );
 });
 
-test("быстрый путь: печать числа = итог (база 0); итог ≤ 0 — не записывается", () => {
+test("быстрый путь: печать числа = итог (база 0); итог 0 — не записывается (033/П.6)", () => {
   const quick = buildTransferDraft(0, 51000);
   assert.ok(quick != null && quick.mass === 51000);
   const withQuick: ManualInputs = {
@@ -394,7 +394,47 @@ test("быстрый путь: печать числа = итог (база 0); 
   };
   // Массовка дек: исходящий t2 −40 000 замещается итогом −51 000
   assert.equal(transferCell("00002", "2026-12", withQuick.transfers), r2(-40000 - 51000));
-  assert.equal(buildTransferDraft(46681.06, -500000), null);
+  // 033/П.6: итог РОВНО 0 не записывается; минус — жив (тест П.6 ниже)
+  assert.equal(buildTransferDraft(46681.06, -46681.06), null);
+});
+
+test("033/П.6: перенос со знаком — минус = обратный перенос X+1 → X, ПВ в обе стороны", () => {
+  // Черновик минуса жив: редактор «База 46 681,06 ± запуск −500 000» = −453 318,94
+  const draft = buildTransferDraft(46681.06, -500000);
+  assert.ok(draft != null && Math.abs(draft.mass + 453318.94) < EPS);
+  assert.equal(draft.comp, `База 46\u00A0681,06 + запуск \u2212500\u00A0000,00`);
+
+  // Клетки переворачиваются: from(X) = ноя получает −mass = +453 318,94;
+  // to(X+1) = дек — mass = −453 318,94 (transferCell: to +M, from −M)
+  const withNeg: ManualInputs = {
+    corrections: [...MANUAL.corrections],
+    transfers: [
+      ...MANUAL.transfers,
+      { group: "00001", from: "2026-11", to: "2026-12", mass: draft.mass, isDraft: true },
+    ],
+  };
+  assert.equal(transferCell("00001", "2026-11", withNeg.transfers), -draft.mass);
+  assert.equal(transferCell("00001", "2026-12", withNeg.transfers), draft.mass);
+
+  // ПВ пересчитывается в обе стороны: ноя +453 318,94, дек −453 318,94
+  const Vneg = computeAll(SCREEN, withNeg, DEF_LOCKS, "2026-12");
+  const g01 = (v: ReturnType<typeof computeAll>) => v.groups.get("00001")!;
+  assert.ok(Math.abs(g01(Vneg)[1].pv - g01(V)[1].pv + draft.mass) < EPS);
+  assert.ok(Math.abs(g01(Vneg)[2].pv - g01(V)[2].pv - draft.mass) < EPS);
+
+  // Тождество: −M из X в X+1 ≡ +M из X+1 в X (обратная пара, масса без знака)
+  const reversed: ManualInputs = {
+    corrections: [...MANUAL.corrections],
+    transfers: [
+      ...MANUAL.transfers,
+      { group: "00001", from: "2026-12", to: "2026-11", mass: -draft.mass, isDraft: true },
+    ],
+  };
+  const Vrev = computeAll(SCREEN, reversed, DEF_LOCKS, "2026-12");
+  assert.equal(transferCell("00001", "2026-11", reversed.transfers), -draft.mass);
+  assert.equal(transferCell("00001", "2026-12", reversed.transfers), draft.mass);
+  assert.ok(Math.abs(g01(Vrev)[1].pv - g01(Vneg)[1].pv) < EPS);
+  assert.ok(Math.abs(g01(Vrev)[2].pv - g01(Vneg)[2].pv) < EPS);
 });
 
 test("стр. 2 (В7/П.6): «Оперативный ФП» = плановый выпуск живого расчёта; ИТОГО — золото", () => {

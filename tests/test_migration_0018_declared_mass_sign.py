@@ -9,6 +9,12 @@
 F8.3; владелец инварианта — головная ревизия, канон 0017). Прежняя ревизия 0013
 пиннится своим тестом исторически: расхождение формулировок 0013↔0018 — НЕ дефект,
 это и есть смена инварианта.
+
+**17.12 (окно 033/П.6): инвариант перенёсся в 0023** — минус-перенос стал
+валиден, головная ревизия теперь 0023; тесты 0018 остались ИСТОРИЧЕСКИМИ
+(фикстура поднимает цепочку до 0018, не до head): после 0018 минус- и
+нулевой перенос действительно отвергались СУБД. Сверка модели с головной
+ревизией — `test_model_literal_matches_head_revision` (модель = 0023).
 """
 from __future__ import annotations
 
@@ -45,6 +51,7 @@ def _load(filename: str) -> ModuleType:
 
 MIGRATION_0013 = _load("0013_declared_inputs.py")
 MIGRATION_0018 = _load("0018_declared_mass_sign.py")
+MIGRATION_0023 = _load("0023_declared_transfer_sign.py")
 
 TARGET = MIGRATION_0018.revision
 PREVIOUS = MIGRATION_0013.revision
@@ -244,11 +251,15 @@ def test_check_literals_compile_under_mssql_dialect() -> None:
 
 
 def test_model_literal_matches_head_revision() -> None:
-    """Владелец инварианта — головная ревизия: литерал модели == литерал 0018."""
+    """Головная ревизия инварианта — 0023 (033/П.6): сверка ушла в её тест; 0018
+    здесь — ИСТОРИЯ: собственный цикл и литерал 0013↔0018 остаются верными,
+    модель 0018-го литерала больше не несёт (констрейнт заменён именем 0023)."""
     model_checks = {
-        check.name: str(check.sqltext)
+        check.name
         for check in DeclaredInputRow.__table_args__
         if isinstance(check, sa.CheckConstraint)
     }
-    assert model_checks[NEW_CHECK_NAME] == MIGRATION_0018.CHECK_CONDITION
+    assert MIGRATION_0018.CHECK_CONSTRAINT_NAME not in model_checks  # снят миграцией 0023
+    assert MIGRATION_0023.CHECK_CONSTRAINT_NAME in model_checks
     assert MIGRATION_0013.CHECK_MASS_NON_NEGATIVE == MIGRATION_0018.CHECK_PREVIOUS
+    assert MIGRATION_0023.CHECK_PREVIOUS == MIGRATION_0018.CHECK_CONDITION

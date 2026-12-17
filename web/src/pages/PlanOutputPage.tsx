@@ -26,7 +26,7 @@ import {
 import { exportPlanExcel } from "../plan/exportExcel";
 import { BalancePanel } from "../plan/BalancePanel";
 import { CmpTable } from "../plan/CmpTable";
-import { buildTransferDraft, correctionValue, fmt, r2, type ManualInputs } from "../plan/formulas";
+import { buildTransferDraft, correctionValue, fmt, r2, signedG, type ManualInputs } from "../plan/formulas";
 import "../plan/screen.css";
 import {
   buildScreenModel,
@@ -635,7 +635,7 @@ export default function PlanOutputPage() {
       savedMass != null && r2(savedMass) === r2(v)
         ? `Итог переноса = сохранённому (${fmt(v)}) — черновик погашен, записи нет`
         : `Черновик переноса (итог): ${model?.groupName.get(key.group) ?? key.group} ` +
-            `${from.slice(2)} → ${to.slice(2)} · ${fmt(v)} г (− в ${monthMeta(from).short}, + в ${monthMeta(to).short})` +
+            `${from.slice(2)} → ${to.slice(2)} · ${fmt(v)} г (${signedG(-v)} в ${monthMeta(from).short}, ${signedG(v)} в ${monthMeta(to).short})` +
             (months.includes(to) ? "" : ` · ${monthMeta(to).short} вне окна`) +
             " · основание — до «Сохранить»",
     );
@@ -726,9 +726,9 @@ export default function PlanOutputPage() {
   };
 
   const submitTrfEditor = (key: TrfKey, base: number, delta: number) => {
-    const t = buildTransferDraft(base, delta); // итог ≤ 0 — не записывается
+    const t = buildTransferDraft(base, delta); // итог 0 — не записывается
     if (!t) {
-      toast("Итог переноса должен быть больше 0 (убрать черновик — маркер ●)");
+      toast("Итог переноса не может быть 0 (минус — обратный перенос; убрать черновик — маркер ●)");
       return;
     }
     const from = months[key.mi];
@@ -763,7 +763,7 @@ export default function PlanOutputPage() {
     );
     setTrfForm(null);
     toast(
-      `Черновик переноса: ${from.slice(2)} → ${to.slice(2)} (−${fmt(mass)} / +${fmt(mass)})`,
+      `Черновик переноса: ${from.slice(2)} → ${to.slice(2)} (${signedG(-mass)} / ${signedG(mass)})`,
     );
   };
 

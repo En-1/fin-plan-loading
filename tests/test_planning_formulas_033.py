@@ -158,6 +158,35 @@ def test_working_brak_three_branches() -> None:
     )
 
 
+def test_working_brak_forecast_rounding_parity() -> None:
+    """REQ-4/REQ-8, must_fix review 033 к.2: округление прогноза — ОДИНОЧНОЕ
+    ``floor(x*100 + 0.5)/100`` от точного произведения Decimal. Это эталон для
+    фронта (``workingBrak``, ``formulas.ts``): там ``r2`` через масштаб 1e-3
+    давал двойное округление — 1.249 × 0.1 → 0.13 вместо 0.12, 12.349 × 0.1 →
+    1.24 вместо 1.23 (экран ≠ запись на 0.01 г). Те же пары — в
+    ``rollupParity33.test.ts``; границы 1.249/12.349 — и в общей фикстуре 033
+    (пары «ТестОкр1»/«ТестОкр2» в dir_calc)."""
+    as_of = date(2026, 12, 1)
+    cases = [
+        ("1.249", "0.1000", "0.12"),  # окно x.xx45…x.xx4999: вниз, не вверх
+        ("12.349", "0.1000", "1.23"),
+        ("200.000", "0.1500", "30.00"),  # круглая пара (замер verify к.1/к.2)
+        ("30.000", "0.1000", "3.00"),
+        ("100.000", "0.1235", "12.35"),  # ставка 4 знака, половинка — вверх
+        ("1000.001", "0.0300", "30.00"),  # 3-й–5-й знаки произведения отбрасываются
+    ]
+    for zap, rate, expected in cases:
+        assert working_brak(as_of, _d(zap), Decimal(0), _d(rate), as_of) == (
+            _d(expected),
+            _d(expected),
+        ), (zap, rate)
+    # Запуска нет (None) — прогноз 0, как прежде (факт решает).
+    assert working_brak(as_of, None, Decimal(0), _d("0.10"), as_of) == (
+        Decimal("0.00"),
+        Decimal("0.00"),
+    )
+
+
 def test_server_rollup_033_fixture() -> None:
     fixture = json.loads(FIXTURE_033.read_text(encoding="utf-8"))
     rollup = compute_rollup(_operands_033(fixture))

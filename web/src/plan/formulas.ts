@@ -287,6 +287,17 @@ export function transferCell(group: string, month: MonthKey, transfers: ManualTr
  * свёртка записи); прогноз — только в месяце as_of (тултип «факт X · прогноз Y»).
  * Закрытость — от месяца as_of СЛЕПКА, не от замков экрана. asOfMonth = null
  * (слепка нет — фикстуры): всё «закрыто» → факт, консервативно.
+ *
+ * Прогноз = фактЗапуск × %АГ считается ЦЕЛОЧИСЛЕННО, без r2 (review 033 к.2,
+ * must_fix): r2 — двойное округление через масштаб 1e-3, спроектированное для
+ * АДДИТИВНЫХ формул с массами ≤ 3 знаков; произведение «запуск (3 зн.) × доля
+ * (4 зн., Numeric(6,4))» имеет до 7 знаков, и в окне x.xx45…x.xx4999 r2 округлял
+ * вверх, а сервер (formulas.py r2 = одиночное floor(x·100 + 0.5)) — вниз:
+ * 1.249 × 0.1 → фронт 0.13 против 0.12 сервера (экран ≠ запись на 0.01 г).
+ * Здесь Zi = round(zap·1e3), Ri = round(rate·1e4), P = Zi·Ri (масштаб 1e-7),
+ * floor((P + 50000) / 1e5) / 100 = точное floor(x·100 + 0.5)/100 (P < 2^53 для
+ * масс до ~900 т; эталон — tests/test_planning_formulas_033.py и фикстура 033).
+ * dir_calc идёт через ту же функцию — паритет держится в обоих разрезах.
  */
 export function workingBrak(
   month: MonthKey,
@@ -297,7 +308,10 @@ export function workingBrak(
 ): { brak: number; forecast: number | null } {
   if (asOfMonth == null || month < asOfMonth) return { brak: r2(brak ?? 0), forecast: null };
   if (month === asOfMonth) {
-    const forecast = r2((zap ?? 0) * rate);
+    const zapInt = Math.round((zap ?? 0) * 1000);
+    const rateInt = Math.round(rate * 10000);
+    const product = zapInt * rateInt; // zap × rate в масштабе 1e-7
+    const forecast = Math.floor((product + 50000) / 100000) / 100;
     return { brak: Math.max(r2(brak ?? 0), forecast), forecast };
   }
   return { brak: 0, forecast: null };

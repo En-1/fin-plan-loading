@@ -146,6 +146,30 @@ test("workingBrak: три ветви месяца от as_of слепка (033/R
   assert.deepEqual(workingBrak("2027-01-01", 99, 9, 0.1, null), { brak: 9, forecast: null });
 });
 
+test("workingBrak: округление прогноза = серверу, без двойного округления (review 033 к.2, must_fix)", () => {
+  // Произведение «запуск (3 зн.) × доля (4 зн.)» имеет до 7 знаков и аддитивным
+  // не является: r2 через масштаб 1e-3 округлял вверх в окне x.xx45…x.xx4999,
+  // сервер (formulas.py r2 = одиночное floor(x·100 + 0.5)) — вниз: экран ≠
+  // запись на 0.01 г. Эталон — tests/test_planning_formulas_033.py (тот же
+  // набор пар) и общая фикстура 033 (пары «ТестОкр1»/«ТестОкр2» в dir_calc).
+  const asOf = "2026-12-01";
+  const pairs: Array<[zap: number, rate: number, expected: number]> = [
+    [1.249, 0.1, 0.12], // фронтовый r2 давал 0.13
+    [12.349, 0.1, 1.23], // фронтовый r2 давал 1.24
+    [200, 0.15, 30], // круглая пара (замер verify к.1/к.2)
+    [30, 0.1, 3],
+    [100, 0.1235, 12.35], // ставка 4 знака, половинка — вверх
+    [1000.001, 0.03, 30], // 3-й–5-й знаки произведения отбрасываются
+  ];
+  for (const [zap, rate, expected] of pairs) {
+    const w = workingBrak(asOf, zap, 0, rate, asOf);
+    assert.equal(w.forecast, expected, `forecast zap=${zap} rate=${rate}`);
+    assert.equal(w.brak, expected, `brak zap=${zap} rate=${rate}`);
+  }
+  // Запуска нет (null) — прогноз 0, как прежде (факт решает).
+  assert.deepEqual(workingBrak(asOf, null, 0, 0.1, asOf), { brak: 0, forecast: 0 });
+});
+
 test("computeAll: группы — ПВ по рабочему браку, состав тултипа (033/REQ-4)", () => {
   const vitrine = computeAll(screenInput33(), manualInputs33(), fixture33.locks, fixture33.ost_assign);
   for (const expected of fixture33.expected.groups) {

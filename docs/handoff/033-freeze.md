@@ -5,27 +5,60 @@
   исполнение волной делегатов: 0a42ae1 — П.1+П.4, 38beee4 — П.2-сервер,
   e410f83 — П.2+П.5-фронт, 1024a26 — П.3, c4ab72f — П.6, ca8c056 — П.7;
   этот заход — узкий мандат «довести до фиксации»: полный прогон и заморозка,
-  код не менялся.)
-ФАЗА: реализация, завершена (код шести коммитов выше; бриф-дополнения —
+  код не менялся. Гейты круга 1 — docs-only на ca8c056: verify PASS bafbebf,
+  review FAIL 5a81579 (docs/gates/033-review.md).
+  ВОЛНА ПРАВОК после review к.1 — этим заходом: бриф дополнён ДО кода (внутри
+  a3f95ff), код+тесты ОДНИМ код-коммитом a3f95ff, заморозка+бэклог — docs-коммитом
+  следом.)
+ФАЗА: реализация завершена (код шести коммитов выше; бриф-дополнения —
   dae1ec2 (REQ-7е) и дополнение REQ-6 в c4ab72f, оба ДО кода по правилу
-  «бриф раньше кода»; прогон и заморозка — этим коммитом.)
-SHA: ca8c056 (последний КОД-коммит фичи; диапазон инкремента —
-     13fbb78..ca8c056 — РОВНО семь коммитов: 0a42ae1, 38beee4, e410f83,
-     dae1ec2 (docs-only: бриф), 1024a26, c4ab72f, ca8c056, посторонних
-     коммитов в диапазоне нет; заморозка — восьмой коммит окна, docs-only,
-     код не трогает. Все прогоны ниже — на ca8c056, дерево кода после него
-     не менялось.)
-ТЕСТЫ: .venv/Scripts/python -m pytest -q -> 1106 passed / 0 failed / 0 skipped /
-  11 deselected (379.90s)
-  .venv/Scripts/python -m ruff check src tests -> All checks passed!
-  cd web; npm test -> 151 pass / 0 fail
-  cd web; npm run build -> чист (tsc --noEmit + vite build, 23.99s)
-  node specs/023-e2-design/design/smoke.js -> ok: 697 / fail: 0 — PASS
-    (selfTest-блоки — состав 036 без изменений: слой данных прототипа
-    инкрементом не тронут, шагов 033 не добавлялось — см. ОТСТУПЛЕНИЯ, п.3)
-  node specs/023-e2-design/design/ui-check.js -> 63 steps / fails: 0
+  «бриф раньше кода»; прогон и заморозка — 1d78364) → гейты круга 1 (verify
+  PASS bafbebf, review FAIL 5a81579) → волна правок после review к.1 (a3f95ff:
+  must_fix + should_fix ×2 + nit + deferred в бэклог) → повторные гейты: verify
+  (правка [Δ] — ответ release_plan и write-payload справочника), затем review
+  круг 2.
+SHA: a3f95ff (последний КОД-коммит фичи — волна правок review к.1; диапазон
+     инкремента — 13fbb78..a3f95ff — ВОСЕМЬ коммитов: 0a42ae1, 38beee4, e410f83,
+     dae1ec2 (docs-only: бриф), 1024a26, c4ab72f, ca8c056, a3f95ff; между
+     ca8c056 и a3f95ff — три docs-only (1d78364 заморозка, bafbebf verify,
+     5a81579 review), посторонних коммитов в диапазоне нет. Прогоны ниже —
+     на рабочем дереве = a3f95ff.)
+ТЕСТЫ (волна правок, дерево = a3f95ff, Linux):
+  .venv/bin/python -m pytest -q -> 1114 passed / 0 failed / 0 skipped /
+  11 deselected (1275.19s = 21:15; хост под нагрузкой — load ~7 на 4 ядрах)
+  .venv/bin/python -m ruff check src tests -> All checks passed!
+  cd web; npm test -> НЕ ПРОГНАН в этом заходе: запуск npm в среде исполнителя
+  заблокирован согласием (код не выполнялся). Ожидание 153 = 151 + 2 (состав —
+  ниже); ДО повторных гейтов ПРОГНАТЬ, число — в вердикт verify.
+  cd web; npm run build -> НЕ ПРОГНАН (та же причина). web/ менялся: api.ts,
+  model.ts, mock.ts, drafts.ts; правки чисты по LSP-диагностике, но tsc их не
+  видел (тесты tsc не проверяет) — ПРОГНАТЬ до гейтов.
+  node specs/023-e2-design/design/smoke.js -> ok: 697 / fail: 0 — PASS (без прироста)
+  node specs/023-e2-design/design/ui-check.js -> 63 steps / fails: 0 (без прироста)
+  Прогоны круга 1 (на ca8c056 — код a3f95ff минус волна): pytest 1106, npm 151,
+  build чист — docs/gates/033-verify.md; смоук/ui-check тут совпали с ними.
 SKIP: 0; deselect 11 — маркер slow, состав неизменен с 029 (живая БД не поднимается).
-СОСТАВ ЧИСЛА: pytest 1106 = 1083 (база 036) + 23 новых, 0 удалено:
+СОСТАВ ЧИСЛА (волна правок, прирост к 1106): pytest 1114 = 1106 + 8, 0 удалено:
+  test_dictionaries.py +5 — REQ-3 (test_scrap_rate_invalid_value_returns_422,
+  параметризация «abc»/−0.1/1.5/5 → 422: не-число и выход за 0..1 на проводе;
+  test_scrap_rate_bounds_accepted_and_bad_update_keeps_row: границы 0/1
+  включительные, строка «0.05» с формы принята, неверный PUT → 422 и строка цела);
+  test_plan_versions.py +3 — REQ-2 (блок basis_repro в ОТВЕТЕ release_plan:
+  A — файловый базис 100 без заголовка версии → ВЭД 260/200, Розница 0/10;
+  B — версия с declared-входами после согласования → ВЭД 245/185, до
+  согласования дефолт — файловый 100 с числами A; C — строки слепка скрыты
+  очисткой → блок null, снимок жив 200);
+  ПЕРЕПИСАНЫ НА МЕСТЕ, счёт не меняют: test_plan_versions.py —
+  test_scrap_rate_feeds_working_brak_and_absence_is_zero (+сверка scrap_rates
+  на проводе: {} без записи; с записью — строка Decimal = 0.15).
+  npm (НЕ прогнан; ожидание 153 = 151 + 2): model.test.ts +1 — scrap_rates
+  снимка → scrapRates расчёта (buildScreenModel + computeAll: brak 30 =
+  max(20; 200 × 0.15), brakForecast 30 ≠ 0, zmb 170; без ставки 20/0/180),
+  фикстура snap() получила scrap_rates; drafts.test.ts +1 — parseNum
+  U+2212/U+2013 как минус; ПЕРЕПИСАНЫ НА МЕСТЕ: drafts.test.ts — тест parseNum
+  (U+2212 прежде null → −12000.5).
+  Состав круга 1 (без изменений):
+СОСТАВ ЧИСЛА КРУГА 1: pytest 1106 = 1083 (база 036) + 23 новых, 0 удалено:
   test_planning_formulas_033.py (НОВЫЙ, П.1+П.4) +2 — test_working_brak_
   three_branches (REQ-4: закрытый = факт / месяц as_of = max(факт,
   фактЗапуск × %) / будущий = 0 / ставки нет = 0% / слепка нет — факт) и
@@ -70,7 +103,13 @@ SKIP: 0; deselect 11 — маркер slow, состав неизменен с 0
   метки «vNN» без ⬤ — REQ-7б), drafts 1 (комментарии).
   смоук 697 и ui-check 63 — БЕЗ прироста (= база 036): prototype.html /
   smoke.js / ui-check.js инкрементом не тронуты (см. ОТСТУПЛЕНИЯ, п.3).
-СОСТАВ КОММИТА: 0a42ae1 (П.1+П.4): src/app/planning/{formulas.py,
+СОСТАВ КОММИТА (волна правок): a3f95ff — docs/task-specs/033-report-pack-ux-wave.
+  task-spec.md (дополнение ДО кода), src/app/routers/{planning_screen.py,
+  dictionaries.py}, src/app/dictionaries_meta.py, tests/{test_dictionaries.py,
+  test_plan_versions.py}, web/src/api.ts, web/src/plan/{model.ts, mock.ts,
+  drafts.ts, model.test.ts, drafts.test.ts} — 12 файлов, +297/−9; docs-коммит
+  следом — эта заморозка + docs/backlog.md (D1).
+СОСТАВ КОММИТА КРУГА 1: 0a42ae1 (П.1+П.4): src/app/planning/{formulas.py,
   screen_version.py}, tests/golden/screen_rollup_033_fixture.json (НОВАЯ),
   tests/{test_planning_formulas_033.py (НОВЫЙ), test_plan_versions.py},
   web/src/plan/{formulas.ts, model.ts, OrdersTable.tsx, OutputTable.tsx,
@@ -155,25 +194,69 @@ SKIP: 0; deselect 11 — маркер slow, состав неизменен с 0
   Excel: «Расч. выпуск»/«Δвып»/«Δзак» (лист «Заказы», итог направления за
   пересечение, rv = releaseOutput, Δ от basis_repro) и «Изм ПВ» (лист
   «Выпуск», pvChange); без базиса/воспроизведения — клетки не заполняются.
-  П.8 (этот коммит) — полный прогон (числа выше), заморозка.
-НЕ СДЕЛАНО: гейты verify + review по маршруту брифа НЕ прогонялись — мандат
-  этого захода «довести до фиксации» (как 036): вердикты пишет следующее
-  окно, заморозка — их вход. MR открывает оператор. Строка роадмапа Э2-3
-  (статус окна 033) не обновлялась — вне мандата (обновляет следующее окно
-  вместе с гейтами, по прецеденту 036).
+  П.8 (1d78364) — полный прогон круга 1 (числа выше), заморозка.
+  Волна правок после review круга 1 (a3f95ff; вердикт docs/gates/033-review.md;
+  бриф дополнён ДО кода — docs/task-specs/033-report-pack-ux-wave.task-spec.md:167):
+  M1 must_fix — ставки «% брака» доходят до фронта («экран = запись»):
+  src/app/routers/planning_screen.py:113 (импорт ScrapRate), :954 (чтение
+  справочника ЦЕЛИКОМ — тот же источник, что load_operands), :996 (поле
+  «scrap_rates» ответа release_plan: код группы → строка Decimal);
+  web/src/api.ts:593 (тип ReleasePlanSnapshot.scrap_rates);
+  web/src/plan/model.ts:331 (scrapRates из снимка — прежде жёстко {});
+  web/src/plan/mock.ts:401 (scrap_rates: {}); тест
+  web/src/plan/model.test.ts:265 (buildScreenModel + computeAll со ставкой:
+  brak = max(факт 20; 200 × 0.15) = 30, brakForecast 30 ≠ 0, zmb 170; без
+  ставки — 20/0/180); серверная сверка поля на проводе —
+  tests/test_plan_versions.py:487 ({} без записи) и :506 (строка = 0.15).
+  Гард роутера не тронут.
+  S1 should_fix — валидация поля number справочников:
+  src/app/routers/dictionaries.py:38 (_clean_number: Decimal(str(value)),
+  не-число/NaN/∞ → 422, границы → 422) и :108 (ветка number в _clean_payload —
+  и создание, и правка); src/app/dictionaries_meta.py:34 (DictField.min_value/
+  max_value) и :135-136 (rate — 0..1, help дополнен); тесты
+  tests/test_dictionaries.py:205 (параметризация «abc»/−0.1/1.5/5 → 422),
+  :218 (границы 0/1 включительные, неверный PUT → 422, строка цела).
+  S2 should_fix — серверный тест блока basis_repro в ОТВЕТЕ release_plan
+  (исходник — замер verify вне репо, адаптирован под фикстуры tests/conftest.py):
+  tests/test_plan_versions.py:538 (A — файловый базис без заголовка версии:
+  ВЭД 260/200, Розница 0/10), :549 (B — версия с declared-входами после
+  согласования: 245/185; до согласования — числа A), :584 (C — строки слепка
+  скрыты очисткой → блок null, снимок жив); ручной расчёт — :511-522.
+  N1 nit — web/src/plan/drafts.ts:21-23 (parseNum: U+2212/U+2013 → минус);
+  тест web/src/plan/drafts.test.ts:52 (плюс правка на месте :39).
+  D1 deferred (F21, вне мандата) — docs/backlog.md, «С измеренным эффектом»:
+  basis_repro_sums делает второй load_operands на каждый GET release_plan;
+  замер latency release_plan с basis_repro.
+НЕ СДЕЛАНО: повторные гейты после волны (verify → review круг 2) НЕ прогонялись
+— их пишет следующее окно, эта заморозка — их вход. cd web; npm test и
+npm run build на a3f95ff НЕ прогнаны (запуск npm в среде исполнителя заблокирован
+согласием — код не выполнялся, повтор и обход запрещены) — прогнать ДО повторных
+гейтов, числа — в вердикт verify. Nit review №2 (pvChangeTotal — дубль «Итого»
+«Изм ПВ» в OutputTable/exportExcel) и №3 (specs/019 литерал CHECK — исторические,
+не править, упомянуть в MR) вне мандата волны — не делались. MR открывает
+оператор. Строка роадмапа Э2-3 (статус окна 033) не обновлялась — вне мандата
+(обновляет следующее окно вместе с гейтами, по прецеденту 036).
 ОТЛОЖЕНО: ничего из мандата; в брифе «не входит» и не делались: known-edge
   client_ref (months/ost_assign), should №2 review-035, should/nit
   review-036 — docs/backlog.md, следующее плановое окно правок.
-ОТКРЫТО: (1) сквозного серверного теста блока basis_repro в ОТВЕТЕ
-  release_plan (базис с declared-входами → pv/pn) нет: серверный порт покрыт
-  функциями release_output/release_orders на общей фикстуре, проводка
-  роутера — degradation-веткой; зона внимания verify-гейта. (2) ui-check
-  шаги REQ-5/REQ-7 не добавлялись — см. ОТСТУПЛЕНИЯ, п.3. Untracked out/ —
-  рабочие артефакты (вывод прогонов 033), в коммиты не входит.
-ДАЛЬШЕ: гейты /speckit-verify + /speckit-review по брифу 033 (GLM-5.3, high —
-  числа/формулы/golden; бриф: docs/task-specs/033-report-pack-ux-wave.
-  task-spec.md). Вход — ЭТА заморозка на ca8c056; диф инкремента —
-  13fbb78..ca8c056 (семь коммитов). МИГРАЦИИ 0022 (справочник % брака, сид
+ОТКРЫТО: (1) ЗАКРЫТО волной правок (a3f95ff): сквозной серверный тест блока
+basis_repro в ОТВЕТЕ release_plan (базис с declared-входами → pv/pn) — три
+сценария A/B/C, tests/test_plan_versions.py:538/:549/:584. (2) ui-check шаги
+REQ-5/REQ-7 не добавлялись — см. ОТСТУПЛЕНИЯ, п.3. (3) npm test / npm run build
+на a3f95ff НЕ прогнаны (среда исполнителя) — прогнать до повторных гейтов;
+ожидание npm 153 = 151 + 2, build чист. (4) Живой взгляд владельца — тултип
+брака в месяце as_of со ставкой в справочнике: must_fix закрыт юнит- (фронт)
+и серверным тестом (поле на проводе), на живом экране не смотрелся.
+Untracked out/ — рабочие артефакты (вывод прогонов 033), в коммиты не входит.
+ДАЛЬШЕ: сначала прогнать cd web; npm test && npm run build на a3f95ff (ОТКРЫТО (3);
+числа — в вердикт verify), затем ПОВТОРНЫЙ /speckit-verify ([Δ]: ответ
+release_plan получил scrap_rates, write-payload справочника — number
+валидируется; для verify обязателен замер «экран = запись» на живом снимке со
+ставкой — паритет-тесты кормят computeAll ставками фикстуры напрямую, находка
+review к.1) → review круг 2 (предел — три прогона, это второй). Бриф:
+docs/task-specs/033-report-pack-ux-wave.task-spec.md (дополнение волны — :167).
+Вход — ЭТА заморозка на a3f95ff; диф инкремента — 13fbb78..a3f95ff (восемь
+коммитов + три docs-only). МИГРАЦИИ 0022 (справочник % брака, сид
   пуст) + 0023 (знак переноса): накат на КОПИИ app_fin_plan_db и деплой —
   ЧЕЛОВЕК (SQLite ≠ MS SQL — миграционные тесты на диалекте mssql); MR
   открывает оператор. Зона внимания — бриф, раздел «Риск»: формулы/golden
@@ -200,10 +283,18 @@ SKIP: 0; deselect 11 — маркер slow, состав неизменен с 0
   (бриф предписывал уточнить). (5) REQ-3, мелочи: имя модели dict_scrap_rate
   (бриф допускал dict_plan_scrap_rate «по конвенции»); значение — ДОЛЯ
   (0.05 = 5%, не проценты) под Numeric(6,4); downgrade-защита 0022 — защита
-  ДАННЫХ, а не FK (обратных ссылок на таблицу нет). Расхождений
+  ДАННЫХ, а не FK (обратных ссылок на таблицу нет). (6) Волна правок (a3f95ff):
+  бриф дополнён ДО кода — scrap_rates в ответе release_plan и границы min/max
+  поля справочника в брифе не описывались (task-spec.md:167). Расхождений
   документ↔код сверх перечисленных не найдено: карта кода брифа описывала
   ВХОД окна (строки сместились после правок — не расхождение).
-ГРАБЛИ: полный pytest ~6 мин — вывод в файл и хвостить (Out-File + tail,
+ГРАБЛИ: в среде делегата PYTHONPATH подкладывает site-packages чужого Python
+  поверх .venv (ImportError pydantic_core при `-m pytest`) — запускать
+  `env -u PYTHONPATH .venv/bin/python -m pytest`; полный pytest на этом хосте
+  под нагрузкой — 21 мин при load ~7 на 4 ядрах.
+  Запуск `npm test`/`npm run build` из среды делегата может требовать согласия
+  и блокироваться — web-прогоны планировать на сторону, где есть terminal.
+  Полный pytest ~6 мин — вывод в файл и хвостить (Out-File + tail,
   иначе теряется с таймаутом команды). Справочник % брака — ДОЛЯ (0.05 =
   5%), не проценты: при живой приёмке проверять ввод (экран строится по
   /meta, свой фронт не писался). Смоук/ui-check — слой ПРОТОТИПА (023):

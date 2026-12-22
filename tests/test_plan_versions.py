@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.capture.models import GRAIN_DETAIL, GRAIN_SUMMARY
 from db.models import (
+    CaptureBatch,
     CaptureRow,
     DeclaredInputRow,
     LoadBatch,
@@ -479,6 +480,11 @@ async def test_scrap_rate_feeds_working_brak_and_absence_is_zero(
     )
     assert without == EXPECTED_OUTPUT
     assert balances_without == EXPECTED_BALANCES
+    # Снимок экрана несёт тот же справочник, что load_operands (review к.1,
+    # must_fix: ставки не доходили до фронта — «экран = запись»): пуст — {}.
+    screen = await planning_client.get(VITRINE_URL, headers=auth_headers)
+    assert screen.status_code == 200, screen.text
+    assert screen.json()["scrap_rates"] == {}
 
     async with planning_sessionmaker() as session:
         session.add(ScrapRate(analytic_group_code="00001", rate=Decimal("0.15")))
@@ -494,6 +500,106 @@ async def test_scrap_rate_feeds_working_brak_and_absence_is_zero(
         ("2027-01-01", "00001"): ("-50.00", "175.00", "-225.00"),
         ("2027-02-01", "00001"): ("-10.00", "-110.00", "100.00"),
     }
+    # В снимке — код группы → строка Decimal (фронт читает Number(rate)).
+    screen = await planning_client.get(VITRINE_URL, headers=auth_headers)
+    assert screen.status_code == 200, screen.text
+    rate_on_wire = screen.json()["scrap_rates"]["00001"]
+    assert isinstance(rate_on_wire, str)
+    assert Decimal(rate_on_wire) == Decimal("0.15")
+
+
+# --- 033/REQ-2: блок basis_repro в ответе release_plan (review к.1, should_fix №2) ---
+#
+# Ручной расчёт воспроизведения для мира (as_of слепка 2027-01-15; канонические
+# замки воспроизведения — открыт только 2027-02; справочника % брака в мире нет):
+#   строки ВЭД/00001: ПланНовый = [100, 50, 50]
+#     (ЕщеЗаяв(02) = ПП(01) + ПП(02) − ЗУ(01) − ЗУ(02) = 60 + 40 − 50 − 0 = 50);
+#   направление ВЭД: дек (0 − 0 + 30 + 0) = 30, янв (200 − 20 + 0 + 0) = 180,
+#     фев (0 − 0 + 0 + 50) = 50 → «Расч. выпуск» 260; Σ ПланНовый 200;
+#   Розница: ПланНовый = [10, 0, 0] → Σ 10; «Расч. выпуск» 0.
+# С корректировкой −15 в феврале (открытый месяц канона): ЕщеЗаяв(02) = 35 →
+# ВЭД 245 / 185. Переносы в «Расч. выпуск» не входят (REQ-1).
+
+REPRO_WINDOW = {"start": "2026-12-01", "horizon": 3}
+REPRO_FILE_BASIS = {"ВЭД": ("260.00", "200.00"), "Розница": ("0.00", "10.00")}
+REPRO_VERSION_BASIS = {"ВЭД": ("245.00", "185.00"), "Розница": ("0.00", "10.00")}
+
+
+async def _release_plan(client, headers) -> dict:
+    response = await client.get(VITRINE_URL, params=REPRO_WINDOW, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _repro_as_dict(block) -> dict[str, tuple[str, str]]:
+    return {row["direction_code"]: (row["pv"], row["pn"]) for row in (block or [])}
+
+
+async def test_basis_repro_file_basis_without_version_header(
+    world, planning_client, auth_headers
+) -> None:
+    """A. Файловый базис 100 (заголовка версии нет): воспроизведение — от слепка
+    базиса БЕЗ declared-входов; «план прошлый» воспроизведения — его собственные
+    строки (файл и есть план)."""
+    body = await _release_plan(planning_client, auth_headers)
+    assert body["basis"]["selected"]["load_batch_id"] == 100
+    assert _repro_as_dict(body["basis_repro"]) == REPRO_FILE_BASIS
+
+
+async def test_basis_repro_version_with_declared_inputs_after_approve(
+    world, planning_client, auth_headers
+) -> None:
+    """B. Согласованная версия с declared-входами становится базисом (035/П.1):
+    воспроизведение читает ЕЁ входы — корректировка −15 в феврале меняет
+    ЕщеЗаяв(02) 50 → 35. До согласования дефолт — файловый базис 100: входы
+    версии — не входы его базиса, числа как в A."""
+    neg_batch = await _declare(
+        planning_client, auth_headers, "pv-repro-neg",
+        [_declared_row(
+            world["capture_id"], period="2027-02-01", request_period="2027-02-01",
+            mass_g="-15.000", external_ref="тест 033: воспроизведение базиса",
+        )],
+    )
+    created = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers,
+        json=_body(world, client_ref="pv-repro-v1",
+                   declared_batch_ids=[world["corr_batch"], world["trf_batch"], neg_batch]),
+    )
+    assert created.status_code == 200, created.text
+    version_id = created.json()["version_id"]
+
+    body = await _release_plan(planning_client, auth_headers)
+    assert body["basis"]["selected"]["load_batch_id"] == 100
+    assert _repro_as_dict(body["basis_repro"]) == REPRO_FILE_BASIS
+
+    approved = await planning_client.post(
+        f"{VERSIONS_URL}/{version_id}/approve", headers=auth_headers
+    )
+    assert approved.status_code == 200, approved.text
+    body = await _release_plan(planning_client, auth_headers)
+    assert body["basis"]["selected"]["load_batch_id"] != 100
+    assert _repro_as_dict(body["basis_repro"]) == REPRO_VERSION_BASIS
+
+
+async def test_basis_repro_degrades_to_null_when_basis_operands_dead(
+    world, planning_client, auth_headers, planning_sessionmaker
+) -> None:
+    """C. Деградация: строки слепка базиса скрыты очисткой → операнд мёртв
+    (`load_capture` отклоняет по rows_purged_at), блок null, а снимок жив:
+    200, слепок и плановые строки базиса на месте, Δ на экране — «—»."""
+    async with planning_sessionmaker() as session:
+        batch = (
+            await session.execute(
+                select(CaptureBatch).where(CaptureBatch.capture_id == world["capture_id"])
+            )
+        ).scalar_one()
+        batch.rows_purged_at = datetime(2027, 2, 1, 0, 0)
+        await session.commit()
+
+    body = await _release_plan(planning_client, auth_headers)
+    assert body["snapshot"]["capture_id"] == world["capture_id"]
+    assert body["basis_plan"], "базис жив — блок обязан был попытаться собраться"
+    assert body["basis_repro"] is None
 
 
 # --- идемпотентность и конфликт --------------------------------------------------------

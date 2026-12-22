@@ -324,9 +324,13 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
       groups: groupInputs,
       gold: goldGroups,
       dirGroups,
-      // 033/REQ-3: справочник «% планового брака» (П.3: блок снимка); до него —
-      // пусто, отсутствие записи = 0% (NULL-политика).
-      scrapRates: {},
+      // 033/REQ-3: справочник «% планового брака» — из снимка (review к.1:
+      // прежде было жёстко {} — ставки не доходили до экрана). Код группы →
+      // число; отсутствие записи = 0% (NULL-политика). Тот же справочник,
+      // что читает load_operands сервера, — «экран = запись».
+      scrapRates: Object.fromEntries(
+        Object.entries(snapshot.scrap_rates).map(([code, rate]) => [code, Number(rate)]),
+      ),
       asOfMonth,
     },
     savedManual,

@@ -14,10 +14,13 @@ import { r2, type ManualInputs } from "./formulas.ts";
 
 // ─── Разбор числа инлайн-ввода (порт parseNum прототипа) ────────────────────
 
-/** «−12 000,5» → −12000.5; не-число и переполнение → null — правка не выходит. */
+/** «−12 000,5» → −12000.5; не-число и переполнение → null — правка не выходит.
+ *  Типографский минус (U+2212) и тире (U+2013) читаются как минус: плейсхолдеры и
+ *  тултипы печатают U+2212 («…или −40 000»), скопированный символ не должен
+ *  давать «Введите число» (review 033, nit). */
 export function parseNum(s: string): number | null {
   if (!s) return null;
-  const t = s.replace(/\s/g, "").replace(",", ".");
+  const t = s.replace(/[−–]/g, "-").replace(/\s/g, "").replace(",", ".");
   if (!/^-?\d+(\.\d+)?$/.test(t)) return null;
   const v = Number.parseFloat(t);
   if (!Number.isFinite(v) || Math.abs(v) > 1e9) return null;

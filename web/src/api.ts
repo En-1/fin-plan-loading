@@ -587,6 +587,10 @@ export interface ReleasePlanSnapshot {
   annual_batches: PlanBatchInfo[];
   directions: DirectionRef[];
   groups: GroupRef[];
+  /** 033/REQ-3+REQ-4: справочник «% планового брака» — код группы → ДОЛЯ строкой
+   *  в масштабе колонки («0.0500» = 5%), весь справочник (тот же источник, что
+   *  load_operands сервера: экран = запись). Отсутствие кода = 0%. */
+  scrap_rates: Record<string, string>;
   facts: FactItem[];
   declared_current: DeclaredCorrectionItem[];
   transfers: DeclaredTransferItem[];

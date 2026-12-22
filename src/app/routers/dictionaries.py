@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -21,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import CurrentUser, RequiredUser
-from app.dictionaries_meta import DICT_REGISTRY, DictSpec, meta_payload
+from app.dictionaries_meta import DICT_REGISTRY, DictField, DictSpec, meta_payload
 from db.session import get_session
 
 router = APIRouter()
@@ -32,6 +33,34 @@ def _spec(name: str) -> DictSpec:
     if spec is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Справочник '{name}' не найден")
     return spec
+
+
+def _clean_number(spec_field: DictField, value: Any) -> Decimal:
+    """Число поля на проводе: Decimal(str(value)) — без двоичной погрешности
+    float. Не-число, NaN/∞ и выход за границы поля → 422: иначе MS SQL отвечает
+    500, а доля 5 вместо 0.05 уводит плановый выпуск в минус (033/REQ-3,
+    review к.1)."""
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        number = None
+    if number is None or not number.is_finite():
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"Поле '{spec_field.label_ru}': ожидается число, получено {value!r}",
+        )
+    low, high = spec_field.min_value, spec_field.max_value
+    if (low is not None and number < low) or (high is not None and number > high):
+        bounds = " ".join(
+            part
+            for part in (f"от {low}" if low is not None else "", f"до {high}" if high is not None else "")
+            if part
+        )
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"Поле '{spec_field.label_ru}': допустимо {bounds}",
+        )
+    return number
 
 
 def _serialize(spec: DictSpec, row: Any) -> dict[str, Any]:
@@ -73,6 +102,10 @@ def _clean_payload(spec: DictSpec, payload: dict[str, Any], *, partial: bool) ->
             value = None
         elif spec_field.type == "boolean":
             value = bool(value)
+        elif spec_field.type == "number":
+            # 033/REQ-3 (review к.1): число проверяется на проводе — не-число и
+            # выход за границы поля → 422; в модель уходит Decimal.
+            value = _clean_number(spec_field, value)
         elif spec_field.type == "select":
             allowed = {o.value for o in spec_field.options}
             if str(value) not in allowed:

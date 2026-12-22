@@ -15,10 +15,12 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import type { FactItem, PlanRowItem, ReleasePlanSnapshot } from "../api.ts";
-import { r2 } from "./formulas.ts";
+import { r2, computeAll, type ManualInputs } from "./formulas.ts";
 import { buildScreenModel, HIDDEN_GROUPS, OST_DIRECTIONS } from "./model.ts";
 
 // ─── Фикстуры ─────────────────────────────────────────────────────────────────
+
+const NO_MANUAL: ManualInputs = { corrections: [], transfers: [] };
 
 const f = (
   direction: string,
@@ -39,6 +41,7 @@ function snap(facts: FactItem[], extra?: {
   window?: string[];
   annual?: PlanRowItem[];
   basisPlan?: PlanRowItem[];
+  scrapRates?: Record<string, string>;
 }): ReleasePlanSnapshot {
   return {
     snapshot: { capture_id: 57, as_of: "2026-12-08T18:00:00", row_count: facts.length, grain: "direction|group|period|source" },
@@ -55,6 +58,7 @@ function snap(facts: FactItem[], extra?: {
       { code: "00001", name: "Бриллианты", metal: "Золото" },
       { code: "00005", name: "Цепи", metal: "Золото" },
     ],
+    scrap_rates: extra?.scrapRates ?? {},
     facts,
     declared_current: [],
     transfers: [],
@@ -254,4 +258,34 @@ test("028/П.8: bp группы = «Итого»-строка базиса, НЕ
   assert.equal(ved.months["2026-11-01"]?.planPrev, 7525.3);
   const roz = rowOf(m, "Розница", "00001")!;
   assert.equal(roz.months["2026-11-01"]?.planPrev, 12742.65);
+});
+
+// ─── 033/REQ-3+REQ-4 (review к.1, must_fix): ставки справочника доходят до расчёта ──
+
+test("033/REQ-3+REQ-4: scrap_rates снимка → scrapRates расчёта; брак месяца as_of = max(факт, запуск × %)", () => {
+  // Слепок as_of 2026-12-08 → месяц as_of 2026-12 (в окне). Запуск 200, факт брака 20,
+  // ставка 00001 = «0.1500» (строка Decimal с сервера) → прогноз 30 > факт → рабочее = 30,
+  // тултип «факт 20 · прогноз 30». Прежде scrapRates было жёстко {} — ставка терялась:
+  // brak 20, прогноз 0 (must_fix review к.1, docs/gates/033-review.md).
+  const launch = [
+    f("ВЭД", "00001", "2026-12-01", "ФактПлан", "200.000"),
+    f("ВЭД", "00001", "2026-12-01", "ФактБрак", "20.000"),
+  ];
+  const withRate = buildScreenModel(snap(launch, { scrapRates: { "00001": "0.1500" } }));
+  assert.equal(withRate.input.scrapRates?.["00001"], 0.15, "ставка из снимка — числом");
+  assert.equal(withRate.input.asOfMonth, "2026-12-01");
+  const calc = computeAll(withRate.input, NO_MANUAL, [false, true]).groups.get("00001")![0];
+  assert.equal(calc.brak, 30, "брак месяца as_of — рабочее значение max(факт 20; 200 × 0.15)");
+  assert.notEqual(calc.brakForecast, 0, "прогноз в тултипе не нулевой");
+  assert.equal(calc.brakForecast, 30);
+  assert.equal(calc.brakFact, 20);
+  assert.equal(calc.zmb, 170, "ПВ считается по рабочему браку: 200 − 30");
+
+  // Справочник пуст (ставки нет) — как прежде: 0%, рабочее = факт, прогноз 0.
+  const noRate = buildScreenModel(snap(launch));
+  assert.deepEqual(noRate.input.scrapRates ?? {}, {}, "без записей в справочнике — пусто (0%)");
+  const calc0 = computeAll(noRate.input, NO_MANUAL, [false, true]).groups.get("00001")![0];
+  assert.equal(calc0.brak, 20);
+  assert.equal(calc0.brakForecast, 0);
+  assert.equal(calc0.zmb, 180);
 });

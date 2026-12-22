@@ -397,6 +397,8 @@ export function mockReleasePlan(params: { start?: string; horizon?: number; basi
     // 033/REQ-2: воспроизведение базиса — серверный блок; в моке нет
     // (дельты Δвып/Δзак на экране скрыты, как «Изм от» без базиса).
     basis_repro: null,
+    // 033/REQ-3: ставок % брака в демо-мире нет — брак = факт (0%).
+    scrap_rates: {},
     annual_plan: annualPlan,
   };
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import pytest
+
 BASE = "/api/v1/fin-plan/dictionaries"
 
 
@@ -194,3 +196,52 @@ async def test_scrap_rate_missing_required_field_returns_422(client, auth_header
         json={"analytic_group_code": "00001"},
     )
     assert r.status_code == 422
+
+
+# --- 033/REQ-3 (review к.1): доля проверяется на проводе -----------------------
+
+
+@pytest.mark.parametrize("bad_rate", ["abc", -0.1, 1.5, 5])
+async def test_scrap_rate_invalid_value_returns_422(client, auth_headers, bad_rate):
+    """Поле `number` валидируется в `_clean_payload`: не-число («abc» прежде ушло
+    бы в MS SQL → 500), отрицательная доля и выход за 0..1 (5 вместо 0.05 уводила
+    бы ПВ в минус) → 422. До БД дело не доходит — мир `client` без зеркала групп,
+    FK не срабатывает."""
+    r = await client.post(
+        f"{BASE}/scrap-rates",
+        headers=auth_headers,
+        json={"analytic_group_code": "00001", "rate": bad_rate},
+    )
+    assert r.status_code == 422, r.text
+
+
+async def test_scrap_rate_bounds_accepted_and_bad_update_keeps_row(
+    planning_client, auth_headers
+):
+    """Границы включительные (0 и 1 — легальные доли, строка «0.05» с формы —
+    тоже); неверная ставка в PUT → 422, строка не тронута: создание и правка
+    идут через один `_clean_payload`."""
+    client = planning_client
+    created = await client.post(
+        f"{BASE}/scrap-rates",
+        headers=auth_headers,
+        json={"analytic_group_code": "00001", "rate": "0.05"},
+    )
+    assert created.status_code == 201, created.text
+    item_id = created.json()["id"]
+    assert Decimal(str(created.json()["rate"])) == Decimal("0.05")
+
+    for edge in (0, 1):
+        r = await client.put(
+            f"{BASE}/scrap-rates/{item_id}", headers=auth_headers, json={"rate": edge}
+        )
+        assert r.status_code == 200, r.text
+        assert Decimal(str(r.json()["rate"])) == Decimal(str(edge))
+
+    for bad_rate in ("abc", 5, -0.1):
+        r = await client.put(
+            f"{BASE}/scrap-rates/{item_id}", headers=auth_headers, json={"rate": bad_rate}
+        )
+        assert r.status_code == 422, r.text
+    listed = await client.get(f"{BASE}/scrap-rates", headers=auth_headers)
+    assert [Decimal(str(i["rate"])) for i in listed.json()["items"]] == [Decimal("1")]

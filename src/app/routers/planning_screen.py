@@ -110,6 +110,7 @@ from db.models import (
     PlanOutputFact,
     PlanVersion,
     PlanVersionInput,
+    ScrapRate,
 )
 from db.session import get_session
 
@@ -945,6 +946,20 @@ async def release_plan(
         [*basis_plan, *annual_plan],
     )
 
+    # 033/REQ-3+REQ-4 (review к.1, must_fix): ставки «% планового брака» — в
+    # снимок. Читается ЦЕЛИКОМ, как в load_operands (screen_version.py): фронт
+    # считает рабочее значение брака тем же справочником, что и сервер при
+    # записи, — инвариант «экран = запись». Код группы → строка Decimal в
+    # масштабе колонки («0.0500»); отсутствие кода = 0% (NULL-политика фронта).
+    scrap_rates: dict[str, str] = {
+        code: str(rate)
+        for code, rate in (
+            await session.execute(
+                select(ScrapRate.analytic_group_code, ScrapRate.rate)
+            )
+        ).all()
+    }
+
     captures = await _capture_list(session)
     unsaved_formations = await _unsaved_formations(session)
     versions_under = await _versions_under(session, selected)
@@ -976,6 +991,9 @@ async def release_plan(
         ],
         "directions": DIRECTION_REFERENCE,
         "groups": groups,
+        # 033/REQ-3+REQ-4: справочник «% планового брака» — код группы → доля
+        # строкой («0.0500» = 5%); питает рабочее значение брака на фронте.
+        "scrap_rates": scrap_rates,
         "facts": facts,
         "declared_current": corrections,
         "transfers": transfers,

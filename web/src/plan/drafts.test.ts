@@ -36,7 +36,7 @@ import {
 const M = ["2026-11-01", "2026-12-01", "2027-01-01"] as const;
 
 test("parseNum: пробелы/запятая/минус — число; не-число и переполнение — null", () => {
-  assert.equal(parseNum("−12 000,5"), null); // типографский минус — не число (U+2212)
+  assert.equal(parseNum("−12 000,5"), -12000.5); // типографский минус U+2212 — минус (review 033, nit)
   assert.equal(parseNum("-12 000,5"), -12000.5);
   assert.equal(parseNum("51000"), 51000);
   assert.equal(parseNum("46 681,06"), 46681.06);
@@ -47,6 +47,19 @@ test("parseNum: пробелы/запятая/минус — число; не-ч
   assert.equal(parseNum("1e9"), null); // экспоненциальная запись — не формат оператора
   assert.equal(parseNum("2000000000"), null); // > 1e9 — переполнение
   assert.equal(numToInput(-12000.5), "-12000,5");
+});
+
+test("parseNum: типографский минус U+2212 и тире U+2013 читаются как минус (review 033, nit)", () => {
+  // Плейсхолдер «…или −40 000» (dialogs.tsx) и тултипы печатают U+2212: скопированный
+  // из них символ прежде давал «Введите число». Тире — тоже минус; диапазон «1–2»
+  // числом не становится.
+  assert.equal(parseNum("−40 000"), -40000);
+  assert.equal(parseNum("–15,5"), -15.5);
+  assert.equal(parseNum("−15"), -15);
+  assert.equal(parseNum("– 15"), -15);
+  assert.equal(parseNum("1–2"), null);
+  assert.equal(parseNum("−"), null);
+  assert.equal(numToInput(parseNum("−7")!), "-7");
 });
 
 test("putCorrectionDraft: замещает черновик того же ключа, соседи живы", () => {

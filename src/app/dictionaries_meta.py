@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 from db.models import Base, BudgetItem, Cfo, Currency, ScrapRate
@@ -28,6 +29,10 @@ class DictField:
     required: bool = False
     help: str = ""
     options: list[FieldOption] = field(default_factory=list)
+    # Границы числа (type="number"), включительные; None — границы нет.
+    # Проверка на проводе: выход за границы → 422 (routers/dictionaries.py).
+    min_value: Decimal | None = None
+    max_value: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -125,7 +130,11 @@ DICTIONARIES: list[DictSpec] = [
                 "Доля брака",
                 "number",
                 required=True,
-                help="ДОЛЯ, не проценты: 0.05 = 5%. Точность 0.0001.",
+                # 033/REQ-3 (review к.1): доля — строго 0..1; «5» вместо 0.05
+                # уводила бы ПВ в минус, «abc» — 500 от MS SQL.
+                min_value=Decimal(0),
+                max_value=Decimal(1),
+                help="ДОЛЯ, не проценты: 0.05 = 5%. Точность 0.0001, диапазон 0..1.",
             ),
         ],
         order_by="analytic_group_code",

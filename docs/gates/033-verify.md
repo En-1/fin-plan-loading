@@ -2,8 +2,264 @@
 
 > Канон — `standarts/templates/gate-verdict-template.md`; при расхождении главнее канон.
 
-## Круг 1 — АКТУАЛЬНЫЙ ВЕРДИКТ
+## Круг 2 — АКТУАЛЬНЫЙ ВЕРДИКТ
 
+verdict: **PASS**
+commit: `2511c60` (последний код-коммит; прогон — на рабочем дереве `387891b` = `2511c60` + docs-only
+заморозка; `git diff --stat 2511c60..HEAD -- src web tests migrations specs` — пусто)
+base: `13fbb78`
+предыдущий круг: verify к.1 **PASS** (`bafbebf`, код `ca8c056`); review к.1 **FAIL** (`5a81579`) → волна
+правок `a3f95ff` (код+тесты, 12 файлов) + `2511c60` (тест-фикстуры web, 2 файла); с `ca8c056` по `2511c60`
+изменились ровно эти 12 файлов — для остальных файлов инкремента адреса и выводы круга 1 остаются в силе
+gate: `Hermes inline-делегат verifier · review (custom:aigw · glm-5.4@Finotdel2_GLM · reasoning high)` —
+маршрут задан явно (`option: review`), объект результата `route.reasoning_effort = high`; в `config.yaml`
+`agent.reasoning_effort` по-прежнему не задан. Роль — `.agents/agents/verifier.md` (тело после
+фронтматтера — контракт). Один прогон, без перезапусков; делегат вернулся в ход (inline), 37 вызовов,
+~26 мин (в т.ч. фоновый полный pytest).
+ПРИМЕЧАНИЕ ОРКЕСТРАТОРА: в черновике делегата (`_scratch/gates/v2_verify-verdict.md`) строка `gate:` была
+скопирована из круга 1 («default, эффорт не задан») и итерации («64 из 80») не совпали с трассой —
+здесь исправлено по объекту результата. Отсутствие файла дифа — пропуск оркестратора (не успел
+выгрузить до вызова): делегат сам сохранил `v2_fin-plan-033.diff`, область и base те же.
+run: `2026-12-22`, область — инкремент `13fbb78..2511c60` (оба конца — SHA; 9 код/бриф-коммитов +
+4 docs-only, 48 файлов). Файл дифа `fin-plan-033.diff` в `_scratch/gates` ОТСУТСТВОВАЛ — гейт сгенерировал
+свою копию `v2_fin-plan-033.diff` (`git diff 13fbb78..387891b`, 6053 строк) и читал её диапазонами
+вне предмета: посторонних коммитов в диапазоне нет
+suite: `1114 passed / 0 failed / 0 errors / 0 skipped / 11 deselected` (1156 warnings, 1237.75s = 20:37) —
+`env -u PYTHONPATH .venv/bin/python -m pytest -q -p no:cacheprovider` (полный прогон гейтом, фоном,
+вывод в файл); `env -u PYTHONPATH .venv/bin/python -m ruff check --no-cache src tests` → All checks passed!;
+`cd web; npm test` → tests 153 / pass 153 / fail 0 (3.57s); `cd web; npm run build` → tsc --noEmit чист,
+vite built in 22.66s (rc=0); `node specs/023-e2-design/design/smoke.js` → `ok: 697  fail: 0` — PASS;
+`node specs/023-e2-design/design/ui-check.js` → ui-runtime: 63 steps, fails: 0, exit 0
+
+Наблюдательные хуки (`--gate`, CLI): `process-set-budget.mjs` — rc=0, пусто; `posttool-check.mjs` по всем
+48 файлам инкремента — rc=0, вывод пуст на каждом; `task-spec-complete.mjs` (бриф 033) — **rc=0, но вывод
+НЕ пуст**: «БРИФ НЕПОЛОН … Остатки несработавшей подстановки: `{}`». Причина — буквальный `{}` в тексте
+дополнения брифа (`docs/task-specs/033-report-pack-ux-wave.task-spec.md:170`, «было жёстко `{}`»,
+внесён в `a3f95ff`): детектор несработавших подстановок принимает его за плейсхолдер. В круге 1 вывод был
+пуст (литерала в брифе не было). Ложное срабатывание, не дефект брифа — см. should_fix №1.
+
+Контроль состояния репо после гейта: `git status --short` пуст, HEAD `387891b`, `git worktree list` — только
+main, `git stash list` пуст, `.pytest_cache` не создан (`-p no:cacheprovider`), ruff — `--no-cache`.
+Правок в репо нет.
+
+### Ограничения утверждения
+
+- **Среда:** Linux / Python 3.13.5 (`.venv/bin/python`) / Node v26.12.1. `greenlet 3.5.6` в `.venv`
+  импортируется (`env -u PYTHONPATH`) — greenlet-ограничение круга 1 (deferred №3) в этом venv не
+  воспроизводится. `web/dist/index.html` собран (`npm run build` гейта) — env-зависимый тест
+  `test_deletion_by_filter_is_not_supported` (deferred №2 круга 1) прошёл в полном прогоне.
+- **Хост под нагрузкой** (фоновый полный pytest шёл параллельно с npm/точечными прогонами гейта):
+  20:37 против 21:15 в заморозке; число и состав те же.
+- `deselect 11` — маркер `slow` (`addopts = -m 'not slow'`), `--collect-only`: `1114/1125 tests collected
+  (11 deselected)`; `skip` — 0; строк `failed/ERROR/SKIPPED/XFAIL` в логе нет.
+- SQLite ≠ MS SQL: миграционные тесты 0022/0023 компилировали DDL под mssql, не исполняли на MS SQL.
+- CI-контур (job `build`/`check`, smoke против healthcheck, Docker) не гнался — Docker на хосте недоступен.
+- REQ-7 [=] (визуальная часть) — сборка типов, юнит-тесты, чтение кода; живым взглядом не проверялся
+  (код REQ-7 волной не тронут).
+- «Экран == Excel» — юнит-тестом `exportExcel.test.ts` (значения ячеек), не живой выгрузкой.
+- Замер «экран = запись» (ниже) сделан скриптами вне репо на in-memory SQLite мира
+  `tests/test_plan_versions.py::world` — не на живом экране и не на MS SQL.
+- `.specify/feature.json` не читался (устаревший указатель); `docs/calc-assumptions.md` в репозитории
+  отсутствует — сверять нечего.
+- Дисциплина чтения: файлы репо — только `read_file` (диапазонами) и `search_files`. Shell использовался
+  для запуска проверок/скриптов и счётчиков: `grep -c` по `git show 13fbb78:<файл>` (базовые счётчики
+  `def test_` — в контекст попадали только числа), контекст одной удалённой строки — по собственной копии
+  дифа в `_scratch` (не по файлу репо).
+
+## must_fix
+
+пусто.
+
+## should_fix
+
+1. **Хук `task-spec-complete` — ложное срабатывание на брифе 033.** `task-spec.md:170` содержит
+   буквальный `{}` («must_fix — было жёстко `{}`») → хук печатает «БРИФ НЕПОЛОН / Остатки
+   несработавшей подстановки: {}» (rc=0, наблюдательный). Бриф полон; чтобы вывод хука снова был пуст —
+   переформулировать строку без `{}` (например, «было пустым словарём»). Docs-only, поведения не меняет;
+   по правилу «правка после PASS» — только с тем же числом зелёных и строкой в вердикте, либо в MR.
+2. **nit review к.1 №2** (`pvChangeTotal` — дубль «Итого» «Изм ПВ» в `OutputTable.tsx`/`exportExcel.ts`)
+   и **№3** (литерал CHECK в `specs/019` — исторический, упомянуть в MR) — вне мандата волны, не делались
+   (заморозка: «НЕ СДЕЛАНО»). Остаются в backlog / описание MR.
+
+## deferred
+
+Неблокирующее; строки в [docs/backlog.md](../backlog.md) этим вердиктом НЕ вписываются.
+
+1. **F21 (D1 заморозки, уже в backlog):** `basis_repro_sums` делает второй `load_operands` на каждый GET
+   `release_plan` (`screen_version.py:814`). Замер latency — «С измеренным эффектом».
+2. **Env-зависимости, pre-existing (база 13fbb78):** `requirements-dev.txt` без `greenlet` (в данном venv
+   стоит 3.5.6); полный pytest требует собранного `web/dist` (`main.py` регистрирует SPA-catch-all только
+   при `web/dist/index.html`). → «С измеренным эффектом» (как в круге 1).
+3. **REQ-7, прототип:** шаги ui-check/smoke для новых колонок и UX не добавлялись — осознанное отступление
+   №3 заморозки (закрыто юнит-тестами продукта; 697/63 без прироста). → «Косметика».
+4. **Наблюдение (pre-existing, вне 033):** в режиме «— новая» (нет версий под базисом) `release_plan`
+   отдаёт пустые `declared_current`/`transfers`, даже если для пары объявлены пачки через API —
+   `formation_ids = ∅` → `_declared_current` → `[]` (`planning_screen.py:869-874`, design 035/П.2 «чистый
+   старт»). На инкремент не влияет; учтено в постановке замера «экран = запись» (см. ниже).
+
+Обязан перепроверить человек (human_recheck): (1) накат миграций 0022 (`dict_scrap_rate`, сид пуст) и 0023
+(`CHECK → ck_declared_input_row_mass_signed`, `WITH CHECK ADD`) на копии `app_fin_plan_db` (MS SQL) +
+откаты; (2) живой взгляд на экран: **тултип брака в месяце as_of со ставкой в справочнике** (must_fix
+закрыт юнит- (front), серверным тестом поля на проводе и сквозным замером гейта — на живом экране не
+смотрелся), ввод доли 0.05 на экране справочника (границы 0..1 → 422 на живой форме), Δвып/Δзак, «Изм ПВ»,
+экспорт Excel, UX-правки REQ-7; (3) CI-контур — в пайплайне.
+
+## Правки после `PASS`
+
+пусто.
+
+## Трасса REQ (бриф `docs/task-specs/033-report-pack-ux-wave.task-spec.md` + дополнение `:167-177`; ФД 023 §4, Р-5)
+
+Адреса — рабочее дерево `387891b` (код = `2511c60`). «НОВ» — добавлено/изменено волной (`a3f95ff`/`2511c60`).
+
+| REQ | Код (`путь:строка`) | Проверка (команда + результат) | Итог |
+|---|---|---|---|
+| REQ-1 [Δ] «Расчётный выпуск» по направлению | `src/app/planning/formulas.py:332` (`compute_rollup`, `dir_calc` с `:423`), `:515` (`release_output`); `screen_version.py` — не менялся волной (+148/−0 за инкремент, только добавления); фронт `web/src/plan/formulas.ts:545` (`releaseOutput`), `OrdersTable.tsx:208/:212` (колонки) | `tests/test_planning_formulas_033.py` (2, в 1114), `rollupParity33.test.ts:207/:221` (в npm 153/0); замер гейта: `basis_repro` живого снимка — ВЭД pv 250.00/pn 200.00, Розница 0.00/10.00 (ставка 0.15 в мире: 260 → 250 за счёт брака января 20 → 30 — согласовано с REQ-4) | PASS |
+| REQ-2 [Δ] Δвыпуска через воспроизведение базиса | `src/app/planning/screen_version.py:737` (`REPRO_CLIENT_REF = "basis-repro"`), `:740` (`basis_repro_sums`), `:814` (`compute_rollup(load_operands(…, check_fresh=False))`); `src/app/routers/planning_screen.py:889-914` (блок, `except DeclaredRejectedError` → `log.warning` → None), `:1006` (ключ ответа); фронт `OrdersTable.tsx:124-128/:208/:212`, `formulas.ts:568` | **should_fix №2 закрыт:** `tests/test_plan_versions.py:538` (A — файловый базис → ВЭД 260/200, Розница 0/10), `:549` (B — согласованная версия с declared-входами → 245/185, до согласования — числа A), `:584` (C — операнды мертвы → `basis_repro: null`, снимок жив) — НОВ, все в 1114; `releaseOrders` — `rollupParity33.test.ts:221` | PASS |
+| REQ-3 [Δ] справочник «% планового брака» | `src/db/models.py:300-320` (`ScrapRate`/`dict_scrap_rate`, FK, unique, `rate` Numeric(6,4) — доля); `migrations/versions/0022_dict_scrap_rate.py:42-43` (revision, follows 0021), `:99` (downgrade с guard до DDL); `src/app/dictionaries_meta.py:112` (справочник в `DICTIONARIES`), `:131` (`rate`, type `number`), `:34-35` (`DictField.min_value/max_value` — НОВ), `:135-136` (0..1 — НОВ); **провод:** `src/app/routers/dictionaries.py:38` (`_clean_number` — НОВ: `Decimal(str(value))`, не-число/NaN/∞ → 422, границы → 422), `:105-108` (ветка `number` в `_clean_payload`, создание и правка — НОВ); **чтение:** `screen_version.py:586-587` (в `load_operands`), **ответ:** `planning_screen.py:113` (импорт — НОВ), `:954-961` (`scrap_rates` — тот же `select(ScrapRate.analytic_group_code, ScrapRate.rate)` ЦЕЛИКОМ, что и `load_operands` — НОВ), `:996` (ключ — НОВ); фронт `web/src/api.ts:593` (`scrap_rates: Record<string, string>` — НОВ), `model.ts:331-333` (`scrapRates` из снимка, `Number(rate)` — НОВ), `mock.ts:401` (`{}` — НОВ) | `test_migration_0022_dict_scrap_rate.py` (9); `test_dictionaries.py:130` (CRUD), `:192` (422 без обязательного), `:205` ×4 (НОВ: «abc»/−0.1/1.5/5 → 422), `:218` (НОВ: границы 0/1 включительные, «0.05» с формы принято, неверный PUT → 422, строка цела); `test_plan_versions.py:466/:487/:506` (НОВ: на проводе `{}` без записи / `"0.15"` строкой = Decimal 0.15 с записью); поле `number` в справочниках одно (`rate`) — поверхность регрессии прочих справочников нулевая | PASS |
+| REQ-4 [Δ] брак — рабочее значение | `src/app/planning/formulas.py:252` (`working_brak`: `:273` закрытый → факт, `:275` as_of → max), `:389/:449` (as_of_month в свёртке); `screen_version.py:710` (`as_of_month`), `:713` (`scrap_rates` в операндах); фронт `formulas.ts:291` (`workingBrak`), `:417/:478` (`input.scrapRates?.[group] ?? 0`); `model.ts:331` (ставка из снимка — **must_fix закрыт**, прежде жёстко `{}`); `model.test.ts:61` (фикстура `scrap_rates` — НОВ) | `test_planning_formulas_033.py:111` (7 случаев трёх веток), `rollupParity33.test.ts:132/:149`; `model.test.ts:265` (НОВ: `buildScreenModel` + `computeAll`: brak 30 = max(20; 200×0.15), brakForecast 30 ≠ 0, brakFact 20, zmb 170; без ставки 20/0/180); **сквозной замер «экран = запись» — см. ниже** | PASS |
+| REQ-5 [Δ] «Изм ПВ» | `web/src/plan/formulas.ts:591` (`pvChange`), `OutputTable.tsx:164/:353/:397`; экспорт `exportExcel.ts:366/:421/:462`; волной не тронуты | `formulas.test.ts:543`, `exportExcel.test.ts:316/:334` — в npm 153/0 | PASS |
+| REQ-6 [Δ] перенос со знаком | сервер `src/app/declared_inputs/models.py:222` (`parse_declared_body`), `:290` (`period != request_period and mass_g == 0` → отказ; минус допускается — за инкремент `<= 0` → `== 0`); СУБД `migrations/versions/0023_declared_transfer_sign.py:53-54`, `:66-67` (`(period = request_period) OR (mass_g <> 0)`, `ck_declared_input_row_mass_signed`), `:97` (`WITH CHECK ADD`), `:109` (downgrade с guard до DDL); литерал `src/db/models.py:1108-1109`; фронт `formulas.ts:626` (`buildTransferDraft`), `:631` (`mass === 0 → null`), `saveflow.ts:416`, `InputCells.tsx:236` (`signedG`); nit волны: `drafts.ts:23` (`U+2212/U+2013 → минус` — НОВ) | `test_declared_inputs_write.py:321` (`test_negative_transfer_accepted`), `:350` (`test_zero_transfer_rejected`), `test_migration_0023_*` (9), `test_migration_0018_*` (9, исторический); npm `formulas.test.ts:401`, `saveflow.test.ts:263` («-12000.000» в payload), `drafts.test.ts:52` (НОВ, +7 asserts) и `:39` (переписан: U+2212 → −12000.5) | PASS |
+| REQ-7 [=] UX-косметика | (а) `Toolbar.tsx:182/:206/:260` (`width: "max-content"`); (б) `Toolbar.tsx:194/:218` (`.fp-dot-s` у поля), `:133` (в пункте); (в) `Toolbar.tsx:371` (`IconFileText`), `:415` (`IconDeviceFloppy`); (г) `PlanOutputPage.tsx:1523-1530` (модал «Согласовать черновик?» / «Статус → согласованный, версия станет эталоном.»); (д) тултипы — `SaveDialogs.tsx` (сокращён текст «Записать»), (е) `exportExcel.ts:199-203` («Расч. выпуск (за пересечение)»/«Δвып»/«Δзак»), `:394` («Изм ПВ»). Волной не тронуты (кроме `exportExcel.test.ts:78` — фикстура `scrap_rates: {}`) | `npm run build` → tsc чист, vite 22.66s; `npm test` 153/0 (`toolbarOptions.test.ts:125`, `exportExcel.test.ts:277/:302/:316/:334`). Визуальная часть — human_recheck | PASS |
+| REQ-8 числа | `docs/handoff/033-freeze.md` | Шесть команд прогнаны гейтом, числа = заморозке (таблица ниже); deselect 11 назван; состав прироста доказан по файлам (ниже) | PASS |
+
+**must_fix review к.1 — закрытие (подтверждено кодом и прогонами).** Каждый из пяти пунктов фикса
+(`docs/gates/033-review.md`): (а) `planning_screen.py:954-961/:996` — `scrap_rates` в ответе, читается тем же
+select'ом, что `load_operands` (`screen_version.py:586-587`), без фильтров → источник один; (б) `api.ts:593`
+— обязательное (не опциональное) поле `ReleasePlanSnapshot`, tsc чист → все конструкторы снимка несут
+поле (`mock.ts:401`, фикстуры `model.test.ts:61`, `exportExcel.test.ts:78`); (в) `model.ts:331-333` —
+`scrapRates` из `snapshot.scrap_rates`, литерал `{}` удалён; (г) `mock.ts:401`; (д) `model.test.ts:265` —
+тест со ставкой через `buildScreenModel` → `computeAll` (30/30/20/170; без ставки 20/0/180). Серверная
+сверка поля на проводе — `test_plan_versions.py:487` (`{}`) и `:506` (`"0.15"` → `Decimal 0.15`, `isinstance str`).
+Гард роутера не тронут (`dependencies` `planning_screen.py` волной не менялись — диф файла: +18/−0).
+
+## Обязательные замеры
+
+### (4) «Экран = запись» на живом снимке со ставкой (must_fix review к.1 — ставки фикстуры напрямую НЕ считается)
+
+Скрипты вне репо (`/opt/data/workspace/_scratch/gates/`): `v2_screen_eq_write.py` (pytest,
+`-c pyproject.toml --rootdir=.`, фикстуры `tests/conftest.py` + мир `tests/test_plan_versions.py::world`),
+`v2_screen_eq_write.mts` (node, импорт `web/src/plan/model.ts` и `formulas.ts` продукта), `v2_compare.py`
+(сравнение сторон), артефакты `v2_snapshot_with_rate.json` / `v2_server_side.json` / `v2_front_side.json` /
+`v2_screen_eq_write.compare.json`. `1 passed in 3.83s`; node rc=0.
+
+Постановка. В мире справочник получает запись `00001 = 0.15` (as_of слепка 2027-01-15 → месяц as_of 2027-01;
+запуск ВЭД/00001 в январе 200, факт брака 20). Затем:
+1. **ЗАПИСЬ (реальная):** POST версии с входами corr+trf (`_body(world)`, locks [F,T,T], ost_assign 2027-01-01)
+   → из БД план «Итого»: `00001|2027-01-01 = 175.00`, `00001|2027-02-01 = 65.00`, `00002|2027-01-01 = −10.00`.
+2. **ЭКРАН:** `GET /planning/release-plan?start=2026-12-01&horizon=3` → на проводе
+   `scrap_rates = {"00001": "0.1500"}` (строка), `declared_current` 1 / `transfers` 1 (формирование = входы
+   записанной версии), `basis_plan` 3 строки, `basis_repro` ВЭД 250.00/200.00. Фронт:
+   `buildScreenModel(снимок).input.scrapRates = {"00001": 0.15}` — **из снимка, руками не подставлялась**;
+   `asOfMonth = 2027-01-01`; `computeAll(input, model.savedManual, locks, ostAssign)`.
+3. **ЗАПИСЬ (расчёт writer'а):** `load_operands(session, тело с теми же пачками)` →
+   `operands.scrap_rates = {"00001": Decimal("0.1500")}` → `compute_rollup`.
+
+Результат (строки «x.xx», сервер `Decimal.quantize(0.01)` ↔ фронт `r2().toFixed(2)`):
+
+| Что | Сервер `compute_rollup` | Фронт `computeAll` (ставка с провода) | Запись (план «Итого» из БД) |
+|---|---|---|---|
+| ПВ 00001 дек / янв / фев | 0.00 / **175.00** / 65.00 | 0.00 / **175.00** / 65.00 | — / **175.00** / 65.00 |
+| брак 00001 (рабочий; факт · прогноз) янв | **30.00** (20.00 · 30.00) | **30.00** (20.00 · 30.00) | — |
+| zmb 00001 янв (фронт; сервер pv напрямую) | — | 170.00 (= 200 − 30) | — |
+| ПВ 00002 янв | −10.00 | −10.00 | −10.00 |
+| dir_calc ВЭД («Клиенты ВЭД») дек/янв/фев | zap None/200/None, brak 0/**30**/0, ost 30/None/None, ez 0/0/40 | то же | — |
+| rows ВЭД\|00001 ez/pn | 0/100, 0/50, 40/40 | то же | — |
+| балансы b1/b2/d1/d2 по трём месяцам | 110/0/—/—; 40/165/−70/165; 40/65/0/−100 | то же | recorded_balances: 01\|00001 (−50, 175, −225), 02\|00001 (−10, −110, 100) |
+
+Поэлементное сравнение свёрток: **104 сравнения (группы/dir_calc/строки/балансы, поля pv, brak, brak_fact,
+brak_forecast, ost_in, ost_total, tr, ez, pn, zap, ost, b1, b2, d1, d2) — 0 числовых расхождений**;
+записанный план «Итого» = ПВ фронтовой свёртки по каждому (группа, месяц). Отличия только в составе ключей,
+не в числах: сервер ключует направление кодом канала (`ВЭД`), фронт — именем витрины (`Клиенты ВЭД`,
+`CODE_TO_VITRINE`; сверено через синонимию по `snapshot.directions`); фронт держит в `groups` все группы
+справочника — у групп без данных (00003…00010) все поля `0.00`/`null`. Полей `zmb`/`zap` в серверном
+`GroupMonthCalc` нет (pv считается напрямую) — не сравнивались.
+**Негативный контроль:** та же свёртка с `scrap_rates = {}` на обеих сторонах → ПВ 00001 янв **185.00**
+(брак 20 = факт), меняется только месяц as_of (индекс 1) на обеих сторонах → замер чувствителен к ставке.
+Вывод: ставка справочника с провода доходит до расчёта экрана и даёт числа, равные серверной свёртке
+и фактически записанному плану. Инвариант «экран = запись» при заданной ставке — держится.
+
+### (5) Состав числа `1114 = 1106 + 8` по файлам
+
+`pytest --collect-only -q` на HEAD: `1114/1125 tests collected (11 deselected)`, 62 файла. По дифу `tests/`:
+инкремент `13fbb78..2511c60` — `+29 / −1 def test_` (−1 — переименование на месте в
+`test_declared_inputs_write.py`) + 3 expands параметризации = **+31 item = 23 (круг 1: 1083 → 1106) + 8 (волна)**;
+волна `a3f95ff..2511c60` — `+5 def`, `−0`, одна параметризация ×4.
+
+| Файл | База 13fbb78 (def / собрано) | HEAD (def / собрано) | Δ собрано | Круг 1 / волна |
+|---|---|---|---|---|
+| `tests/test_dictionaries.py` | 11 / 11 | 15 / 18 (parametrize ×4 → +3) | **+7** | +2 / **+5** (`:205` ×4, `:218`) |
+| `tests/test_plan_versions.py` | 31 / 31 | 35 / 35 | **+4** | +1 / **+3** (`:538/:549/:584`) |
+| `tests/test_planning_formulas_033.py` (новый) | — | 2 / 2 | +2 | +2 / 0 |
+| `tests/test_migration_0022_dict_scrap_rate.py` (новый) | — | 9 / 9 | +9 | +9 / 0 |
+| `tests/test_migration_0023_declared_transfer_sign.py` (новый) | — | 9 / 9 | +9 | +9 / 0 |
+| `tests/test_declared_inputs_write.py` | 42 / 42 | 42 / 42 | 0 | 0 / 0 (переименование) |
+| `tests/test_migration_0018_declared_mass_sign.py` | 9 / 9 | 9 / 9 | 0 | 0 / 0 (переписан) |
+| **Итого** | **1083** | **1114** | **+31** | 23 / **+8** |
+
+Точечный прогон семи тестовых файлов инкремента: `124 passed` (18+35+2+9+9+42+9, 275.67s);
+`-k scrap_rate` по двум файлам волны: `8 passed`. npm `153 = 151 + 2`: `model.test.ts` +1 (`:265`),
+`drafts.test.ts` +1 (`:52`); переписаны на месте: `drafts.test.ts:39`, фикстура `exportExcel.test.ts:78`.
+
+### (6) Запретные зоны инкрементом не тронуты
+
+По `git diff --name-only 13fbb78..2511c60` (48 файлов) и grep по дифу `13fbb78..387891b`:
+- **`src/app/declared_inputs/writer.py`** (fresh-семантика 036, write-путь) — в диффе НЕТ.
+- **fresh-семантика:** `screen_version.py` за инкремент `+148 / −0` (удалённых строк 0) — блок
+  `check_fresh` (`:597-607`) не тронут; единственное употребление — НОВЫЙ сентинел чтения
+  `REPRO_CLIENT_REF = "basis-repro"` (`:737`) и `load_operands(…, check_fresh=False)` в `basis_repro_sums`
+  (`:814`) — тело не пишется.
+- **идемпотентность `client_ref`:** в диффе — только сентинел `basis-repro`, тестовые тела
+  (`_body(world, client_ref=…)`, `_insert_batch` в миграционном тесте 0023) и сокращённый тултип
+  `SaveDialogs.tsx` (удалена фраза про идемпотентность из текста модала — REQ-7д, не логика).
+- **READ-scoped входов:** `_formation_batch_ids`/`_declared_current`/`_versions_under` не менялись
+  (`planning_screen.py` за инкремент: волна +18/−0 — импорт, словарь `scrap_rates`, ключ ответа).
+- **модель «эталон—цепочка—факт»:** только новая `dict_scrap_rate` и синхронный литерал CHECK
+  (`models.py:1108-1109`). `declared_inputs/models.py` — единственная логическая правка: перенос
+  `mass_g <= 0` → `mass_g == 0` (REQ-6, предписано брифом).
+
+## Ручные пересчёты (вход → ожидание → факт)
+
+- **REQ-3/REQ-4, «экран = запись»:** 200 × 0.15 = 30 > факт 20 → рабочий брак 30, zmb 170, ПВ янв =
+  170 + 30 (ЕщеЗаяв) − 25 (перенос) = **175** — сервер, фронт и записанный план дают 175.00; без ставки
+  185.00 (= 170 + 30 − 25 + 10 брака). Дек (закрытый, факта нет) — 0; фев (будущий) — 0.
+- **REQ-2:** `basis_repro` ВЭД = pv 250.00 / pn 200.00 в мире со ставкой (тест A без ставки — 260/200:
+  разница 10 = брак января 30 − 20); Розница 0.00/10.00 — как в A.
+- **REQ-6:** парсер — перенос `0.000` и `-0.000` отвергнуты, корректировка 0 валидна (`models.py:290` —
+  условие только для `period != request_period`); тесты `:321/:350` зелёные.
+- **parseNum (nit):** `−40 000` → −40000, `–15,5` → −15.5, `1–2` → null (`drafts.test.ts:52`).
+
+## Сверка чисел с заморозкой (`docs/handoff/033-freeze.md`)
+
+| Число | Заморозка (Windows / Py3.12, дерево 2511c60) | Гейт к.2 (2026-12-22, код 2511c60, Linux / Py3.13.5) | Итог |
+|---|---|---|---|
+| pytest | 1114 passed / 0 failed / 0 skipped / 11 deselected (1275.19s) | 1114 passed / 0 failed / 0 errors / 0 skipped / 11 deselected (1237.75s) | сходится |
+| ruff | All checks passed! | All checks passed! | сходится |
+| npm test | 153 pass / 0 fail | 153 pass / 0 fail | сходится |
+| npm run build | чист (tsc + vite, 21.95s) | чист (tsc + vite, 22.66s, rc=0) | сходится |
+| smoke | ok: 697 / fail: 0 — PASS | ok: 697 / fail: 0 — PASS | сходится |
+| ui-check | 63 steps / fails: 0 | 63 steps / fails: 0, exit 0 | сходится |
+| состав | 1114 = 1106 + 8; npm 153 = 151 + 2 | +31 item по дифу = 23 + 8; по файлам — таблица выше; npm +2 | сходится |
+
+Заявки заморозки о адресах волны (`planning_screen.py:113/:954/:996`, `api.ts:593`, `model.ts:331`,
+`mock.ts:401`, `model.test.ts:265`, `test_plan_versions.py:487/:506/:538/:549/:584`,
+`dictionaries.py:38/:108`, `dictionaries_meta.py:34/:135-136`, `test_dictionaries.py:205/:218`,
+`drafts.ts:23`, `drafts.test.ts:52`) — все подтверждены на текущем дереве. Расхождений чисел и адресов нет.
+В рамках инкремента (код + бриф + заморозка) документ↔код расхождений не найдено; `task-spec-complete` —
+ложное срабатывание (should_fix №1), не неполнота брифа.
+
+## Дальше по канону
+
+verify к.2 **PASS** → review круг 2 (предел — три прогона, это второй). MR — только когда оба гейта
+дают `PASS` на одном SHA (`2511c60`); открывает оператор.
+
+## Архив
+
+Круг 1 — PASS (`bafbebf`, код `ca8c056`): 1106/0/0/11, ruff чист, npm 151/0, build чист, smoke 697/0,
+ui-check 63/0; deferred №1 круга 1 (нет серверного теста `basis_repro` в ответе) — ЗАКРЫТ волной
+(`test_plan_versions.py:538/:549/:584`). Полный текст круга 1 — ниже.
+
+### Круг 1 — PASS (`ca8c056`, до волны правок; действующие адреса — в круге 2)
 verdict: **PASS**
 commit: `ca8c056` (прогон — на рабочем дереве `1d78364` = `ca8c056` + заморозка-документ
 `docs/handoff/033-freeze.md`, docs-only; код идентичен `ca8c056`)
@@ -180,6 +436,3 @@ ost_assign 01.2027, as_of 12.2026, scrap_rates {00001: 0.10}, basis_months {12.2
 
 `skip` — 0; `deselect 11` — маркер slow (живая БД), назван. Расхождений чисел нет.
 
-## Архив
-
-пусто (круг 1).

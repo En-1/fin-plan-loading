@@ -25,6 +25,7 @@
 | [process/risk-classification.md](process/risk-classification.md) | Уровни риска, маршруты и модели — зеркало стандарта |
 | [backlog.md](backlog.md) | Отложенные находки: с измеренным эффектом / косметика. Планирующий чат читает при декомпозиции |
 | [process/planning-handoff.md](process/planning-handoff.md) | Передача **роли** планирующего чата: цикл работы, чего агент не может, как писать промпты, грабли, §8 — правила ведения плана. **Ведётся непрерывно**; сигналы ротации — в шапке |
+| [process/planning-handoff-archive.md](process/planning-handoff-archive.md) | Архив §7 записки планирующего контура: строки «Что открыто» старше последних семи записей — дословно (с 24.12) |
 | [../templates/planning-chat-prompt.md](../templates/planning-chat-prompt.md) | Стартовый промпт планирующего чата |
 | [../templates/planning-handoff-template.md](../templates/planning-handoff-template.md) | Канон структуры записки (составлен по этой записке) |
 | [process/testing-baseline.md](process/testing-baseline.md) | Команды, golden-master, «одна команда — одно число» |

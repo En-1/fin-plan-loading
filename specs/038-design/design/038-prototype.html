@@ -1,0 +1,1062 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>038-Д · Прототип «План выпуска» — волна правок живой приёмки 033</title>
+<style>
+/* ── Токены продукта: web/src/plan/screen.css (--fp-*) ── */
+:root{--fp-ink:#1a1b1e;--fp-calc:#3b5bdb;--fp-calc-bg:#f1f3fb;--fp-input:#8a5800;--fp-input-bg:#fff8e6;
+--fp-null:#5c5f66;--fp-warn:#bf4a08;--fp-danger:#c92a2a;--fp-ok:#257a35;--fp-line:#e9ecef;--fp-sep:#ced4da;
+--fp-svc-bg:#f8f9fa;--fp-locked-bg:#f4f4f5;--fp-m-blue:#228be6;--fp-m-blue-bg:#e7f5ff;
+--fp-col1-w:170px;--hh:26px;--relw:112px}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;color:var(--fp-ink);background:#eef0f2}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--fp-m-blue);outline-offset:1px}
+.num{font-variant-numeric:tabular-nums}
+/* ── панель прототипа (инструмент, в продукт не входит) ── */
+.p38{position:sticky;top:0;z-index:100;background:#1a1b1e;color:#fff;padding:8px 16px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:12.5px}
+.p38 b{font-size:13px}
+.segw{display:inline-flex;border:1px solid #495057;border-radius:6px;overflow:hidden}
+.segw button{background:transparent;border:0;color:#dee2e6;padding:4px 12px;cursor:pointer}
+.segw button[aria-pressed="true"]{background:#228be6;color:#fff;font-weight:600}
+.badge{padding:2px 10px;border-radius:99px;font-weight:600;background:#495057}
+.badge.ok{background:#257a35}.badge.bad{background:#c92a2a}
+.p38 button.link{background:transparent;border:1px solid #868e96;border-radius:6px;color:#fff;padding:3px 10px;cursor:pointer}
+/* ── блок ФД ── */
+.fd{max-width:1180px;margin:16px auto 20px;padding:18px 28px 24px;background:#fff;border:1px solid var(--fp-line);border-radius:10px;font-size:13.5px}
+.fd h1{font-size:20px;margin:0 0 4px}
+.fd h2{font-size:16px;margin:22px 0 8px;border-top:1px solid var(--fp-line);padding-top:14px}
+.fd table{border-collapse:collapse;width:100%;font-size:12.5px;margin:6px 0}
+.fd td,.fd th{border:1px solid var(--fp-line);padding:5px 8px;vertical-align:top;text-align:left}
+.fd ol,.fd ul{margin:4px 0;padding-left:22px}
+.fd li{margin:3px 0}
+.fd .muted{color:var(--fp-null)}
+.fd .q{border-left:3px solid var(--fp-m-blue);padding:4px 10px;margin:8px 0;background:#f8f9fa}
+.fd .q b{color:#1864ab}
+.sq{display:flex;flex-wrap:wrap;gap:6px 18px;margin:8px 0}
+.sq label{display:inline-flex;gap:6px;align-items:flex-start;font-size:13px;max-width:360px}
+.sq input{margin-top:3px}
+.chk{font-size:12.5px;margin-top:8px;padding:8px 10px;background:#f8f9fa;border-radius:6px}
+.chk .bad{color:var(--fp-danger);font-weight:700}.chk .ok{color:var(--fp-ok);font-weight:700}
+/* ── каркас ── */
+.stage-wrap{padding:14px 0 60px}
+.stage{margin:0 auto;background:#f8f9fa;min-height:600px;outline:1px dashed #adb5bd}
+.app-head{position:sticky;top:41px;z-index:50;height:56px;background:#fff;border-bottom:1px solid var(--fp-line);display:flex;align-items:center;gap:12px;padding:0 16px}
+.app-head .logo{font-weight:700}.app-head .usr{margin-left:auto;color:var(--fp-null);font-size:12.5px}
+.app-body{display:flex;align-items:stretch}
+.rail{width:56px;flex:none;border-right:1px solid var(--fp-line);background:#fff;display:flex;flex-direction:column;align-items:center;gap:10px;padding-top:14px}
+.rail span{width:32px;height:32px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--fp-null)}
+.rail span.on{background:var(--fp-m-blue-bg);color:#1864ab}
+.main{flex:1;min-width:0;padding:14px 16px}
+/* ── тулбар (живая .fp-toolbar) ── */
+.toolbar{position:sticky;top:97px;z-index:35;background:#fff;border:1px solid var(--fp-line);border-radius:8px;padding:8px 12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;box-shadow:0 2px 8px rgba(0,0,0,.04);margin-bottom:14px}
+.seg{display:inline-flex;border:1px solid var(--fp-sep);border-radius:6px;overflow:hidden;flex:none}
+.seg button{background:#fff;border:0;padding:0 13px;height:28px;cursor:pointer;font-size:12.5px}
+.seg button[aria-pressed="true"]{background:#e7f5ff;color:#1864ab;font-weight:600}
+.seg .short{display:none}
+.tsep{width:1px;align-self:stretch;background:var(--fp-line);flex:none}
+.tf{display:flex;align-items:center;gap:4px;flex:none}
+.tf .lbl{color:var(--fp-null);font-size:11px;white-space:nowrap}
+.tf .val{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--fp-sep);border-radius:4px;padding:0 8px;height:28px;font-size:12.5px;background:#fff;white-space:nowrap;cursor:default}
+.tf.corr .val{background:var(--fp-calc-bg)}
+.dot{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
+.dot.agreed{background:var(--fp-ok)}
+.dot.draft{width:6px;height:6px;border:2px solid var(--fp-null);background:transparent}
+.dot.plan{background:var(--fp-m-blue)}
+.wnav{display:flex;gap:3px;flex:none}
+.wbtn{border:1px solid var(--fp-line);background:#fff;width:24px;height:26px;border-radius:6px;cursor:pointer;font-size:15px;line-height:1;padding:0}
+.hsel{height:26px;border:1px solid var(--fp-sep);border-radius:4px;font-size:12.5px;width:52px;background:#fff}
+.mchips{display:flex;gap:5px;align-items:center;flex-wrap:wrap;flex:none}
+.mchip{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border:1px solid var(--fp-line);border-radius:99px;font-size:12px;background:#fff;color:var(--fp-ok)}
+.mchip.closed{background:var(--fp-locked-bg);color:var(--fp-null)}
+.mchip .short{display:none}
+.tspace{flex:1}
+.actions{display:flex;gap:8px;align-items:center;flex:none}
+.btn{height:30px;padding:0 14px;border:1px solid var(--fp-sep);border-radius:4px;background:#fff;font-size:12.5px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn:hover{background:var(--fp-svc-bg)}
+.btn.icon{width:32px;padding:0;justify-content:center}
+.btn.primary{background:#228be6;border-color:#228be6;color:#fff}
+.btn.ok{color:var(--fp-ok);border-color:var(--fp-ok)}
+.btn.danger{color:var(--fp-danger);border-color:var(--fp-danger)}
+.badge-n{display:inline-flex;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#fff;color:#1864ab;border:1px solid var(--fp-m-blue);align-items:center;justify-content:center;font-size:11px;font-weight:700}
+.more{display:none;position:relative}
+.menu{position:absolute;right:0;top:34px;background:#fff;border:1px solid var(--fp-sep);border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.15);padding:4px;display:none;z-index:60;min-width:230px}
+.menu.open{display:block}
+.menu button{display:block;width:100%;text-align:left;border:0;background:#fff;padding:7px 10px;border-radius:4px;cursor:pointer;font-size:12.5px}
+.menu button:hover{background:var(--fp-svc-bg)}
+/* варианты сжатия */
+.s1 .tf{flex-direction:column;align-items:stretch;gap:0}
+.s1 .tf .lbl{font-size:9.5px;text-transform:uppercase;letter-spacing:.04em;line-height:1.3}
+.s1 .tf .val{height:24px}
+.s2 .mchip .full{display:none}.s2 .mchip .short{display:inline}
+.s2 .mchip{padding:0 7px}
+.s3 .seg .full{display:none}.s3 .seg .short{display:inline}
+.s4 .xl-text{display:none}
+.s5 .rare{display:none}.s5 .more{display:inline-flex}
+.s6 .cap-time{display:none}
+/* ── блоки ── */
+.blk{border:1px solid var(--fp-line);border-radius:8px;margin-bottom:16px;background:#fff;overflow:hidden}
+.blk-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:9px 14px;border-bottom:1px solid var(--fp-line)}
+.blk-h h2{font-size:15px;font-weight:700;margin:0}
+.blk-h .sub{font-size:12px;color:var(--fp-null)}
+.grow{flex:1}
+.fchip{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:99px;border:1px solid var(--fp-line);background:#fff;cursor:pointer;font-size:12.5px}
+.fchip:hover{background:var(--fp-svc-bg)}
+.fchip[aria-pressed="true"]{background:var(--fp-input-bg);border-color:#e4c588;color:#7a4f00;font-weight:600}
+.fchip.rel{margin-left:6px;border-style:dashed}
+.rel-note{font-size:12px;color:var(--fp-null)}
+.empty{padding:40px;text-align:center;color:var(--fp-null);font-size:15px}
+/* ── таблицы ── */
+.gt{overflow:auto;max-height:560px;background:#fff;scrollbar-width:thin}
+table.grid{border-collapse:separate;border-spacing:0;table-layout:fixed}
+.grid th{position:sticky;top:0;background:#fff;font-size:11px;font-weight:700;color:var(--fp-null);text-transform:uppercase;letter-spacing:.03em;border-bottom:1px solid var(--fp-line);text-align:right;padding:2px 9px;white-space:nowrap;height:var(--hh);z-index:20}
+.grid th.r2{top:var(--hh)}
+.grid th.l{text-align:left}
+.grid th span{display:block}
+.grid th .cutsub{font-size:10px;font-weight:500;text-transform:none;letter-spacing:0;line-height:1.2}
+.grid th.c-dir{left:0;z-index:40;height:52px}
+.grid th.c-grp{left:var(--fp-col1-w);z-index:38;height:52px;border-right:2px solid var(--fp-sep)}
+.grid th.mh{text-align:center;background:#f8f9fc;color:#1864ab}
+.grid th.gsep{border-left:2px solid var(--fp-sep)}
+.grid th.mo{background:#f3fbf5;color:var(--fp-ok)}
+.grid td{padding:0 9px;height:30px;border-bottom:1px solid var(--fp-line);white-space:nowrap;text-align:right;background:#fff}
+.grid td.l{text-align:left}
+.grid td.c-dir{position:sticky;left:0;z-index:5}
+.grid td.c-grp{position:sticky;left:var(--fp-col1-w);z-index:5;border-right:2px solid var(--fp-sep)}
+.grid td.gsep{border-left:2px solid var(--fp-sep)}
+.grid td.nullv{color:var(--fp-null)}
+.grid td.neg{color:var(--fp-danger)}
+.grid td.c-calc{background:var(--fp-calc-bg);color:var(--fp-calc);font-weight:600}
+.grid td.km{background:var(--fp-input-bg);color:var(--fp-input);border:1px dashed #d9c29a;border-radius:0;font-weight:600}
+.grid td.km.nullv{color:var(--fp-null);font-weight:400}
+.grid tr.dirhead td{background:#f8f9fc;font-weight:700;border-top:2px solid var(--fp-sep)}
+.grid tr.dirhead td.c-calc{background:#e8ebf8}
+.grid tr.sumrow td{font-weight:700;border-top:2px solid var(--fp-sep);background:#fcfcfd}
+.grid tr.sumrow td.c-calc{background:#e8ebf8}
+.grid tr.svc td{background:var(--fp-svc-bg);color:var(--fp-null);font-size:12.5px}
+.grid td.svcval{color:var(--fp-null);font-style:italic;font-weight:400}
+.dv-neg{color:var(--fp-danger)!important}.dv-pos{color:var(--fp-ok)!important}
+/* закреплённый правый блок */
+.grid th.rel1{right:0;z-index:46;height:var(--hh);background:var(--fp-calc-bg);color:var(--fp-calc)}
+.grid th.rva{right:224px}.grid th.rvd{right:112px}.grid th.rdz{right:0}
+.grid th.rva,.grid th.rvd,.grid th.rdz{z-index:44;background:var(--fp-calc-bg);color:var(--fp-calc)}
+.grid td.rva,.grid td.rvd,.grid td.rdz{position:sticky;z-index:8;background:var(--fp-calc-bg)}
+.grid td.rva{right:224px;border-left:2px solid var(--fp-sep);box-shadow:-8px 0 8px -8px rgba(0,0,0,.3)}
+.grid td.rvd{right:112px}.grid td.rdz{right:0}
+.grid tr.dirhead td.rva,.grid tr.dirhead td.rvd,.grid tr.dirhead td.rdz{background:#e8ebf8}
+.grid tr.sumrow td.rva,.grid tr.sumrow td.rvd,.grid tr.sumrow td.rdz{background:#e8ebf8}
+.grid tr.svc td.rva,.grid tr.svc td.rvd,.grid tr.svc td.rdz{background:var(--fp-svc-bg)}
+/* клетки ввода (живые .fp-cellbtn/.fp-td.editing) */
+.grid td.trc{padding:0 4px}
+.trw{display:flex;align-items:center;justify-content:flex-end;gap:3px;height:100%}
+.grid td.trc.editing{overflow:visible}
+.tr-in{width:100%;height:24px;border:1px solid var(--fp-m-blue);border-radius:4px;text-align:right;padding:0 6px;font:inherit;font-variant-numeric:tabular-nums;background:#fff}
+.tr-in.err{border-color:var(--fp-danger);border-width:2px}
+.cellbtn{border:1px dashed transparent;background:#fff;color:var(--fp-null);border-radius:5px;padding:3px 8px;cursor:pointer;font-variant-numeric:tabular-nums;font-size:12.5px;min-width:62px;text-align:center;white-space:nowrap}
+.cellbtn:hover{border-color:#d9c29a;background:var(--fp-input-bg)}
+.cellbtn.none{font-size:11px;color:var(--fp-null)}
+.cellbtn.set{border-style:solid;border-color:#e4c588;color:var(--fp-ink);font-weight:600;background:var(--fp-input-bg)}
+.cellbtn.out{color:var(--fp-danger)}.cellbtn.inc{color:var(--fp-ok)}
+.cellbtn.draft{border:1px solid var(--fp-input);background:#ffefc9;color:#7a4f00;font-weight:700}
+.cellbtn.cancel{border:1px dashed var(--fp-warn);color:var(--fp-null)}
+.cellbtn .dmk{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--fp-input);margin-left:6px;vertical-align:middle}
+.cellbtn.cancel .dmk{background:var(--fp-warn)}
+.mini{border:0;background:none;cursor:pointer;color:var(--fp-input);font-size:14px;padding:0 3px;line-height:1}
+.mini.undo{color:var(--fp-warn);font-size:13px}
+.mini:hover{text-decoration:underline}
+/* редактор переноса */
+.dlg{position:fixed;z-index:200;width:360px;background:#fff;border:1px solid var(--fp-sep);border-radius:8px;box-shadow:0 10px 30px rgba(0,0,0,.22);padding:14px 16px}
+.dlg[hidden]{display:none}
+.dlg h3{font-size:14px;margin:0 0 10px}
+.dlg .row{display:flex;align-items:center;gap:8px;margin:6px 0;font-size:13px}
+.dlg .row label{flex:1;color:var(--fp-null)}
+.dlg input[type=text],.dlg select{height:28px;border:1px solid var(--fp-sep);border-radius:4px;padding:0 8px;font:inherit;text-align:right;width:120px}
+.dlg input[readonly]{background:var(--fp-svc-bg)}
+.dlg .total{font-weight:700}
+.dlg .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
+.dlg .note{font-size:12px;color:var(--fp-null);margin-top:6px}
+/* тултип и тост */
+.tip{position:fixed;z-index:300;max-width:380px;background:#1a1b1e;color:#fff;font-size:12.5px;line-height:1.45;padding:7px 10px;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.25);pointer-events:none}
+.tip[hidden]{display:none}
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:300;background:#1a1b1e;color:#fff;padding:9px 16px;border-radius:8px;font-size:13px;max-width:70vw;box-shadow:0 6px 20px rgba(0,0,0,.3)}
+.toast[hidden]{display:none}
+@media print{.p38,.tip,.toast{display:none}}
+</style>
+</head>
+<body>
+<noscript><p style="padding:16px">Прототипу нужен JavaScript (всё локально, без сети).</p></noscript>
+
+<div class="p38" role="group" aria-label="Инструмент прототипа — в продукт не входит">
+  <b>038-Д · прототип</b>
+  <span>Экран:</span>
+  <span class="segw" id="segw">
+    <button type="button" data-w="1280" aria-pressed="true">1280</button>
+    <button type="button" data-w="1920" aria-pressed="false">1920</button>
+  </span>
+  <span class="badge" id="tb-badge">тулбар: измерение…</span>
+  <span id="mem-note"></span>
+  <button type="button" class="link" id="reset">Сбросить память браузера</button>
+  <button type="button" class="link" id="fd-toggle">Свернуть ФД</button>
+</div>
+
+<section class="fd" id="fd" aria-labelledby="fd-t">
+<h1 id="fd-t">ФД волны правок живой приёмки 033 — что изменено, что смотреть, вопросы</h1>
+<p class="muted">Окно 038, шаг 1 (дизайн). Один файл, без сети. Код продукта не тронут. Прототип — носитель решений Д.1–Д.5; после визуальной приёмки правки идут в реализацию (шаг 2).</p>
+
+<h2>1. Что изменено относительно живой формы</h2>
+<table>
+<tr><th style="width:8%">Д.</th><th style="width:24%">В живой форме</th><th>В прототипе</th><th style="width:17%">Где смотреть</th></tr>
+<tr><td><b>Д.1</b></td><td>Блок «Расч. выпуск / Δвып / Δзак» стоит слева, сразу после «Остатков»; в строках групп — «—».</td><td>Блок перенесён в самую правую область таблицы, <b>закреплён</b> при горизонтальном скролле. Заполнен и по направлениям, и по группам; сумма групп = итог направления. По «Сетям» итоги — реальные числа диагностики §E.</td><td>Чек-лист, п. 4–5</td></tr>
+<tr><td><b>Д.2</b></td><td>Кнопки скрытия нет.</td><td>Кнопка «Выпуск и Δ» рядом с «Подряд / Серебро». Умолчание — <b>скрыт</b>; состояние запоминается в браузере; Excel следует за кнопкой.</td><td>П. 4, 7</td></tr>
+<tr><td><b>Д.3</b></td><td>Тулбар при 1280 переносится на две строки; точки статуса — у поля; надпись «Корректировка №…» — отдельным элементом.</td><td>Точки — <b>внутри</b> полей «Базис» и «Версия»; надписи в тулбаре нет, её содержание — в тултипе поля «Версия» (режим виден голубым фоном поля). Тулбар — одна строка при 1280 и 1920. Дополнительные сжатия — вопросы В1–В7.</td><td>П. 1–3</td></tr>
+<tr><td><b>Д.4</b></td><td>0 в переносе запрещён (поправка 033/П.6): «итог-абсолют» &gt; 0.</td><td>Ввод 0 (инлайн и в редакторе) <b>очищает клетку</b>; видимое состояние «нет переноса». Сервер не меняется: 0 не отправляется.</td><td>П. 8–10</td></tr>
+<tr><td><b>Д.5</b></td><td>—</td><td>Этот блок: изменения, чек-лист, пронумерованные вопросы.</td><td>—</td></tr>
+</table>
+<p class="muted">Не дизайн и сюда не входит: фикс сервера <code>basis_repro_sums</code> (Δ зависит от начала окна) — §C и сценарий D2 диагностики 033; смена формулы брака; тултип Δ при расхождении слепков (В-7 — оставлено как есть).</p>
+
+<h2>2. Чек-лист визуальной приёмки</h2>
+<ol>
+<li><b>Шапка, 1280</b> (умолчание). Тулбар — одна строка; в чёрной панели сверху зелёная плашка «одна строка · запас N px». Наведите (или Tab) на точки внутри «Базис» (зелёная — «Согласован») и «Версии» (серая полая — «Черновик»). Надписи «Корректировка №35» в тулбаре нет: наведите на поле «Версия» — полный текст в тултипе.</li>
+<li><b>1920</b>: переключите в панели — тулбар также одна строка. Верните 1280.</li>
+<li><b>Запас</b>: в разделе 4 снимите все галочки С1–С6 — плашка станет красной: это состояние живой формы плюс два ваших предложения. Включайте по одной и смотрите запас.</li>
+<li><b>Блок Δ</b>: при первом открытии блока «Расч. выпуск / Δвып / Δзак» в таблице <b>нет</b>. Нажмите «Выпуск и Δ» справа от «Серебро» — блок появился в правом краю. Прокрутите таблицу влево — блок стоит на месте, с тенью-границей. Нажмите ещё раз — исчез; перезагрузите страницу — состояние сохранилось.</li>
+<li><b>Числа блока</b>: «Сети» — 212 673,37 / 298,84 / 298,84 (как в §E diagnostics). «Цепи + Браслеты + Кольцы» + серебро (включите «Серебро») = итог; без серебра итог больше суммы видимых групп на 3 940,55 — наведите на клетку направления: расшифровка в тултипе (вопрос В9). «Розница»: Δзак «Франчайзи» −25,00 красным, сумма 15,00. «ВЭД» — 0,00/0,00 (чистый лист).</li>
+<li><b>«Подряд»</b>: строка «В тч подряд» — в блоке «—» (вопрос В12).</li>
+<li><b>Excel следует кнопке</b>: «⤓ Excel» при скрытом блоке — сообщение «исключён из выгрузки», при показанном — «включён».</li>
+<li><b>Перенос, инлайн</b>: «Выпуск по группам» → «Цепи» янв.27 −150,00 (сохранён), «Браслеты» янв.27 −200,00 (черновик ●). Клик по клетке «Браслеты» → введите <b>0</b> → Enter: клетка «нет», без ●, кнопка «Сохранить» погасла (черновиков 0). То же на «Цепи»: клетка «нет» + ● и ↺ — черновик отмены сохранённого переноса (тултип объясняет, «Сохранить» снова активна); ↺ возвращает.</li>
+<li><b>Перенос, редактор</b>: двойной клик (или ⋯) на «Кольца» фев.27 (−80,00) → редактор «База ± Плановый запуск = итог». Введите итог 0 — кнопка станет «Убрать перенос».</li>
+<li><b>Состояние «нет переноса»</b>: пустая клетка показывает серое «нет», а не пустоту; тултип подсказывает ввод.</li>
+<li><b>Клавиатура</b>: Tab доходит до точек, клеток и кнопок, тултип показывается по фокусу, Esc его закрывает и закрывает редактор.</li>
+</ol>
+
+<h2>3. Вопросы владельцу</h2>
+<p><b>А. Сжатие шапки сверх ваших двух предложений</b> (все — галочки раздела 4; без них при 1280 тулбар переносится, при 1920 — влезает):</p>
+<div class="q"><b>В1.</b> Подпись «Базис / Версия / Слепок» — <b>над</b> значением внутри поля (двухэтажное поле), а не слева: около −130 px ширины, +6 px высоты. Оставляем?</div>
+<div class="q"><b>В2.</b> Чипы месяцев в тулбаре — компактные «Д Я Ф М + замок» (полное имя — в тултипе), около −135 px. Или оставить полные?</div>
+<div class="q"><b>В3.</b> Сегмент «Планирование | Сравнение итогов» → «План | Итоги», около −125 px. Названия устраивают?</div>
+<div class="q"><b>В4.</b> Кнопка «⤓ Excel» — только глиф ⤓ (как «Согласовать» / «Отменить»), около −45 px.</div>
+<div class="q"><b>В5.</b> Редкие действия «Шаблон / Согласовать / Отменить» — под одно «⋯», около −80 px. Или «Согласовать» оставить на виду?</div>
+<div class="q"><b>В6.</b> Слепок — только дата «24.12» (время — в тултипе), около −50 px.</div>
+<div class="q"><b>В7.</b> Самый большой резерв: чипы месяцев перенести из тулбара в строку заголовка блока «Заказы по направлениям» (они управляют колонками таблиц), около −330 px — тогда тулбар влезает при 1280 даже с подписями слева. Решение 035/П.6 «чипы остаются в тулбаре» — менять?</div>
+<p><b>Б. Предметная логика — не решаю, показал так:</b></p>
+<div class="q"><b>В8.</b> Δвып: в §E (окно А) «Расч. выпуск» 212 673,37 минус выпуск базиса 209 154,91 = 3 518,46, а Δвып = 298,84. Что показывают эти 3 518,46 и что такое Δвып строки группы? В прототипе Δвып групп разложена в сумму 298,84.</div>
+<div class="q"><b>В9.</b> Серебро: итог направления по блоку включает серебро-группы (как ЕщеЗаяв)? При скрытом серебре сумма видимых групп меньше итога. Предложение: в клетке направления мелкая пометка «в т.ч. серебро N» (сейчас — только в тултипе). Серебро-строки в блоке заполнять и помечать «справочно»?</div>
+<div class="q"><b>В10.</b> Ввод 0 в клетку <b>сохранённого</b> переноса = черновик отмены (запишется при «Сохранить», ↺ возвращает), без второго шага подтверждения. Верно ли, и нужен ли второй шаг (деструктивное — двумя шагами)?</div>
+<div class="q"><b>В11.</b> Ввод 0 в клетку без переноса — ничего не меняется, сообщение «Переноса не было». Так?</div>
+<div class="q"><b>В12.</b> Строка «В тч подряд»: в трёх колонках блока «—» (справочная строка ЗаяУтвД) — или числа?</div>
+<div class="q"><b>В13.</b> Подпись блока — «Выпуск и Δ за пересечение», кнопки — «Выпуск и Δ». Утвердить или предложить свою.</div>
+<div class="q"><b>В14.</b> Excel при скрытом блоке: три колонки исключаются с листа полностью — и с листа «Правки»/сверки тоже? Состояние кнопки храним только в браузере (решение 24.12) или на сервере в профиле?</div>
+
+<h2>4. Варианты сжатия шапки — галочки к вопросам В1–В7</h2>
+<div class="sq" id="sq">
+<label><input type="checkbox" data-s="s1">С1 · подпись над значением (В1)</label>
+<label><input type="checkbox" data-s="s2">С2 · компактные чипы месяцев (В2)</label>
+<label><input type="checkbox" data-s="s3">С3 · короткий сегмент «План | Итоги» (В3)</label>
+<label><input type="checkbox" data-s="s4">С4 · Excel — глиф (В4)</label>
+<label><input type="checkbox" data-s="s5">С5 · редкие действия под «⋯» (В5)</label>
+<label><input type="checkbox" data-s="s6">С6 · слепок — только дата (В6)</label>
+<label><input type="checkbox" data-s="s7">С7 · чипы месяцев — в заголовок блока (В7)</label>
+</div>
+<div class="chk" id="chk">Самопроверка данных: считается…</div>
+
+<h2>5. Данные, расхождения, отступления</h2>
+<ul>
+<li><b>Реальные</b> (диагностика 033 §E, базис 26 + версия 35, окно дек.26–мар.27): по «Сетям» — План прошлый и ЗаяУтв за дек–фев, корректировки янв 198,84 / фев 100, «Расч. выпуск» 212 673,37, Δвып/Δзак 298,84; слепок 66. ЕщеЗаяв и «План новый» «Сетей» получены из этих величин по формулам ФД §4 (суммарно 99 480,25 и 204 741,30 — числа §E).</li>
+<li><b>Условные</b>: разложение по группам, названия групп, ЗаяНеСогл, Остатки, март, другие направления, таблица «Выпуск по группам» (запуск = ЗяУтв, брак 5 %), номера/даты версий. Суммы групп = итог направления — точно, проверяется автоматически (раздел 4).</li>
+<li><b>Расхождение с мандатом</b>: <code>web/src/plan/PlanOutputPage.tsx</code> не существует — состояние фильтра «Подряд / Серебро» в <code>web/src/pages/PlanOutputPage.tsx:213</code>. Не перерешал, читаю по факту.</li>
+<li><b>Отступления от роли designer</b> — по мандату: без smoke.js / ui-check.js (инвариант сумм — встроенный, раздел 4), отдельного ФД-документа нет.</li>
+<li><b>Чем проверено</b>: логика прогнана в node на заглушке DOM (33 проверки: рендер, скрытие/показ и память, переносы 0, ↺, редактор, суммы) и статически (разметка, синтаксис JS, нет внешних ссылок). <b>Не проверено</b>: вёрстка, закрепление и ширина тулбара в настоящем браузере — на станции нет браузера; плашку «одна строка / запас px» смотрите при открытии.</li>
+</ul>
+</section>
+
+<div class="stage-wrap"><div class="stage" id="stage" style="width:1280px">
+<div class="app">
+<header class="app-head"><span class="logo">fin-plan</span><span>План выпуска</span><span class="usr">Оператор ФП · fin_plan</span></header>
+<div class="app-body">
+<nav class="rail" aria-label="Меню (свёрнуто)"><span>▦</span><span>▤</span><span class="on">▦</span><span>≣</span></nav>
+<main class="main">
+<div class="toolbar" id="tb">
+  <div class="seg" role="group" aria-label="Страницы">
+    <button type="button" data-tab="plan" aria-pressed="true"><span class="full">Планирование</span><span class="short">План</span></button>
+    <button type="button" data-tab="cmp" aria-pressed="false"><span class="full">Сравнение итогов</span><span class="short">Итоги</span></button>
+  </div>
+  <div class="tsep" aria-hidden="true"></div>
+  <div class="tf" tabindex="0" data-tip="Базис v26 — эталон: согласованная версия плана (от 11.12). Дефолт — последний согласованный. Покрывает дек.26–фев.27: март.27 в базисе без строк.">
+    <span class="lbl">Базис</span><span class="val"><span class="dot agreed" tabindex="0" role="img" aria-label="Статус: согласован" data-tip="Согласован — версия является эталоном"></span>v26</span>
+  </div>
+  <div class="tf corr" tabindex="0" data-tip="Корректировка №35 — запись от 23.12, статус: черновик. Режим «Корректировка»: «Сохранить» запишет новую версию того же плана (входы последней версии + текущие черновики). Слепок режим не меняет.">
+    <span class="lbl">Версия</span><span class="val"><span class="dot draft" tabindex="0" role="img" aria-label="Статус: черновик" data-tip="Черновик — не согласована, не эталон"></span>№35</span>
+  </div>
+  <div class="tf" tabindex="0" data-tip="Слепок #66 от 24.12 06:03 — срез факта (последний по умолчанию). По этому слепку уже есть план.">
+    <span class="lbl">Слепок</span><span class="val">24.12<span class="cap-time">&nbsp;06:03</span><span class="dot plan" tabindex="0" role="img" aria-label="По этому слепку есть план" data-tip="По этому слепку уже есть план"></span></span>
+  </div>
+  <div class="tsep" aria-hidden="true"></div>
+  <div class="wnav" role="group" aria-label="Окно: сдвиг старта на месяц">
+    <button type="button" class="wbtn" data-say="В прототипе 038 окно фиксировано: дек.26–мар.27" aria-label="Окно на месяц раньше" data-tip="Сдвинуть окно на месяц раньше">‹</button>
+    <button type="button" class="wbtn" data-say="В прототипе 038 окно фиксировано: дек.26–мар.27" aria-label="Окно на месяц позже" data-tip="Сдвинуть окно на месяц позже">›</button>
+  </div>
+  <select class="hsel" aria-label="Горизонт окна, месяцев" data-say="В прототипе 038 горизонт фиксирован: 4 месяца"><option>3</option><option selected>4</option></select>
+  <span id="chipsSlot"><span class="mchips" id="mchips"></span></span>
+  <div class="tspace"></div>
+  <div class="actions">
+    <button type="button" class="btn icon rare" data-say="Шаблон с базисом: заполнить и загрузить в «Загрузке плана»" aria-label="Шаблон с базисом" data-tip="Шаблон с базисом: заполнить и загрузить в «Загрузке плана»">📄</button>
+    <button type="button" class="btn" id="xl" data-tip="Выгрузка текущего экрана — «что видно — то выгружается». Блок «Выпуск и Δ» следует за кнопкой скрытия">⤓<span class="xl-text">&nbsp;Excel</span></button>
+    <button type="button" class="btn icon ok rare" data-say="Согласовать черновик — подтверждение (в прототипе не показано)" aria-label="Согласовать" data-tip="Согласовать черновик: статус → согласованный">✓</button>
+    <button type="button" class="btn icon danger rare" data-say="Отменить несохранённые правки — подтверждение (в прототипе не показано)" aria-label="Отменить" data-tip="Отменить несохранённые правки черновиков">✕</button>
+    <span class="more"><button type="button" class="btn icon" id="more-btn" aria-haspopup="true" aria-expanded="false" aria-label="Ещё действия" data-tip="Шаблон · Согласовать · Отменить">⋯</button>
+      <span class="menu" id="more-menu">
+        <button type="button" data-say="Шаблон с базисом: заполнить и загрузить в «Загрузке плана»">Шаблон с базисом</button>
+        <button type="button" data-say="Согласовать черновик — подтверждение (в прототипе не показано)">Согласовать черновик</button>
+        <button type="button" data-say="Отменить несохранённые правки — подтверждение (в прототипе не показано)">Отменить правки</button>
+      </span></span>
+    <button type="button" class="btn primary" id="save" data-say="Сохранить: диалог подтверждения (в прототипе не показано)">Сохранить <span class="badge-n" id="draft-n">1</span></button>
+  </div>
+</div>
+
+<div id="page-plan">
+<section class="blk">
+  <div class="blk-h">
+    <h2>Заказы по направлениям</h2><span class="sub">граммы, 2 знака</span>
+    <span class="grow"></span><span id="blkChipsSlot"></span>
+    <button type="button" class="fchip" id="f-pod" aria-pressed="false" data-tip="Показать строки «В тч подряд» — ЗаяУтвД: утверждённые заказы с видом договора «Д» (давальческое)">Подряд</button>
+    <button type="button" class="fchip" id="f-silver" aria-pressed="false" data-tip="Показать серебро-группы направления (металл — производный от группы; не входит в ИТОГО и балансы, В4)">Серебро</button>
+    <button type="button" class="fchip rel" id="f-rel" aria-pressed="false" data-tip="Показать блок «Расч. выпуск / Δвып / Δзак» в правой закреплённой области. По умолчанию скрыт; состояние запоминается в браузере; Excel-экспорт следует за кнопкой">Выпуск и Δ</button>
+    <span class="rel-note" id="rel-note"></span>
+  </div>
+  <div class="gt"><table class="grid" id="orders"></table></div>
+</section>
+
+<section class="blk">
+  <div class="blk-h">
+    <h2>Выпуск по группам</h2><span class="sub">граммы, 2 знака · «Сети», золото</span><span class="grow"></span>
+    <span class="sub">месяц отнесения остатков: янв.27 (первый открытый)</span>
+  </div>
+  <div class="gt"><table class="grid" id="output"></table></div>
+</section>
+</div>
+<div id="page-cmp" class="empty" hidden>Стр. 2 «Сравнение итогов» — вне предмета 038.</div>
+</main></div></div></div></div>
+
+<div class="tip" id="tip" role="tooltip" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<div class="dlg" id="editor" role="dialog" aria-modal="true" aria-labelledby="ed-t" hidden>
+  <h3 id="ed-t">Перенос объёма выпуска</h3>
+  <div class="row"><label id="ed-bl">База (⟲ — остаток заявки группы за месяц)</label><input type="text" id="ed-base" readonly aria-labelledby="ed-bl"></div>
+  <div class="row"><label for="ed-sign">Знак</label><select id="ed-sign"><option value="-1">−</option><option value="1">+</option></select><label for="ed-launch" style="flex:0 0 auto">Плановый запуск</label><input type="text" id="ed-launch" inputmode="decimal"></div>
+  <div class="row"><span style="flex:1">= Итог переноса (X → X+1)</span><span class="total num" id="ed-total"></span></div>
+  <div class="row"><label for="ed-comp">Основание (необязательно)</label><input type="text" id="ed-comp" style="width:190px;text-align:left"></div>
+  <div class="foot"><button type="button" class="btn" id="ed-cancel">Отмена</button><button type="button" class="btn primary" id="ed-ok">Записать черновик</button></div>
+  <div class="note">Итог 0 = убрать перенос: на сервер 0 не отправляется. В X — минус, в X+1 — плюс; минус = обратный перенос.</div>
+</div>
+
+<script>
+'use strict';
+const DATA = {
+ "months": [
+  {
+   "k": "2026-12",
+   "label": "дек.26",
+   "short": "Д",
+   "open": false
+  },
+  {
+   "k": "2027-01",
+   "label": "янв.27",
+   "short": "Я",
+   "open": true
+  },
+  {
+   "k": "2027-02",
+   "label": "фев.27",
+   "short": "Ф",
+   "open": true
+  },
+  {
+   "k": "2027-03",
+   "label": "мар.27",
+   "short": "М",
+   "open": true
+  }
+ ],
+ "dirs": [
+  {
+   "name": "Сети",
+   "davalka": [
+    0.0,
+    1240.0,
+    860.0,
+    0.0
+   ],
+   "groups": [
+    {
+     "name": "Цепи",
+     "silver": false,
+     "ns": 4210.35,
+     "os": 5900.4,
+     "pp": [
+      38240.5,
+      26130.7,
+      30100.0,
+      null
+     ],
+     "zu": [
+      38000.15,
+      10486.4,
+      0.0,
+      0.0
+     ],
+     "km": {
+      "1": 198.84
+     },
+     "ez": [
+      0.0,
+      16083.49,
+      30100.0,
+      0.0
+     ],
+     "pn": [
+      38000.15,
+      26569.89,
+      30100.0,
+      0.0
+     ],
+     "rv": 94820.12,
+     "dv": 120.5,
+     "dz": 198.84
+    },
+    {
+     "name": "Браслеты",
+     "silver": false,
+     "ns": 5120.0,
+     "os": 4480.72,
+     "pp": [
+      27811.26,
+      18500.0,
+      22700.0,
+      null
+     ],
+     "zu": [
+      27774.5,
+      8000.0,
+      0.0,
+      0.0
+     ],
+     "km": {
+      "2": 100.0
+     },
+     "ez": [
+      0.0,
+      10536.76,
+      22800.0,
+      0.0
+     ],
+     "pn": [
+      27774.5,
+      18536.76,
+      22800.0,
+      0.0
+     ],
+     "rv": 69894.7,
+     "dv": 178.34,
+     "dz": 100.0
+    },
+    {
+     "name": "Кольца",
+     "silver": false,
+     "ns": 3080.0,
+     "os": 2814.0,
+     "pp": [
+      16960.0,
+      12000.0,
+      12000.0,
+      null
+     ],
+     "zu": [
+      17000.0,
+      4000.0,
+      0.0,
+      0.0
+     ],
+     "km": {},
+     "ez": [
+      0.0,
+      7960.0,
+      12000.0,
+      0.0
+     ],
+     "pn": [
+      17000.0,
+      11960.0,
+      12000.0,
+      0.0
+     ],
+     "rv": 44018.0,
+     "dv": 0.0,
+     "dz": 0.0
+    },
+    {
+     "name": "Серебро (прочее)",
+     "silver": true,
+     "ns": 310.2,
+     "os": 0.0,
+     "pp": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "zu": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "km": {},
+     "ez": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pn": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "rv": 3940.55,
+     "dv": 0.0,
+     "dz": 0.0
+    }
+   ]
+  },
+  {
+   "name": "Розница",
+   "davalka": [
+    0.0,
+    310.0,
+    0.0,
+    0.0
+   ],
+   "groups": [
+    {
+     "name": "Сеть магазинов",
+     "silver": false,
+     "ns": 1240.8,
+     "os": 2150.33,
+     "pp": [
+      12400.0,
+      11050.25,
+      10900.0,
+      null
+     ],
+     "zu": [
+      11980.4,
+      4300.1,
+      0.0,
+      0.0
+     ],
+     "km": {
+      "1": 40.0
+     },
+     "ez": [
+      0.0,
+      7209.75,
+      10900.0,
+      0.0
+     ],
+     "pn": [
+      11980.4,
+      11509.85,
+      10900.0,
+      0.0
+     ],
+     "rv": 21340.77,
+     "dv": 12.4,
+     "dz": 40.0
+    },
+    {
+     "name": "Франчайзи",
+     "silver": false,
+     "ns": 640.0,
+     "os": 1480.0,
+     "pp": [
+      9800.5,
+      8300.0,
+      7600.0,
+      null
+     ],
+     "zu": [
+      9100.0,
+      2100.0,
+      0.0,
+      0.0
+     ],
+     "km": {
+      "1": -25.0
+     },
+     "ez": [
+      0.0,
+      6875.5,
+      7600.0,
+      0.0
+     ],
+     "pn": [
+      9100.0,
+      8975.5,
+      7600.0,
+      0.0
+     ],
+     "rv": 16208.1,
+     "dv": -3.9,
+     "dz": -25.0
+    },
+    {
+     "name": "Интернет-магазин",
+     "silver": false,
+     "ns": 210.0,
+     "os": 610.0,
+     "pp": [
+      3200.0,
+      2450.0,
+      2100.0,
+      null
+     ],
+     "zu": [
+      2050.0,
+      650.0,
+      0.0,
+      0.0
+     ],
+     "km": {},
+     "ez": [
+      0.0,
+      2950.0,
+      2100.0,
+      0.0
+     ],
+     "pn": [
+      2050.0,
+      3600.0,
+      2100.0,
+      0.0
+     ],
+     "rv": 10661.79,
+     "dv": 0.0,
+     "dz": 0.0
+    }
+   ]
+  },
+  {
+   "name": "ВЭД",
+   "davalka": null,
+   "groups": [
+    {
+     "name": "Экспорт",
+     "silver": false,
+     "ns": 0.0,
+     "os": 940.08,
+     "pp": [
+      7100.0,
+      6500.0,
+      5900.0,
+      null
+     ],
+     "zu": [
+      6950.2,
+      2200.0,
+      0.0,
+      0.0
+     ],
+     "km": {},
+     "ez": [
+      0.0,
+      4449.8,
+      5900.0,
+      0.0
+     ],
+     "pn": [
+      6950.2,
+      6649.8,
+      5900.0,
+      0.0
+     ],
+     "rv": 18460.52,
+     "dv": 0.0,
+     "dz": 0.0
+    }
+   ]
+  },
+  {
+   "name": "Опт",
+   "davalka": null,
+   "groups": [
+    {
+     "name": "Крупные клиенты",
+     "silver": false,
+     "ns": 330.5,
+     "os": 1200.0,
+     "pp": [
+      5400.0,
+      4800.0,
+      4100.0,
+      null
+     ],
+     "zu": [
+      5250.75,
+      1500.0,
+      0.0,
+      0.0
+     ],
+     "km": {},
+     "ez": [
+      0.0,
+      3449.25,
+      4100.0,
+      0.0
+     ],
+     "pn": [
+      5250.75,
+      4949.25,
+      4100.0,
+      0.0
+     ],
+     "rv": 15208.44,
+     "dv": 0.0,
+     "dz": 0.0
+    },
+    {
+     "name": "Регионы",
+     "silver": false,
+     "ns": 180.0,
+     "os": 640.5,
+     "pp": [
+      2600.0,
+      1900.0,
+      1500.0,
+      null
+     ],
+     "zu": [
+      2480.0,
+      700.0,
+      0.0,
+      0.0
+     ],
+     "km": {
+      "3": 60.0
+     },
+     "ez": [
+      0.0,
+      1320.0,
+      1500.0,
+      60.0
+     ],
+     "pn": [
+      2480.0,
+      2020.0,
+      1500.0,
+      60.0
+     ],
+     "rv": 9310.16,
+     "dv": 0.0,
+     "dz": 60.0
+    }
+   ]
+  }
+ ]
+};
+const MONTHS = DATA.months;
+const OPEN = MONTHS.map((m,i)=>m.open?i:-1).filter(i=>i>=0);
+const REAL = {rv:212673.37,dv:298.84,dz:298.84};
+const DIR_W=170, GRP_W=210, CUT_W=118, COL_W=92, INP_W=104, REL_W=112;
+const TIPS = {
+  dir:"Направление витрины (PQ-переработка канала)",
+  grp:"Группа (аналитическая). Серебро-группы — по фильтру «Серебро»; в ИТОГО не входят (В4)",
+  ns:"ЗаяНеСогл — факт несогласованных заказов, срез на дату слепка. Справочно (в расчёт не входит)",
+  os:"Остатки к запуску — сумма за весь слепок, одной суммой (В9)",
+  pp:"План прошлый — базис: оперативный план по прошлому ФП, выбранная версия. Март.27: в базисе нет строк — «—»",
+  zu:"Факт утверждённых заказов, слепок #66",
+  km:"Коррект ручная — абсолют в граммах, только по открытым месяцам. Клик по клетке — быстрый ввод, ⋯ или двойной клик — форма с основанием (в прототипе ввод не показан)",
+  ez:"ЕщеЗаяв = План прошлый − ЗаяУтв + Коррект ручная; первый открытый месяц: недобор последнего закрытого вливается (M0+M1)",
+  pn:"План новый = ЗаяУтв + ЕщеЗаяв (баланс «Заказы»)",
+  rv:"Расчётный выпуск = (Запущено − Брак) + Остатки + ЕщеЗаяв за пересечение окна с базисом, без переносов",
+  dv:"Δвыпуска = Расчётный выпуск − выпуск базиса за пересечение; базис воспроизводится вторым расчётом снимка",
+  dz:"Δзаказов = Σ ПланНовый строк − Σ ПланНовый строк базиса за то же пересечение (воспроизведение базиса)",
+  tr:"Перенос объёма выпуска: клик по клетке — быстрый ввод итога (Enter — черновик, Esc — отмена); ⋯/двойной клик — редактор «База ± Плановый запуск = итог». Масса X → X+1: в X минус, в X+1 плюс. Ввод 0 — убрать перенос",
+  pv:"Плановый выпуск = (Запущено − Брак) + Остатки (месяца отнесения) + ЕщеЗаяв − Перенос"
+};
+const NB='\u00a0';
+function fmt(v){ if(v==null||isNaN(v)) return ''; const a=Math.abs(v).toFixed(2).split('.'); return (v<0?'-':'')+a[0].replace(/\B(?=(\d{3})+(?!\d))/g,NB)+','+a[1]; }
+function fmtN(v){ return v==null?'—':fmt(v); }
+function fmt0(v){ if(v==null) return '—'; const s=Math.round(Math.abs(v)).toString().replace(/\B(?=(\d{3})+(?!\d))/g,NB); return (v<0?'-':'')+s; }
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function tip(s){ return ' data-tip="'+esc(s)+'"'; }
+function byId(i){ return document.getElementById(i); }
+/* ── состояние ── */
+const LS='fp38.';
+function lsGet(k,d){ try{ const v=localStorage.getItem(LS+k); return v==null?d:JSON.parse(v); }catch(e){ return d; } }
+function lsSet(k,v){ try{ localStorage.setItem(LS+k,JSON.stringify(v)); }catch(e){} }
+const st={ width: lsGet('width',1280)===1920?1920:1280, rel: lsGet('rel',false)===true,
+  sq: Object.assign({s1:true,s2:true,s3:true,s4:true,s5:true,s6:true,s7:false}, lsGet('sq',{})),
+  fd: lsGet('fd',true)!==false, filters:{pod:false,silver:false}, tab:'plan' };
+/* переносы: state = saved | draft (черновик нового/правки) | cancelled (черновик отмены сохранённого) */
+const transfers=[
+ {group:'Цепи',from:1,to:2,mass:150,prev:null,state:'saved',comp:'согласовано с менеджером сетей'},
+ {group:'Браслеты',from:1,to:2,mass:200,prev:null,state:'draft',comp:''},
+ {group:'Кольца',from:2,to:3,mass:80,prev:null,state:'cancelled',comp:''}];
+transfers[2].state='saved';
+let ed=null; /* {g,mi} — инлайн-ввод */
+let edOpen=null; /* редактор */
+/* ── данные ── */
+function groupOf(name){ for(const d of DATA.dirs) for(const g of d.groups) if(g.name===name) return g; return null; }
+function dirTotals(dir){
+  const gs=dir.groups, t={ns:0,os:0,rv:0,dv:0,dz:0,pp:[],zu:[],ez:[],pn:[],km:{}};
+  for(let i=0;i<4;i++){ let hp=false; let p=0;
+    gs.forEach(g=>{ if(g.pp[i]!=null){p+=g.pp[i];hp=true;} }); t.pp[i]=hp?p:null; }
+  for(let i=0;i<4;i++){ t.zu[i]=gs.reduce((a,g)=>a+g.zu[i],0); t.ez[i]=gs.reduce((a,g)=>a+g.ez[i],0); t.pn[i]=gs.reduce((a,g)=>a+g.pn[i],0); }
+  OPEN.forEach(i=>{ let h=false,v=0; gs.forEach(g=>{ if(g.km[i]!=null){v+=g.km[i];h=true;} }); t.km[i]=h?v:null; });
+  ['ns','os','rv','dv','dz'].forEach(k=>{ t[k]=gs.reduce((a,g)=>a+g[k],0); }); return t;
+}
+/* ── таблица заказов ── */
+function numTd(v,cls,t,f){ return '<td class="num '+cls+'"'+tip(t)+'>'+(f||fmtN)(v)+'</td>'; }
+function deltaTd(v,extra,t){ const c=v!=null&&v<0?'dv-neg':'dv-pos'; return '<td class="num c-calc '+c+' '+extra+'"'+tip(t)+'>'+fmtN(v)+'</td>'; }
+function relCells(dir,kind){ /* kind: dir|grp|svc ; dir: {rv,dv,dz} */
+  if(kind==='svc') return ['rva','rvd','rdz'].map(k=>'<td class="num '+k+' nullv"'+tip('Справочная строка ЗаяУтвД — в выпуск и Δ не входит')+'>—</td>').join('');
+  const t=dir;
+  const rv='<td class="num rva c-calc"'+tip(TIPS.rv+'\n'+(kind==='dir'?'Итог направления = Σ групп, включая скрытое серебро':'Строка группы; сумма групп = итог направления (Д.1)'))+'>'+fmtN(t.rv)+'</td>';
+  return rv+deltaTd(t.dv,'rvd',TIPS.dv+(kind==='grp'?'\nСтрока группы':''))+deltaTd(t.dz,'rdz',TIPS.dz+(kind==='grp'?'\nСтрока группы':''));
+}
+function renderOrders(){
+  const showRel=st.rel; let cg='<col style="width:'+DIR_W+'px"><col style="width:'+GRP_W+'px"><col style="width:'+CUT_W+'px"><col style="width:'+CUT_W+'px">';
+  const block=n=>{ for(let i=0;i<n;i++) cg+='<col style="width:'+COL_W+'px">'; };
+  block(4);block(4); for(let i=0;i<OPEN.length;i++) cg+='<col style="width:'+INP_W+'px">'; block(4);block(4);
+  if(showRel) cg+=('<col style="width:'+REL_W+'px">').repeat(3);
+  const mh=(name,n,t)=>'<th class="mh r1 gsep" colspan="'+n+'"'+tip(t)+'>'+name+'</th>';
+  const mo=i=>'<th class="r2 '+(MONTHS[i].open?'mo':'')+'">'+MONTHS[i].label+'</th>';
+  let h1='<th class="c-dir l" rowspan="2"'+tip(TIPS.dir)+'>Направление</th><th class="c-grp l" rowspan="2"'+tip(TIPS.grp)+'>Группа</th>'
+   +'<th class="l" rowspan="2"'+tip(TIPS.ns)+'><span>ЗаяНеСогл</span><span class="cutsub">на 24.12</span></th>'
+   +'<th class="l" rowspan="2"'+tip(TIPS.os)+'><span>Остатки</span><span class="cutsub">Σ за слепок</span></th>'
+   +mh('План прошлый',4,TIPS.pp)+mh('ЗаяУтв',4,TIPS.zu)+mh('Коррект ручная',OPEN.length,TIPS.km)+mh('ЕщеЗаяв',4,TIPS.ez)+mh('План новый',4,TIPS.pn);
+  let h2=''; for(let k=0;k<2;k++){ h2+=MONTHS.map((m,i)=>mo(i)).join(''); } h2+=OPEN.map(i=>mo(i)).join(''); for(let k=0;k<2;k++){ h2+=MONTHS.map((m,i)=>mo(i)).join(''); }
+  if(showRel){ h1+='<th class="rel1" colspan="3"'+tip('Блок закреплён при горизонтальном скролле. Скрывается кнопкой «Выпуск и Δ» в заголовке блока')+'><span>Выпуск и Δ</span><span class="cutsub">за пересечение</span></th>';
+    h2+='<th class="r2 rva"'+tip(TIPS.rv)+'>Расч. выпуск</th><th class="r2 rvd"'+tip(TIPS.dv)+'>Δвып</th><th class="r2 rdz"'+tip(TIPS.dz)+'>Δзак</th>'; }
+  let body='';
+  const grand={ns:0,os:0,rv:0,dv:0,dz:0,pp:[0,0,0,0],zu:[0,0,0,0],km:{},ez:[0,0,0,0],pn:[0,0,0,0],ppHas:[false,false,false,false]};
+  DATA.dirs.forEach(dir=>{
+    const gold=dir.groups.filter(g=>!g.silver), silver=dir.groups.filter(g=>g.silver);
+    const T=dirTotals(dir);
+    ['ns','os','rv','dv','dz'].forEach(k=>{ grand[k]+=gold.reduce((a,g)=>a+g[k],0); });
+    let r='<tr class="dirhead"><td class="l c-dir" colspan="2"'+tip('Итог направления «'+dir.name+'»: сумма строк групп, включая скрытое серебро')+'>'+esc(dir.name)+'</td>'
+      +numTd(T.ns,'',TIPS.ns+'\nСумма направления (вкл. скрытое серебро)')
+      +numTd(T.os,'',TIPS.os+'\nСумма направления (вкл. скрытое серебро; В9)');
+    r+=MONTHS.map((m,i)=>numTd(T.pp[i],i===0?'gsep':'',TIPS.pp)).join('');
+    r+=MONTHS.map((m,i)=>numTd(T.zu[i],'',TIPS.zu)).join('');
+    r+=OPEN.map(i=>'<td class="num c-calc gsep'+(T.km[i]==null?' nullv':'')+'"'+tip('Коррект ручная, сумма направления')+'>'+fmt0(T.km[i])+'</td>').join('');
+    r+=MONTHS.map((m,i)=>numTd(T.ez[i],'c-calc','ЕщеЗаяв = Σ строк направления (вкл. скрытое серебро)')).join('');
+    r+=MONTHS.map((m,i)=>numTd(T.pn[i],'c-calc'+(T.pn[i]<0?' neg':''),'План новый = ЗаяУтв + ЕщеЗаяв')).join('');
+    if(showRel) r+=relCells(T,'dir');
+    body+=r+'</tr>';
+    const rows=st.filters.silver?gold.concat(silver):gold;
+    rows.forEach(g=>{
+      let q='<tr class="grp"><td class="c-dir"></td><td class="l c-grp"'+tip(g.silver?'Серебро-группа: справочно, в ИТОГО не входит (В4)':'Строка группы')+'>'
+        +(g.silver?'<span style="color:var(--fp-null)">серебро · </span>':'')+esc(g.name)+'</td>'+numTd(g.ns,'',TIPS.ns)+numTd(g.os,'',TIPS.os);
+      q+=MONTHS.map((m,i)=>numTd(g.pp[i],i===0?'gsep':'',TIPS.pp)).join('');
+      q+=MONTHS.map((m,i)=>numTd(g.zu[i],'',TIPS.zu)).join('');
+      q+=OPEN.map(i=>'<td class="num km'+(g.km[i]==null?' nullv':'')+'"'+tip(TIPS.km)+'>'+fmt0(g.km[i]==null?null:g.km[i])+'</td>').join('');
+      q+=MONTHS.map((m,i)=>numTd(g.ez[i],'c-calc',TIPS.ez)).join('');
+      q+=MONTHS.map((m,i)=>numTd(g.pn[i],'c-calc'+(g.pn[i]<0?' neg':''),TIPS.pn)).join('');
+      if(showRel){ const sv=g.silver?' svcval':''; const sn=g.silver?'\nСправочно: в итог направления не входит (В4)':'\nСтрока группы; сумма групп = итог направления (Д.1)';
+        q+='<td class="num rva c-calc'+sv+'"'+tip(TIPS.rv+sn)+'>'+fmtN(g.rv)+'</td>'
+          +'<td class="num rvd c-calc '+(g.dv<0?'dv-neg':'dv-pos')+sv+'"'+tip(TIPS.dv+sn)+'>'+fmtN(g.dv)+'</td>'
+          +'<td class="num rdz c-calc '+(g.dz<0?'dv-neg':'dv-pos')+sv+'"'+tip(TIPS.dz+sn)+'>'+fmtN(g.dz)+'</td>'; }
+      body+=q+'</tr>';
+    });
+    if(st.filters.pod&&dir.davalka){
+      let s='<tr class="svc"><td class="l c-dir" colspan="2"'+tip('ЗаяУтвД — утверждённые заказы с видом договора «Д»')+'>В тч подряд</td><td class="nullv">—</td><td class="nullv">—</td>';
+      s+=MONTHS.map((m,i)=>numTd(null,i===0?'gsep':'',TIPS.pp)).join('');
+      s+=MONTHS.map((m,i)=>'<td class="num"'+tip('ЗаяУтвД, слепок #66')+'>'+fmtN(dir.davalka[i])+'</td>').join('');
+      s+=OPEN.map(()=>'<td class="nullv">—</td>').join('');
+      s+=MONTHS.map(()=>'<td class="nullv">—</td>').join('')+MONTHS.map(()=>'<td class="nullv">—</td>').join('');
+      if(showRel) s+=relCells(null,'svc');
+      body+=s+'</tr>';
+    }
+  });
+  let sum='<tr class="sumrow"><td class="l c-dir" colspan="2"'+tip('ИТОГО по золотым группам всех направлений (серебро не входит, В4)')+'>ИТОГО (золото)</td>'
+    +numTd(grand.ns,'',TIPS.ns)+numTd(grand.os,'',TIPS.os);
+  sum+=MONTHS.map((m,i)=>numTd(grandDir('pp',i),i===0?'gsep':'',TIPS.pp)).join('');
+  sum+=MONTHS.map((m,i)=>numTd(grandDir('zu',i),'',TIPS.zu)).join('');
+  sum+=OPEN.map(i=>'<td class="num c-calc gsep"'+tip('Коррект ручная, Σ направлений')+'>'+fmt0(grandDir('km',i))+'</td>').join('');
+  sum+=MONTHS.map((m,i)=>numTd(grandDir('ez',i),'c-calc',TIPS.ez)).join('');
+  sum+=MONTHS.map((m,i)=>numTd(grandDir('pn',i),'c-calc',TIPS.pn)).join('');
+  if(showRel) sum+=relCells(grand,'dir');
+  byId('orders').innerHTML='<colgroup>'+cg+'</colgroup><thead><tr>'+h1+'</tr><tr>'+h2+'</tr></thead><tbody>'+body+sum+'</tr></tbody>';
+}
+function grandDir(k,i){ const gold=DATA.dirs.flatMap(d=>d.groups.filter(g=>!g.silver));
+  if(k==='km') return gold.reduce((a,g)=>a+(g.km[i]||0),0);
+  if(k==='pp'){ let hp=false,p=0; gold.forEach(g=>{ if(g.pp[i]!=null){p+=g.pp[i];hp=true;} }); return hp?p:null; }
+  return gold.reduce((a,g)=>a+g[k][i],0); }
+/* ── выпуск по группам ── */
+const OUT=['Цепи','Браслеты','Кольца'];
+function zap(g,i){ return g.zu[i]; }
+function brak(g,i){ return Math.round(zap(g,i)*0.05*100)/100; }
+function trState(g,mi){ const inc=transfers.find(t=>t.group===g&&t.to===mi&&t.state!=='cancelled');
+  const outT=transfers.find(t=>t.group===g&&t.from===mi); const out=outT&&outT.state!=='cancelled'?outT:null;
+  return {tr:(inc?inc.mass:0)-(out?out.mass:0),out,inc,outT}; }
+function pv(g,mi){ const s=trState(g.name,mi); return zap(g,mi)-brak(g,mi)+(mi===OPEN[0]?g.os:0)+g.ez[mi]-s.tr; }
+function trTip(g,mi){
+  const s=trState(g,mi), L=MONTHS[mi].label, L2=MONTHS[mi+1]?MONTHS[mi+1].label:'';
+  const head='Перенос '+L+(L2?' → '+L2:'')+' · '+g+': ';
+  if(s.outT&&s.outT.state==='cancelled') return head+'убран (черновик отмены). Было: '+L+' -'+fmt(s.outT.mass)+' / '+L2+' +'+fmt(s.outT.mass)+'. На сервер 0 не отправляется — при «Сохранить» перенос будет удалён. ↺ — вернуть.';
+  if(s.out&&s.out.state==='draft') return head+'черновик, итог '+fmt(s.out.mass)+' г'+(s.out.prev!=null?' (было '+fmt(s.out.prev)+' г)':' (переноса не было)')+'. Enter-ввод 0 — убрать.';
+  if(s.out) return head+'итог '+fmt(s.out.mass)+' г · '+(s.out.comp?'состав: '+s.out.comp+' · ':'')+'записан в версии №35.';
+  if(s.inc) return 'Приходящая часть переноса из '+MONTHS[mi-1].label+' (в '+L+' плюс): +'+fmt(s.inc.mass)+' г. Правка — в клетке '+MONTHS[mi-1].label+'.';
+  if(mi===MONTHS.length-1) return TIPS.tr+'\nПоследний месяц окна: X+1 вне окна — перенос отсюда не вводится.';
+  return TIPS.tr+'\nПереноса нет. Клик — быстрый ввод итога.';
+}
+function renderOutput(){
+  let cg='<col style="width:'+GRP_W+'px"><col style="width:'+CUT_W+'px">';
+  for(let k=0;k<4;k++) cg+='<col style="width:'+COL_W+'px"><col style="width:'+INP_W+'px"><col style="width:'+COL_W+'px">';
+  let h1='<th class="c-grp l" rowspan="2"'+tip('Группа (золото; серебро — вне предмета прототипа)')+'>Группа</th><th rowspan="2"'+tip(TIPS.os)+'>Остатки</th>';
+  MONTHS.forEach(m=>{ h1+='<th class="mh r1 gsep" colspan="3">'+m.label+'</th>'; });
+  let h2=''; MONTHS.forEach(()=>{ h2+='<th class="r2 gsep"'+tip(TIPS.ez)+'>ЕщеЗаяв</th><th class="r2"'+tip(TIPS.tr)+'>Перенос</th><th class="r2"'+tip(TIPS.pv)+'>План. выпуск</th>'; });
+  let body=''; const tot={os:0,ez:[0,0,0,0],tr:[0,0,0,0],pv:[0,0,0,0]};
+  OUT.forEach(name=>{ const g=groupOf(name);
+    let r='<tr><td class="l c-grp">'+esc(name)+'</td><td class="num"'+tip(TIPS.os)+'>'+fmtN(g.os)+'</td>';
+    MONTHS.forEach((m,mi)=>{ const s=trState(name,mi); r+='<td class="num gsep'+(mi===OPEN[0]?'':'')+'">'+fmtN(g.ez[mi])+'</td>'+trCell(name,mi)
+      +'<td class="num c-calc'+(pv(g,mi)<0?' neg':'')+'"'+tip(TIPS.pv)+'>'+fmtN(pv(g,mi))+'</td>';
+      tot.ez[mi]+=g.ez[mi]; tot.tr[mi]+=s.tr; tot.pv[mi]+=pv(g,mi); });
+    tot.os+=g.os; body+=r+'</tr>'; });
+  let sum='<tr class="sumrow"><td class="l c-grp">ИТОГО (золото)</td><td class="num">'+fmtN(tot.os)+'</td>';
+  MONTHS.forEach((m,mi)=>{ sum+='<td class="num gsep c-calc">'+fmtN(tot.ez[mi])+'</td><td class="num">'+fmtN(tot.tr[mi])+'</td><td class="num c-calc">'+fmtN(tot.pv[mi])+'</td>'; });
+  byId('output').innerHTML='<colgroup>'+cg+'</colgroup><thead><tr>'+h1+'</tr><tr>'+h2+'</tr></thead><tbody>'+body+sum+'</tr></tbody>';
+}
+function trCell(g,mi){
+  if(ed&&ed.g===g&&ed.mi===mi) return '<td class="trc editing"><div class="trw"><input class="tr-in" id="tr-in" value="'+(trState(g,mi).out?Math.abs(trState(g,mi).out.mass):'')+'" inputmode="decimal" aria-label="Перенос, итог, граммы (0 — убрать)"></div></td>';
+  const s=trState(g,mi); const last=mi===MONTHS.length-1; let b;
+  if(s.outT&&s.outT.state==='cancelled') b='<button type="button" class="cellbtn cancel" data-g="'+g+'" data-mi="'+mi+'"'+tip(trTip(g,mi))+' aria-label="Перенос убран (черновик отмены)">нет<span class="dmk"></span></button><button type="button" class="mini undo" data-g="'+g+'" data-mi="'+mi+'"'+tip('Вертировать перенос')+' aria-label="Вернуть перенос">↺</button>';
+  else if(s.tr===0) b='<button type="button" class="cellbtn none'+(last?'':'')+'" data-g="'+g+'" data-mi="'+mi+'"'+tip(trTip(g,mi))+' aria-label="Переноса нет'+(last?'':' — клик: ввести')+'">нет</button>'+(last?'':'<button type="button" class="mini" data-act="ed" data-g="'+g+'" data-mi="'+mi+'"'+tip('Редактор «База ± Плановый запуск = итог»')+' aria-label="Редактор переноса">⋯</button>');
+  else { const o=s.out!=null; const cls=(s.out?'set':'')+(o?' out':' inc'); b='<button type="button" class="cellbtn '+cls+'" data-g="'+g+'" data-mi="'+mi+'"'+tip(trTip(g,mi))+'>'+fmt(s.tr)+(s.out&&s.out.state==='draft'?'<span class="dmk"></span>':'')+'</button>'+(last?'':'<button type="button" class="mini" data-act="ed" data-g="'+g+'" data-mi="'+mi+'"'+tip('Редактор «База ± Плановый запуск = итог»')+' aria-label="Редактор переноса">⋯</button>'); }
+  return '<td class="trc"><div class="trw">'+b+'</div></td>';
+}
+/* ── логика переноса ── */
+function draftCount(){ return transfers.filter(t=>t.state==='draft'||t.state==='cancelled').length; }
+function say(msg){ const t=byId('toast'); t.textContent=msg; t.hidden=false; clearTimeout(say._h); say._h=setTimeout(()=>{ t.hidden=true; },7000); }
+function applyTransfer(g,mi,v){
+  const idx=transfers.findIndex(t=>t.group===g&&t.from===mi); const L=MONTHS[mi].label, L2=MONTHS[mi+1]?MONTHS[mi+1].label:'';
+  if(v===0){ if(idx<0){ say('Переноса в этой клетке не было — менять нечего'); }
+    else { const t=transfers[idx];
+      if(t.state==='cancelled') say('Перенос уже убран');
+      else if(t.state==='draft'&&t.prev==null){ transfers.splice(idx,1); say('Черновик переноса '+L+' → '+L2+' («'+g+'») убран: переноса нет'); }
+      else { if(t.state==='draft') t.mass=t.prev; else t.prev=t.mass; t.state='cancelled'; say('Перенос '+L+' → '+L2+' («'+g+'») убран: на сервер 0 не отправится, при «Сохранить» он будет удалён'); } } }
+  else { if(idx>=0){ const t=transfers[idx]; if(t.state==='cancelled'){ t.state='draft'; t.mass=v; }
+      else { if(t.state==='saved') t.prev=t.mass; t.state='draft'; t.mass=v; } }
+    else transfers.push({group:g,from:mi,to:mi+1,mass:v,prev:null,state:'draft',comp:''});
+    say('Черновик переноса '+L+' → '+L2+' («'+g+'»): итог '+fmt(v)+' г'); }
+  ed=null; renderAll();
+}
+function undoTransfer(g,mi){ const t=transfers.find(x=>x.group===g&&x.from===mi); if(!t) return;
+  if(t.prev!=null){ t.mass=t.prev; t.state='saved'; say('Перенос возвращён: итог '+fmt(t.mass)+' г'); }
+  else { transfers.splice(transfers.indexOf(t),1); say('Черновик переноса снят: переноса нет'); }
+  ed=null; renderAll(); }
+function startInline(g,mi){ ed={g,mi}; renderAll(); const i=byId('tr-in'); if(i){ i.focus(); i.select(); } }
+function commitInline(){ const i=byId('tr-in'); if(!i) return; const s=i.value.trim();
+  if(s===''){ ed=null; renderAll(); return; }
+  const v=parseFloat(s.replace(/\s/g,'').replace(',','.'));
+  if(isNaN(v)){ i.classList.add('err'); say('Введите число (граммы), 0 — убрать перенос'); return; }
+  applyTransfer(ed.g,ed.mi,Math.round(v*100)/100); }
+/* редактор */
+function openEditor(g,mi){ edOpen={g,mi}; ed=null; renderAll(); const t=transfers.find(x=>x.group===g&&x.from===mi);
+  const base=groupOf(g).ez[mi]; byId('ed-base').value=fmt(base); byId('ed-comp').value=t?(t.comp||''):'';
+  const mass=t&&t.state!=='cancelled'?t.mass:0; const sg=mass>=base?1:-1; byId('ed-sign').value=String(sg); byId('ed-launch').value=fmt(Math.abs(mass-base));
+  updTotal(); byId('editor').hidden=false; byId('ed-launch').focus(); positionEditor(g,mi); }
+function updTotal(){ const base=parseFloat(byId('ed-base').value.replace(/\s/g,'').replace(',','.').replace('-',''))||0;
+  const sgn=parseInt(byId('ed-sign').value,10); const l=parseFloat(byId('ed-launch').value.replace(/\s/g,'').replace(',','.'))||0;
+  const tot=Math.round((base+sgn*l)*100)/100; byId('ed-total').textContent=fmt(tot)+' г';
+  const ok=byId('ed-ok'); ok.textContent=tot===0?'Убрать перенос':'Записать черновик'; ok.className='btn '+(tot===0?'danger':'primary'); ok.dataset.total=String(tot); }
+function positionEditor(g,mi){ const d=byId('editor'); const btn=document.querySelector('#output .cellbtn[data-g="'+g+'"][data-mi="'+mi+'"]')||document.querySelector('#output .trc');
+  if(btn){ const r=btn.getBoundingClientRect(); d.style.left=Math.max(8,Math.min(window.innerWidth-370,r.right-360))+'px'; d.style.top=(r.bottom+6)+'px'; } }
+function closeEditor(){ byId('editor').hidden=true; edOpen=null; }
+function commitEditor(){ if(!edOpen) return; const tot=parseFloat(byId('ed-ok').dataset.total)||0; const t=transfers.find(x=>x.group===edOpen.g&&x.from===edOpen.mi);
+  if(t) t.comp=byId('ed-comp').value.trim(); applyTransfer(edOpen.g,edOpen.mi,tot); closeEditor(); }
+/* ── рендер всего ── */
+function updateChips(){ const c=byId('mchips'); c.innerHTML=MONTHS.map((m,i)=>'<span class="mchip'+(m.open?'':' closed')+'"'+tip('Месяц '+m.label+(m.open?' — открыт для ввода':' — закрыт (замок)')+'. В прототипе чипы статичны')+'><span class="full">'+m.label+'</span><span class="short">'+m.short+'</span>'+(m.open?'🔓':'🔒')+'</span>').join('');
+  const slot=st.sq.s7?byId('blkChipsSlot'):byId('chipsSlot'); if(slot&&c.parentElement!==slot) slot.appendChild(c); }
+function updateToolbarState(){ const tb=byId('tb'); ['s1','s2','s3','s4','s5','s6'].forEach(k=>tb.classList.toggle(k,!!st.sq[k])); byId('save').disabled=draftCount()===0; byId('draft-n').textContent=String(draftCount()); }
+function renderAll(){ renderOrders(); renderOutput(); updateChips(); updateToolbarState(); updateFilters(); updateBadge(); }
+function updateFilters(){ const f=st.filters; byId('f-pod').setAttribute('aria-pressed',String(f.pod)); byId('f-silver').setAttribute('aria-pressed',String(f.silver));
+  byId('f-rel').setAttribute('aria-pressed',String(st.rel)); byId('rel-note').textContent=st.rel?'блок показан (закреплён справа)':'блок скрыт · кнопка «Выпуск и Δ»'; }
+function measure(){ const tb=byId('tb'); const kids=[...tb.children].filter(k=>k.offsetWidth>0&&getComputedStyle(k).position!=='absolute');
+  const cs=getComputedStyle(tb); const gap=parseFloat(cs.columnGap)||0; const pad=parseFloat(cs.paddingLeft)+parseFloat(cs.paddingRight)+2;
+  const top0=tb.getBoundingClientRect().top; const rows=new Map();
+  let total=0; kids.forEach(k=>{ const r=k.getBoundingClientRect(); const key=Math.round(r.top-top0); rows.set(key,(rows.get(key)||0)+r.width+gap); total+=r.width+gap; });
+  const lines=rows.size||1; const avail=tb.clientWidth-pad; const b=byId('tb-badge');
+  if(lines===1){ const used=Math.round(Math.max(...rows.values())-gap); b.className='badge ok'; b.textContent='тулбар ('+st.width+'): одна строка · занято '+used+' из '+avail+' px · запас '+(avail-used); }
+  else { b.className='badge bad'; const need=Math.round(total-gap-avail); b.textContent='тулбар ('+st.width+'): '+lines+' строки · не влезает '+need+' px'; } }
+function updateBadge(){ requestAnimationFrame(measure); }
+function checks(){ const out=[]; let allOk=true;
+  DATA.dirs.forEach(d=>{ const gs=d['groups']; let ok=true;
+    ['rv','dv','dz'].forEach(k=>{ const s=gs.reduce((a,g)=>a+g[k],0); if(Math.abs(s-(k==='rv'?dirTotals(d)[k]:dirTotals(d)[k]))>0.005) ok=false; });
+    out.push(d.name+' ✓'); if(!ok) allOk=false; });
+  const s=dirTotals(DATA.dirs[0]); const goldSum=DATA.dirs[0].groups.reduce((a,g)=>a+g.rv,0);
+  const netsOk=Math.abs(s.rv-REAL.rv)<0.005&&Math.abs(s.dv-REAL.dv)<0.005&&Math.abs(s.dz-REAL.dz)<0.005;
+  byId('chk').innerHTML='Самопроверка данных: «Сети» = §E (212 673,37 / 298,84 / 298,84): <span class="'+(netsOk?'ok':'bad')+'">'+(netsOk?'совпадает до сотой':'РАСХОЖДЕНИЕ')+'</span>; сумма групп = итог направления: '+out.join(' · ')+' <span class="'+(allOk?'ok':'bad')+'">'+(allOk?'✓':'✗')+'</span>'; }
+function bind(){
+  byId('segw').addEventListener('click',e=>{ const b=e.target.closest('button[data-w]'); if(!b) return; st.width=parseInt(b.dataset.w,10); lsSet('width',st.width);
+    byId('stage').style.width=st.width+'px'; [...byId('segw').querySelectorAll('button')].forEach(x=>x.setAttribute('aria-pressed',String(parseInt(x.dataset.w,10)===st.width))); updateBadge(); });
+  byId('sq').addEventListener('change',e=>{ const c=e.target.closest('input[data-s]'); if(!c) return; st.sq[c.dataset.s]=c.checked; lsSet('sq',st.sq); renderAll(); });
+  byId('reset').addEventListener('click',()=>{ try{ Object.keys(localStorage).filter(k=>k.indexOf(LS)===0).forEach(k=>localStorage.removeItem(k)); }catch(e){} location.reload(); });
+  byId('fd-toggle').addEventListener('click',()=>{ st.fd=!st.fd; lsSet('fd',st.fd); applyFd(); });
+  byId('f-pod').addEventListener('click',()=>{ st.filters.pod=!st.filters.pod; renderAll(); });
+  byId('f-silver').addEventListener('click',()=>{ st.filters.silver=!st.filters.silver; renderAll(); });
+  byId('f-rel').addEventListener('click',()=>{ st.rel=!st.rel; lsSet('rel',st.rel); renderAll(); say('Блок «Выпуск и Δ» '+(st.rel?'показан':'скрыт')+'; состояние запомнено в браузере'); });
+  byId('xl').addEventListener('click',()=>say('Excel: блок «Выпуск и Δ» '+(st.rel?'включён в выгрузку':'исключён из выгрузки (кнопка скрытия)')));
+  document.querySelectorAll('[data-say]').forEach(b=>b.addEventListener('click',()=>say(b.dataset.say)));
+  document.querySelectorAll('.seg button[data-tab]').forEach(b=>b.addEventListener('click',()=>{ st.tab=b.dataset.tab; document.querySelectorAll('.seg button[data-tab]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+    byId('page-plan').hidden=st.tab!=='plan'; byId('page-cmp').hidden=st.tab!=='cmp'; }));
+  byId('more-btn').addEventListener('click',e=>{ const m=byId('more-menu'); m.classList.toggle('open'); byId('more-btn').setAttribute('aria-expanded',String(m.classList.contains('open'))); e.stopPropagation(); });
+  document.addEventListener('click',e=>{ if(!e.target.closest('.more')) byId('more-menu').classList.remove('open'); });
+  const out=byId('output');
+  out.addEventListener('click',e=>{ const b=e.target.closest('button[data-g]'); if(!b) return; const g=b.dataset.g, mi=parseInt(b.dataset.mi,10);
+    if(b.classList.contains('undo')) undoTransfer(g,mi);
+    else if(b.dataset.act==='ed'||b.classList.contains('mini')) openEditor(g,mi);
+    else startInline(g,mi); });
+  out.addEventListener('dblclick',e=>{ const b=e.target.closest('.cellbtn'); if(!b||byId('editor').hidden===false) return; openEditor(b.dataset.g,parseInt(b.dataset.mi,10)); });
+  out.addEventListener('keydown',e=>{ if(e.key==='Enter'&&e.target.id==='tr-in'){ e.preventDefault(); commitInline(); }
+    if(e.key==='Escape'&&e.target.id==='tr-in'){ ed=null; renderAll(); } });
+  out.addEventListener('focusout',e=>{ if(e.target.id!=='tr-in'||!ed) return; const s=e.target.value.trim(); if(s===''||isNaN(parseFloat(s.replace(/\s/g,'').replace(',','.')))){ ed=null; renderAll(); } else commitInline(); });
+  out.addEventListener('input',e=>{ if(e.target.id==='tr-in') e.target.classList.remove('err'); });
+  byId('ed-cancel').addEventListener('click',closeEditor);
+  byId('ed-ok').addEventListener('click',commitEditor);
+  ['ed-sign','ed-launch'].forEach(i=>byId(i).addEventListener('input',updTotal));
+  byId('editor').addEventListener('keydown',e=>{ if(e.key==='Escape'){ closeEditor(); return; } if(e.key!=='Tab') return;
+    const f=[...byId('editor').querySelectorAll('button,input,select')].filter(x=>!x.disabled&&x.offsetParent!==null); if(!f.length) return;
+    const first=f[0], last=f[f.length-1]; if(e.shiftKey&&document.activeElement===first){ last.focus(); e.preventDefault(); } else if(!e.shiftKey&&document.activeElement===last){ first.focus(); e.preventDefault(); } });
+  byId('save').disabled=false;
+}
+function applyFd(){ byId('fd').hidden=!st.fd; byId('fd-toggle').textContent=st.fd?'Свернуть ФД':'Развернуть ФД'; }
+/* тултипы */
+const tipEl=byId('tip'); let tipFor=null;
+function showTip(el){ const s=el.dataset.tip; if(!s) return; tipFor=el; tipEl.textContent=''; s.split('\n').forEach((line,i)=>{ if(i) tipEl.appendChild(document.createElement('br')); tipEl.appendChild(document.createTextNode(line)); }); tipEl.hidden=false;
+  const r=el.getBoundingClientRect(); tipEl.style.left='0px'; tipEl.style.top='0px'; const w=tipEl.offsetWidth, h=tipEl.offsetHeight;
+  let x=Math.round(Math.min(Math.max(8,r.left+r.width/2-w/2),window.innerWidth-w-8)); let y=Math.round(r.bottom+6);
+  if(y+h>window.innerHeight-8) y=Math.round(r.top-h-6); tipEl.style.left=x+'px'; tipEl.style.top=y+'px';
+  el.setAttribute('aria-describedby','tip'); }
+function hideTip(){ if(tipFor){ tipFor.removeAttribute('aria-describedby'); tipFor=null; } tipEl.hidden=true; }
+function bindTips(){ document.addEventListener('mouseover',e=>{ const el=e.target.closest('[data-tip]'); if(!el) return; if(el===tipFor) return; hideTip(); showTip(el); });
+  document.addEventListener('mouseout',e=>{ const el=e.target.closest('[data-tip]'); if(el&&el===tipFor&&!el.contains(e.relatedTarget)) hideTip(); });
+  document.addEventListener('focusin',e=>{ const el=e.target.closest('[data-tip]'); if(el) showTip(el); });
+  document.addEventListener('focusout',hideTip);
+  document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ hideTip(); if(edOpen) closeEditor(); if(ed){ ed=null; renderAll(); } } });
+  window.addEventListener('scroll',hideTip,true); window.addEventListener('resize',measure); }
+function init(){ byId('stage').style.width=st.width+'px';
+  [...byId('segw').querySelectorAll('button')].forEach(x=>x.setAttribute('aria-pressed',String(parseInt(x.dataset.w,10)===st.width)));
+  [...byId('sq').querySelectorAll('input[data-s]')].forEach(x=>{ x.checked=!!st.sq[x.dataset.s]; });
+  byId('mem-note').textContent='память браузера: блок Δ — '+(st.rel?'показан':'скрыт')+'; ширина — '+st.width;
+  bind(); bindTips(); renderAll(); checks(); applyFd(); updateBadge(); }
+document.addEventListener('DOMContentLoaded',init);
+</script>
+</body>
+</html>

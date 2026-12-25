@@ -109,9 +109,10 @@ def _operands_033(fixture: dict) -> ScreenOperands:
 
 
 def test_working_brak_three_branches() -> None:
-    """REQ-4: ветви месяца от as_of СЛЕПКА (не от замков): закрытый = факт;
-    as_of = max(факт, фактЗапуск × %); будущий = 0. Слепка нет (None) —
-    всё «закрыто»: факт брака не теряется (консервативно)."""
+    """REQ-4 → 038/REQ-3 (П.3): ветви месяца от as_of СЛЕПКА (не от замков):
+    закрытый = факт; всякий незакрытый (as_of и будущий) =
+    max(факт, фактЗапуск × %). «Будущие = 0» 033/REQ-4 отменено. Слепка нет
+    (None) — всё «закрыто»: факт брака не теряется (консервативно)."""
     as_of = date(2026, 12, 1)
     rate = Decimal("0.10")
 
@@ -138,18 +139,30 @@ def test_working_brak_three_branches() -> None:
         Decimal("1.00"),
         Decimal("0.00"),
     )
-    # Запуска нет: прогноз 0 × % = 0; факт решает.
+    # Запуска нет: прогноза нет (нет фактЗапуска); факт решает.
     assert working_brak(date(2026, 12, 1), None, Decimal("3.000"), rate, as_of) == (
         Decimal("3.00"),
-        Decimal("0.00"),
-    )
-
-    # Будущий (2027-01 > 2026-12): 0 — даже при факте (данных будущего не бывает;
-    # защита от кривых слепков, факт в будущем месяце игнорируется).
-    assert working_brak(date(2027, 1, 1), Decimal("99.000"), Decimal("9.000"), rate, as_of) == (
-        Decimal("0.00"),
         None,
     )
+
+    # Будущий (2027-01 > 2026-12) — то же правило, что месяц as_of (038/П.3):
+    # прогноз 99 × 10% = 9.90 > факт 9 → рабочее 9.90, прогноз показывается.
+    assert working_brak(date(2027, 1, 1), Decimal("99.000"), Decimal("9.000"), rate, as_of) == (
+        Decimal("9.90"),
+        Decimal("9.90"),
+    )
+    # Будущий, факт больше прогноза: рабочее = факт, прогноз — в тултипе.
+    assert working_brak(date(2027, 2, 1), Decimal("50.000"), Decimal("9.000"), rate, as_of) == (
+        Decimal("9.00"),
+        Decimal("5.00"),
+    )
+    # Будущий, ставки нет (запись справочника отсутствует = 0%): факт.
+    assert working_brak(date(2027, 3, 1), Decimal("99.000"), Decimal("7.000"), Decimal(0), as_of) == (
+        Decimal("7.00"),
+        Decimal("0.00"),
+    )
+    # Будущий без запуска и без факта: 0, прогноза нет.
+    assert working_brak(date(2027, 4, 1), None, None, rate, as_of) == (Decimal("0.00"), None)
 
     # Слепка нет (None — фикстуры/старые сценарии): всё «закрыто» → факт.
     assert working_brak(date(2027, 1, 1), Decimal("99.000"), Decimal("9.000"), rate, None) == (
@@ -180,10 +193,21 @@ def test_working_brak_forecast_rounding_parity() -> None:
             _d(expected),
             _d(expected),
         ), (zap, rate)
-    # Запуска нет (None) — прогноз 0, как прежде (факт решает).
+    # Запуска нет (None) — прогноза нет (038/П.3: прогноз = фактЗапуск × %АГ;
+    # без фактЗапуска показывать нечего), факт решает.
     assert working_brak(as_of, None, Decimal(0), _d("0.10"), as_of) == (
         Decimal("0.00"),
-        Decimal("0.00"),
+        None,
+    )
+    # Будущий месяц — та же арифметика одиночного округления (038/П.3).
+    future = date(2027, 1, 1)
+    assert working_brak(future, _d("1.249"), Decimal(0), _d("0.1000"), as_of) == (
+        Decimal("0.12"),
+        Decimal("0.12"),
+    )
+    assert working_brak(future, _d("100.000"), _d("3.000"), _d("0.1235"), as_of) == (
+        Decimal("12.35"),
+        Decimal("12.35"),
     )
 
 

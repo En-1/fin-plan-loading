@@ -127,6 +127,38 @@ async def _publish(
     return response.json()["capture_id"]
 
 
+async def _seed_file_basis_100(session, capture_id: int) -> None:
+    """Файловый базис 100 (заголовка версии нет): строки «План прошлый» BASIS_ROWS."""
+    session.add(
+        LoadBatch(
+            id=100,
+            loaded_at=datetime(2026, 11, 1, 8, 0),
+            loaded_by="op@karatov.co",
+            source_file="basis.xlsx",
+            param_year=2027,
+            param_plan_kind="Оперативный",
+            as_of=date(2026, 11, 1),
+            row_count=len(BASIS_ROWS),
+            status="succeeded",
+            capture_id=capture_id,
+        )
+    )
+    session.add_all(
+        PlanOutputFact(
+            load_batch_id=100,
+            period=date.fromisoformat(period),
+            indicator_code="План выпуска",
+            plan_kind_code="Оперативный",
+            direction_code=direction,
+            analytic_group_code=group,
+            contract_type_code="С покупателем",
+            mass_g=Decimal(mass),
+        )
+        for period, direction, group, mass in BASIS_ROWS
+    )
+    await session.commit()
+
+
 async def _declare(client, headers, client_ref: str, rows: list[dict]) -> int:
     response = await client.post(
         DECLARED_LOAD_URL, headers=headers, json={"client_ref": client_ref, "rows": rows}
@@ -172,35 +204,7 @@ async def world(planning_client, auth_headers, planning_sessionmaker):
     """Мир записи версии: слепок, базис 100, две declared-пачки (правка + перенос)."""
     capture_id = await _publish(planning_client, auth_headers, CAPTURE_ROWS)
     async with planning_sessionmaker() as session:
-        session.add(
-            LoadBatch(
-                id=100,
-                loaded_at=datetime(2026, 11, 1, 8, 0),
-                loaded_by="op@karatov.co",
-                source_file="basis.xlsx",
-                param_year=2027,
-                param_plan_kind="Оперативный",
-                as_of=date(2026, 11, 1),
-                row_count=len(BASIS_ROWS),
-                status="succeeded",
-                capture_id=capture_id,
-            )
-        )
-        session.add_all(
-            PlanOutputFact(
-                load_batch_id=100,
-                period=date.fromisoformat(period),
-                indicator_code="План выпуска",
-                plan_kind_code="Оперативный",
-                direction_code=direction,
-                analytic_group_code=group,
-                contract_type_code="С покупателем",
-                mass_g=Decimal(mass),
-            )
-            for period, direction, group, mass in BASIS_ROWS
-        )
-        await session.commit()
-
+        await _seed_file_basis_100(session, capture_id)
     corr_batch = await _declare(
         planning_client, auth_headers, "pv-corr",
         [_declared_row(capture_id, mass_g="10.000")],
@@ -525,14 +529,42 @@ REPRO_FILE_BASIS = {"ВЭД": ("260.00", "200.00"), "Розница": ("0.00", "
 REPRO_VERSION_BASIS = {"ВЭД": ("245.00", "185.00"), "Розница": ("0.00", "10.00")}
 
 
-async def _release_plan(client, headers) -> dict:
-    response = await client.get(VITRINE_URL, params=REPRO_WINDOW, headers=headers)
+async def _release_plan(
+    client,
+    headers,
+    window: dict | None = None,
+    *,
+    capture_id: int | None = None,
+) -> dict:
+    params = dict(window or REPRO_WINDOW)
+    if capture_id is not None:
+        params["capture_id"] = capture_id
+    response = await client.get(VITRINE_URL, params=params, headers=headers)
     assert response.status_code == 200, response.text
     return response.json()
 
 
 def _repro_as_dict(block) -> dict[str, tuple[str, str]]:
     return {row["direction_code"]: (row["pv"], row["pn"]) for row in (block or [])}
+
+
+def _repro_pairs_as_dict(block) -> dict[tuple[str, str], tuple[str, str]]:
+    return {
+        (row["direction_code"], row["analytic_group_code"]): (row["pv"], row["pn"])
+        for row in (block or [])
+    }
+
+
+def _basis_direction_total(body: dict, direction: str, period: str | None = None) -> Decimal:
+    """Σ строк basis_plan направления (при `period` — только этого месяца)."""
+    return sum(
+        (
+            Decimal(row["mass_g"])
+            for row in body["basis_plan"]
+            if row["direction_code"] == direction and (period is None or row["period"] == period)
+        ),
+        Decimal(0),
+    )
 
 
 async def test_basis_repro_file_basis_without_version_header(
@@ -600,6 +632,175 @@ async def test_basis_repro_degrades_to_null_when_basis_operands_dead(
     assert body["snapshot"]["capture_id"] == world["capture_id"]
     assert body["basis_plan"], "базис жив — блок обязан был попытаться собраться"
     assert body["basis_repro"] is None
+
+
+# --- 038/REQ-4 (П.4): окно воспроизведения — канон; 038/REQ-1+REQ-2 (П.1, П.2) -------
+#
+# Сцена D/D2: версия из файлового базиса 100 записана с КАНОНИЧЕСКИМИ замками
+# (as_of слепка 2027-01-15 → открыт только 2027-02): строки ВЭД/00001 —
+# ПланНовый [100, 50, 50] (ЕщеЗаяв(02) = 60 + 40 − 50 − 0 = 50), Розница/00002 —
+# [10, 0, 0]; после согласования версия — базис. Её воспроизведение: тот же
+# слепок, базис записи 100, входов нет → ПланНовый те же [100, 50, 50] и
+# «Расч. выпуск» ВЭД = 30 (дек, остатки) + 180 (янв) + 50 (фев) = 260.
+#   полное окно дек–фев → (260, 200); дек–янв → (210, 150); фев–мар → (50, 50).
+# До фикса окно фев–мар (первый месяц окна = M1, января в окне нет) теряло
+# влитие недобора января (60 − 50 = 10): ЕщеЗаяв(02) = 40 − 0 = 40 → (40, 40).
+
+#: Версия с каноническими замками: как её записал бы экран «сейчас» (as_of янв).
+CANON_VERSION = {
+    "client_ref": "pv-repro-canon",
+    "declared_batch_ids": [],
+    "locks": [False, False, True],
+    "ost_assign": "2027-02-01",
+}
+REPRO_CANON_FULL = {"ВЭД": ("260.00", "200.00"), "Розница": ("0.00", "10.00")}
+REPRO_CANON_HEAD = {"ВЭД": ("210.00", "150.00"), "Розница": ("0.00", "10.00")}
+REPRO_CANON_TAIL = {"ВЭД": ("50.00", "50.00")}
+
+
+async def _record_canon_version_and_approve(
+    planning_client, auth_headers, world: dict, *, client_ref: str
+) -> int:
+    """Записать версию с каноническими замками (без входов) и согласовать её:
+    после этого она — базис по умолчанию, её воспроизведение читает release-plan."""
+    created = await planning_client.post(
+        VERSIONS_URL, headers=auth_headers,
+        json=_body(world, **{**CANON_VERSION, "client_ref": client_ref}),
+    )
+    assert created.status_code == 200, created.text
+    version_id = created.json()["version_id"]
+    approved = await planning_client.post(
+        f"{VERSIONS_URL}/{version_id}/approve", headers=auth_headers
+    )
+    assert approved.status_code == 200, approved.text
+    return version_id
+
+
+async def test_basis_repro_window_invariant_to_window_start(
+    world, planning_client, auth_headers
+) -> None:
+    """D (038/REQ-4, диагностика 033 §A/§C): воспроизведение не зависит от начала
+    окна. Окно фев–мар (первый месяц = первый открытый, M0 вне окна) даёт тот же
+    итог, что полное окно минус выпавшие месяцы; на чистом листе Σ строк базиса
+    за фев = ПланНовый воспроизведения (Δзак = 0)."""
+    await _record_canon_version_and_approve(
+        planning_client, auth_headers, world, client_ref="pv-repro-m1"
+    )
+
+    full = await _release_plan(planning_client, auth_headers, {"start": "2026-12-01", "horizon": 3})
+    assert full["basis"]["selected"]["load_batch_id"] != 100, "согласованная версия — базис"
+    assert _repro_as_dict(full["basis_repro"]) == REPRO_CANON_FULL
+    head = await _release_plan(planning_client, auth_headers, {"start": "2026-12-01", "horizon": 2})
+    assert _repro_as_dict(head["basis_repro"]) == REPRO_CANON_HEAD
+
+    tail = await _release_plan(planning_client, auth_headers, {"start": "2027-02-01", "horizon": 2})
+    assert tail["window"] == ["2027-02-01", "2027-03-01"]
+    assert _repro_as_dict(tail["basis_repro"]) == REPRO_CANON_TAIL
+    # Δ в окне без первого месяца = Δ полного окна минус выпавшие месяцы.
+    full_pv, full_pn = (Decimal(v) for v in _repro_as_dict(full["basis_repro"])["ВЭД"])
+    head_pv, head_pn = (Decimal(v) for v in _repro_as_dict(head["basis_repro"])["ВЭД"])
+    tail_pv, tail_pn = (Decimal(v) for v in _repro_as_dict(tail["basis_repro"])["ВЭД"])
+    assert (tail_pv, tail_pn) == (full_pv - head_pv, full_pn - head_pn)
+    # Чистый лист: Σ «План прошлый» (строки версии) за фев = ПланНовый репро → Δзак = 0.
+    assert _basis_direction_total(tail, "ВЭД") == tail_pn == Decimal("50.00")
+
+
+async def test_basis_repro_invariant_to_screen_capture(
+    world, planning_client, auth_headers
+) -> None:
+    """D2 (038/REQ-4): базис записан на слепке S1, экран читает ДРУГОЙ слепок S2
+    (факт запуска января 220 вместо 200). Воспроизведение идёт от операндов
+    записи — числа те же, что на S1, в любом окне; итог окна без первого месяца
+    = итог полного окна минус выпавшие месяцы (недобор января не появляется)."""
+    await _record_canon_version_and_approve(
+        planning_client, auth_headers, world, client_ref="pv-repro-d2"
+    )
+    other_rows = [
+        {**row, "mass_g": "220.000"}
+        if row["period"] == "2027-01-01" and row["source_code"] == "ФактПлан"
+        else row
+        for row in CAPTURE_ROWS
+    ]
+    capture_s2 = await _publish(
+        planning_client, auth_headers, other_rows, as_of=datetime(2027, 1, 20, 9, 0)
+    )
+
+    full = await _release_plan(
+        planning_client, auth_headers, {"start": "2026-12-01", "horizon": 3},
+        capture_id=capture_s2,
+    )
+    assert full["snapshot"]["capture_id"] == capture_s2
+    # Экран действительно на другом слепке: факт запуска января здесь 220
+    # (факты несут ИМЯ витрины: канал «ВЭД» → «Клиенты ВЭД»).
+    assert any(
+        Decimal(item["mass_g"]) == Decimal("220.000")
+        and item["source_code"] == "ФактПлан"
+        and item["direction"] == "Клиенты ВЭД"
+        for item in full["facts"]
+    )
+    # Воспроизведение — от слепка записи (там запуск 200): (260, 200), не (280, 200).
+    assert _repro_as_dict(full["basis_repro"]) == REPRO_CANON_FULL
+    head = await _release_plan(
+        planning_client, auth_headers, {"start": "2026-12-01", "horizon": 2},
+        capture_id=capture_s2,
+    )
+    tail = await _release_plan(
+        planning_client, auth_headers, {"start": "2027-02-01", "horizon": 2},
+        capture_id=capture_s2,
+    )
+    assert _repro_as_dict(tail["basis_repro"]) == REPRO_CANON_TAIL
+    full_pv, full_pn = (Decimal(v) for v in _repro_as_dict(full["basis_repro"])["ВЭД"])
+    head_pv, head_pn = (Decimal(v) for v in _repro_as_dict(head["basis_repro"])["ВЭД"])
+    tail_pv, tail_pn = (Decimal(v) for v in _repro_as_dict(tail["basis_repro"])["ВЭД"])
+    assert (tail_pv, tail_pn) == (full_pv - head_pv, full_pn - head_pn)
+    # Чистый лист на другом слепке: Σ строк базиса за фев = ПланНовый репро → Δзак = 0.
+    assert _basis_direction_total(tail, "ВЭД") == tail_pn
+
+
+@pytest.fixture
+async def world_silver(planning_client, auth_headers, planning_sessionmaker):
+    """Мир с серебро-группой (00006 «Серебро»): ВЭД × 00006 — заявки 5 и запуск 10
+    в январе; остальное — CAPTURE_ROWS."""
+    silver_rows = [
+        _row(period="2027-01-01", channel="ВЭД", group="00006", name="Серебро",
+             source="ЗаяУтв", mass="5.000"),
+        _row(period="2027-01-01", channel="ВЭД", group="00006", name="Серебро",
+             source="ФактПлан", mass="10.000"),
+    ]
+    capture_id = await _publish(planning_client, auth_headers, [*CAPTURE_ROWS, *silver_rows])
+    async with planning_sessionmaker() as session:
+        await _seed_file_basis_100(session, capture_id)
+    return {"capture_id": capture_id}
+
+
+async def test_basis_repro_pairs_and_gold_only_total(
+    world_silver, planning_client, auth_headers
+) -> None:
+    """E1 (038/REQ-1+REQ-2, П.1+П.2): разрез пар «направление × группа» и итог
+    направления только по золоту. Серебро-пара ВЭД × 00006: запуск января 10,
+    заявки января 5 без плана; январь (месяц as_of) закрыт, недобор вливается
+    в февраль — ЕщеЗаяв(02) = −5. У серебра «Расч. выпуск» 10 − 5 = 5,
+    Σ ПланНовый 5 − 5 = 0. В разрезе пара есть, в итог направления не входит."""
+    body = await _release_plan(planning_client, auth_headers)
+    # До П.2 итог шёл по всем парам: (265, 200); после — только золото.
+    assert _repro_as_dict(body["basis_repro"]) == REPRO_CANON_FULL
+    pairs = _repro_pairs_as_dict(body["basis_repro_pairs"])
+    assert pairs == {
+        ("ВЭД", "00001"): ("260.00", "200.00"),
+        ("ВЭД", "00006"): ("5.00", "0.00"),
+        ("Розница", "00002"): ("0.00", "10.00"),
+    }
+    # Сумма ЗОЛОТЫХ пар = итогу направления; 00006 «Серебро» — вне итога.
+    silver = {group for (direction, group) in pairs if direction == "ВЭД"} - {"00001"}
+    assert silver == {"00006"}
+    for direction, (pv, pn) in _repro_as_dict(body["basis_repro"]).items():
+        gold_pairs = [v for (d, g), v in pairs.items() if d == direction and g not in silver]
+        assert Decimal(pv) == sum((Decimal(v[0]) for v in gold_pairs), Decimal(0)), direction
+        assert Decimal(pn) == sum((Decimal(v[1]) for v in gold_pairs), Decimal(0)), direction
+    # Серебро — в разрезе (слагаемое справочной строки «в т.ч. серебро»).
+    all_ved = [v for (d, _g), v in pairs.items() if d == "ВЭД"]
+    assert sum((Decimal(v[0]) for v in all_ved), Decimal(0)) == Decimal("265.00")
+    assert sum((Decimal(v[1]) for v in all_ved), Decimal(0)) == Decimal("200.00")
 
 
 # --- идемпотентность и конфликт --------------------------------------------------------

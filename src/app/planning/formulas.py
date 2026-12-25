@@ -185,13 +185,39 @@ class GroupMonthCalc:
     #: Плановый выпуск = (Запущено − Брак) + Остатки(отнесения) + ЕщеЗаяв + C(X).
     pv: Decimal
     has_operands: bool
-    #: 033/REQ-4: брак — РАБОЧЕЕ значение: закрытый месяц = факт; месяц as_of =
-    #: max(факт, фактЗапуск × %АГ); будущий = 0. В формуле ПВ — только оно.
+    #: 038/REQ-3: брак — РАБОЧЕЕ значение: закрытый месяц = факт; всякий
+    #: незакрытый (as_of и будущий) = max(факт, фактЗапуск × %АГ). В формуле ПВ — только оно.
     brak: Decimal = ZERO
     #: Факт брака (сырьё тултипа «факт X · прогноз Y»); None — факта нет.
     brak_fact: Decimal | None = None
-    #: Прогнозная часть (фактЗапуск × %АГ) — только в месяце as_of; None — прочие.
+    #: Прогнозная часть (фактЗапуск × %АГ) — в незакрытых месяцах с фактом
+    #: запуска; None — прочие.
     brak_forecast: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PairMonthCalc:
+    """Расчёт месяца ПАРЫ «направление × группа» (038/REQ-1, П.1).
+
+    Операнды «Расчётного выпуска» одной пары: запуск и брак — из разреза пар
+    (`dir_groups`; брак — рабочее значение по ставке СВОЕЙ группы), остатки и
+    ЕщеЗаяв — из строки заказов той же пары (в строке пара уникальна).
+    Итог направления (П.2) — СУММА золотых пар, поэтому значения здесь те же,
+    из чего складывается направленческий разрез `dir_calc`.
+    """
+
+    #: Факт запуска пары (сырой операнд); None — запуска нет / пары в разрезе нет.
+    zap: Decimal | None
+    #: Рабочее значение брака пары (038/REQ-3).
+    brak: Decimal
+    #: Факт брака пары (сырой операнд); None — факта нет.
+    brak_fact: Decimal | None
+    #: Прогноз брака пары — в незакрытых месяцах с фактом запуска; None — прочие.
+    brak_forecast: Decimal | None
+    #: Остатки строки пары за месяц (сырой операнд); None — остатка нет.
+    ost: Decimal | None
+    #: ЕщеЗаяв строки пары.
+    ez: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,7 +227,10 @@ class DirMonthCalc:
     Сумма пар (направление × группа) и строк заказов направления: запущено и
     брак — рабочее значение REQ-4 (брак пары квантуется, сумма по группам —
     НЕ равна групповому рабочему: max не аддитивен, направленческая сумма
-    считается по парам независимо — осознанное решение REQ-1).
+    считается по парам независимо — осознанное решение REQ-1). С 038 —
+    агрегация `pair_calc` по ВСЕМ парам направления (золото и серебро):
+    справочная величина паритета, итог направления за пересечение — только по
+    золотым парам (`direction_totals`).
     """
 
     #: Σ факта запуска пар направления; None — запуска нет ни у одной пары.
@@ -210,7 +239,7 @@ class DirMonthCalc:
     brak: Decimal
     #: Σ факта брака пар; None — факта нет.
     brak_fact: Decimal | None
-    #: Σ прогнозов пар — только в месяце as_of (REQ-4); None — прочие месяцы.
+    #: Σ прогнозов пар — в незакрытых месяцах с фактом запуска; None — прочие.
     brak_forecast: Decimal | None
     #: Σ остатков строк направления за месяц; None — ни у одной строки нет.
     ost: Decimal | None
@@ -237,8 +266,45 @@ class ScreenRollup:
     row_calc: dict[tuple[str, str], list[RowMonthCalc]]
     group_calc: dict[str, list[GroupMonthCalc]]
     balances: list[BalanceMonth]
-    #: 033/REQ-1: расчёт по направлениям («Расчётный выпуск»: zap/брак/ост/ЕщеЗаяв).
+    #: 033/REQ-1: расчёт по направлениям («Расчётный выпуск»: zap/брак/ost/ЕщеЗаяв).
     dir_calc: dict[str, list[DirMonthCalc]]
+    #: 038/REQ-1: расчёт по парам «направление × группа» — разрез блока «Выпуск»
+    #: в строках групп и слагаемые итога направления (П.1, П.2).
+    pair_calc: dict[tuple[str, str], list[PairMonthCalc]] = field(default_factory=dict)
+
+
+def _shift_month(month: date, steps: int = 1) -> date:
+    """Первый день месяца, сдвинутого на `steps` месяцев вперёд."""
+    index = month.year * 12 + (month.month - 1) + steps
+    return date(index // 12, index % 12 + 1, 1)
+
+
+def canonical_repro_window(
+    months: tuple[date, ...], as_of_month: date | None
+) -> tuple[date, ...]:
+    """Окно ВОСПРОИЗВЕДЕНИЯ базиса — канон (038/REQ-4, П.4; диагностика 033 §C).
+
+    Окно записи версии не хранится. Правило ЕщеЗаяв первого открытого месяца
+    (M0+M1) требует закрытый M0 в окне; когда окно пользователя начинается
+    позже месяца as_of слепка версии, M0 из него выпадает и репро теряет
+    влитый недобор — Δ зависела от начала окна. Канон: непрерывный ряд ОТ
+    месяца as_of слепка версии до последнего месяца окна. Месяцы с простым
+    правилом (≥ M2) и промежуточные закрытые (ЕщеЗаяв = 0) результат не
+    меняют — prepend безопасен при любом старте позже as_of.
+
+    Окно уже начинается не позже as_of (замки канона внутри него) или слепка
+    нет — возвращается как есть: дефолтное окно — байт-в-байт прежний ответ.
+    Итоги caller считает по исходному пересечению (`basis_months`), поэтому
+    добавленные месяцы в сумму не входят.
+    """
+    if as_of_month is None or not months or months[0] <= as_of_month:
+        return months
+    head: list[date] = []
+    cursor = as_of_month
+    while cursor < months[0]:
+        head.append(cursor)
+        cursor = _shift_month(cursor)
+    return (*head, *months)
 
 
 def first_open_idx(locks: tuple[bool, ...]) -> int:
@@ -256,26 +322,27 @@ def working_brak(
     rate: Decimal,
     as_of_month: date | None,
 ) -> tuple[Decimal, Decimal | None]:
-    """Брак(X) — РАБОЧЕЕ значение (033/REQ-4, решение владельца 14.12).
+    """Брак(X) — РАБОЧЕЕ значение (038/REQ-3; решение владельца 24.12).
 
     Возвращает ``(рабочее, прогноз)``: рабочее входит во все формулы (ПВ,
-    балансы, свёртка записи); прогноз — только в месяце as_of (тултип
-    «факт X · прогноз Y»), в прочих месяцах None.
+    балансы, свёртка записи); прогноз — в каждом незакрытом месяце, где есть
+    факт запуска (тултип «факт X · прогноз Y»), в закрытом и без запуска — None.
 
       X закрыт (``month < as_of``) → факт (None = 0);
-      X = месяц as_of → ``max(факт, фактЗапуск × %АГ)``;
-      X будущий → 0.
+      X не закрыт (месяц as_of и будущие) → ``max(факт, фактЗапуск × %АГ)``.
 
-    Закрытость — от месяца as_of СЛЕПКА, не от замков экрана (замки — ручной
-    срез ввода, брак — факт). ``as_of_month=None`` (слепка нет — фикстуры):
-    всё «закрыто» → факт, конcервативно — факт брака не теряется.
+    «Будущие = 0» 033/REQ-4 отменено (П.3 брифа 038): прогноз брака считается
+    для всякого незакрытого месяца, иначе «Расч. выпуск» будущих месяцев
+    завышался на весь плановый брак. Закрытость — от месяца as_of СЛЕПКА, не от
+    замков экрана (замки — ручной срез ввода, брак — факт).
+    ``as_of_month=None`` (слепка нет — фикстуры): всё «закрыто» → факт,
+    консервативно — факт брака не теряется.
     """
-    if as_of_month is None or month < as_of_month:
-        return r2(brak or Decimal(0)), None
-    if month == as_of_month:
-        forecast = r2((zap or Decimal(0)) * rate)
-        return max(r2(brak or Decimal(0)), forecast), forecast
-    return ZERO, None
+    fact = r2(brak or Decimal(0))
+    if as_of_month is None or month < as_of_month or zap is None:
+        return fact, None
+    forecast = r2(zap * rate)
+    return max(fact, forecast), forecast
 
 
 def correction_value(
@@ -414,63 +481,73 @@ def compute_rollup(operands: ScreenOperands) -> ScreenRollup:
             )
         group_calc[g.group] = per_group
 
-    # 033/REQ-1: направленческий расчёт — операнды «Расчётного выпуска»:
-    # (ΣЗапуск − ΣБрак рабочего) + Остатки + ΣЕщеЗаяв по направлениям. Состав
-    # направлений — пары dir_groups ∪ строки заказов (ost/ez живут в строках);
-    # сортировка — детерминизм golden-эталона (как rows/groups).
-    dir_codes: set[str] = {dg.direction for dg in operands.dir_groups}
-    dir_codes.update(row.direction for row in operands.rows)
-    dir_calc: dict[str, list[DirMonthCalc]] = {}
-    for direction in sorted(dir_codes):
-        pairs_of_dir = [dg for dg in operands.dir_groups if dg.direction == direction]
-        rows_of_dir = [r for r in operands.rows if r.direction == direction]
-        per_dir: list[DirMonthCalc] = []
+    # 038/REQ-1: разрез по ПАРАМ «направление × группа» — операнды
+    # «Расчётного выпуска»: запуск и брак — из разреза пар (брак — рабочее
+    # значение по ставке СВОЕЙ группы), остатки и ЕщеЗаяв — из строки заказов
+    # той же пары. Состав пар — dir_groups ∪ строки заказов (ost/ez живут в
+    # строках); сортировка — детерминизм golden-эталона (как rows/groups).
+    row_operands = {(row.direction, row.group): row for row in operands.rows}
+    pair_months = {(dg.direction, dg.group): dg.months for dg in operands.dir_groups}
+    pair_keys = sorted(set(pair_months) | set(row_operands))
+    pair_calc: dict[tuple[str, str], list[PairMonthCalc]] = {}
+    for direction, group in pair_keys:
+        dg_months = pair_months.get((direction, group), {})
+        source = row_operands.get((direction, group))
+        per_pair: list[PairMonthCalc] = []
         for mi, month in enumerate(months):
-            zap_any = False
-            zap_sum = Decimal(0)
-            brak_sum = Decimal(0)
-            fact_any = False
-            fact_sum = Decimal(0)
-            forecast_any = False
-            forecast_sum = Decimal(0)
-            for dg in pairs_of_dir:
-                gm = dg.months.get(month)
-                if gm is None:
-                    continue
-                if gm.zap is not None:
-                    zap_sum += gm.zap
-                    zap_any = True
-                if gm.brak is not None:
-                    fact_sum += gm.brak
-                    fact_any = True
-                brak_work, forecast = working_brak(
+            gm = dg_months.get(month)
+            brak_work, forecast = (
+                working_brak(
                     month, gm.zap, gm.brak,
-                    operands.scrap_rates.get(dg.group, Decimal(0)),
+                    operands.scrap_rates.get(group, Decimal(0)),
                     operands.as_of_month,
                 )
-                brak_sum += brak_work
-                if forecast is not None:
-                    forecast_sum += forecast
-                    forecast_any = True
-            ez_sum = Decimal(0)
-            ost_sum = Decimal(0)
-            ost_any = False
-            for row in rows_of_dir:
-                calc = row_calc.get((row.direction, row.group))
-                if calc is not None:
-                    ez_sum += calc[mi].ez
-                om = row.months.get(month)
-                if om is not None and om.ost is not None:
-                    ost_sum += om.ost
-                    ost_any = True
+                if gm is not None
+                else (ZERO, None)
+            )
+            row_month = source.months.get(month) if source is not None else None
+            row_per = row_calc.get((direction, group))
+            per_pair.append(
+                PairMonthCalc(
+                    zap=gm.zap if gm is not None else None,
+                    brak=brak_work,
+                    brak_fact=gm.brak if gm is not None else None,
+                    brak_forecast=forecast,
+                    ost=row_month.ost if row_month is not None else None,
+                    ez=row_per[mi].ez if row_per is not None else ZERO,
+                )
+            )
+        pair_calc[(direction, group)] = per_pair
+
+    # 033/REQ-1: направленческий расчёт — агрегация пар направления (золото и
+    # серебро вместе; итог за пересечение по золоту — `direction_totals`).
+    dir_codes = sorted({direction for direction, _group in pair_keys})
+    dir_calc: dict[str, list[DirMonthCalc]] = {}
+    for direction in dir_codes:
+        pairs_of_dir = [pair_calc[key] for key in pair_keys if key[0] == direction]
+        per_dir: list[DirMonthCalc] = []
+        for mi in range(len(months)):
+            column = [per[mi] for per in pairs_of_dir]
+            zap_any = any(calc.zap is not None for calc in column)
+            fact_any = any(calc.brak_fact is not None for calc in column)
+            forecast_any = any(calc.brak_forecast is not None for calc in column)
+            ost_any = any(calc.ost is not None for calc in column)
             per_dir.append(
                 DirMonthCalc(
-                    zap=r2(zap_sum) if zap_any else None,
-                    brak=r2(brak_sum),
-                    brak_fact=r2(fact_sum) if fact_any else None,
-                    brak_forecast=r2(forecast_sum) if forecast_any else None,
-                    ost=r2(ost_sum) if ost_any else None,
-                    ez=r2(ez_sum),
+                    zap=r2(sum((calc.zap or ZERO for calc in column), ZERO)) if zap_any else None,
+                    brak=r2(sum((calc.brak for calc in column), ZERO)),
+                    brak_fact=(
+                        r2(sum((calc.brak_fact or ZERO for calc in column), ZERO))
+                        if fact_any
+                        else None
+                    ),
+                    brak_forecast=(
+                        r2(sum((calc.brak_forecast or ZERO for calc in column), ZERO))
+                        if forecast_any
+                        else None
+                    ),
+                    ost=r2(sum((calc.ost or ZERO for calc in column), ZERO)) if ost_any else None,
+                    ez=r2(sum((calc.ez for calc in column), ZERO)),
                 )
             )
         dir_calc[direction] = per_dir
@@ -506,6 +583,7 @@ def compute_rollup(operands: ScreenOperands) -> ScreenRollup:
         group_calc=group_calc,
         balances=balances,
         dir_calc=dir_calc,
+        pair_calc=pair_calc,
     )
 
 
@@ -559,3 +637,77 @@ def release_orders(
             if month in basis_months:
                 total += per[mi].pn
     return r2(total)
+
+
+# ─── Разрез пар и золотой итог направления (038/REQ-1, REQ-2) ─────────────────────
+
+
+def pair_output(
+    per: list[PairMonthCalc] | None,
+    months: tuple[date, ...],
+    basis_months: Collection[date],
+) -> Decimal | None:
+    """«Расчётный выпуск» ПАРЫ «направление × группа» за ПЕРЕСЕЧЕНИЕ (038/П.1).
+
+    Та же формула, что `release_output` направления — (ΣЗапуск − Брак_рабочий) +
+    Остатки + ΣЕщеЗаяв, БЕЗ переносов, — по одной паре. Слагаемые пары те же,
+    из чего сложен итог направления, поэтому Σ золотых пар = итогу направления
+    точно до сотой (П.1). Пересечения нет — None; пары в разрезе нет — 0.
+    """
+    if not basis_months:
+        return None
+    if per is None:
+        return ZERO
+    total = Decimal(0)
+    for mi, month in enumerate(months):
+        if month not in basis_months:
+            continue
+        calc = per[mi]
+        total += (calc.zap or Decimal(0)) - calc.brak + (calc.ost or Decimal(0)) + calc.ez
+    return r2(total)
+
+
+def pair_orders(
+    per: list[RowMonthCalc] | None,
+    months: tuple[date, ...],
+    basis_months: Collection[date],
+) -> Decimal:
+    """Σ ПланНовый СТРОКИ пары за пересечение (038/П.1, Δзаказов строки группы).
+
+    Пара без строки заказов (запуск есть, заявок нет) — 0. Пустое пересечение
+    caller не допускает (как `release_orders`), сумма по нему — 0.
+    """
+    total = Decimal(0)
+    if per is not None:
+        for mi, month in enumerate(months):
+            if month in basis_months:
+                total += per[mi].pn
+    return r2(total)
+
+
+def direction_totals(
+    pair_calc: Mapping[tuple[str, str], list[PairMonthCalc]],
+    row_calc: Mapping[tuple[str, str], list[RowMonthCalc]],
+    gold: Collection[str],
+    direction: str,
+    months: tuple[date, ...],
+    basis_months: Collection[date],
+) -> tuple[Decimal, Decimal]:
+    """Итог НАПРАВЛЕНИЯ за пересечение — только золото (038/REQ-2, П.2).
+
+    «Расчётный выпуск» и Σ ПланНовый направления = суммы золотых пар разреза
+    (классификатор — `gold` сервера: металл — производный имени группы, скрытые
+    не входят); серебро в итог не входит ни при каком фильтре экрана. Итог —
+    СУММА квантованных величин пар, а не свёртка сырых операндов: «сумма групп =
+    итогу направления» держится по построению. Направление без золотых пар —
+    (0, 0): «—» на экране только про отсутствие пересечения.
+    """
+    pv = Decimal(0)
+    pn = Decimal(0)
+    for (pair_direction, group), per in pair_calc.items():
+        if pair_direction != direction or group not in gold:
+            continue
+        value = pair_output(per, months, basis_months)
+        pv += ZERO if value is None else value
+        pn += pair_orders(row_calc.get((pair_direction, group)), months, basis_months)
+    return r2(pv), r2(pn)

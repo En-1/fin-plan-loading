@@ -62,10 +62,12 @@ from app.planning.formulas import (
     OrdersRowOperands,
     ScreenOperands,
     ScreenRollup,
+    canonical_repro_window,
     compute_rollup,
+    direction_totals,
+    pair_orders,
+    pair_output,
     r2,
-    release_orders,
-    release_output,
 )
 from app.planning.vitrine import (
     CHANNEL_TO_DIRECTION,
@@ -718,18 +720,38 @@ async def load_operands(
 
 
 @dataclass(frozen=True, slots=True)
+class BasisReproPair:
+    """Итоги воспроизведения одной ПАРЫ «направление × группа» (038/REQ-1).
+
+    Разрез блока «Выпуск» в строках групп: та же пара, что строка заказов
+    витрины. Золотые пары в сумме дают итог направления, серебро — справочно.
+    """
+
+    direction: str
+    group: str
+    #: «Расчётный выпуск» пары базиса (без переносов), 2 знака.
+    pv: Decimal
+    #: Σ ПланНовый строки пары базиса, 2 знака.
+    pn: Decimal
+
+
+@dataclass(frozen=True, slots=True)
 class BasisReproSums:
     """Итоги воспроизведения базиса за пересечение, по направлениям (коды).
 
     Блок ответа `release_plan` рядом с `basis_plan`: Δвыпуска/Δзаказов
     считаются на фронте как ПВ_тек − pv / ПН_тек − pn (текущая сторона —
-    живой расчёт с черновиками, серверу недоступен).
+    живой расчёт с черновиками, серверу недоступен). С 038/REQ-2 (П.2) итог
+    направления — только золото: Σ ЗОЛОТЫХ пар разреза; серебро живёт в
+    `pairs` и на экране — справочной строкой «в т.ч. серебро».
     """
 
     #: «Расчётный выпуск» базиса (формула REQ-1) — ПВ базиса по направлениям.
     pv: dict[str, Decimal]
     #: Σ ПланНовый строк базиса — план заказов базиса по направлениям.
     pn: dict[str, Decimal]
+    #: Разрез пар (золото и серебро): pv/pn направлений — суммы золотых из них.
+    pairs: tuple[BasisReproPair, ...] = ()
 
 
 #: Сентинел client_ref воспроизведения: тело НЕ пишется, поле обязательно
@@ -747,20 +769,28 @@ async def basis_repro_sums(
     """Второй расчёт снимка — ВОСПРОИЗВЕДЕНИЕ базиса (033/REQ-2, REQ-8 ФД §8).
 
     `load_operands` от операндов базисной версии → `compute_rollup` → итоги
-    по направлениям за пересечение (месяцы окна, где у базиса есть плановые
-    строки). Операнды экранной версии — её слепок (`PlanVersion.capture_id`),
+    по направлениям и парам за пересечение (месяцы окна, где у базиса есть
+    плановые строки). Операнды экранной версии — её слепок (`PlanVersion.capture_id`),
     её базис (`PlanVersion.basis_batch_id`, NULL — ГФП-фолбэк) и её
     версионированный набор входов (`plan_version_input`); у файлового базиса
     заголовка нет — слепок батча (`load_batch.capture_id`, F18) без
     declared-входов, «план прошлый» воспроизведения — его собственные строки
     (файл и есть план, план заказов — реальный базис сравнения Δзаказов).
 
-    Замки записи версии НЕ ХРАНЯТСЯ: воспроизведение берёт канон экрана
-    (`defaultLocks` — месяц строго позже месяца as_of слепка открыт); as_of —
-    «сейчас» записи, лучший детерминированный портрет её экрана. Отнесение
-    остатков не хранится тоже — направленческие итоги читают остатки по
-    месяцам (В9), поле не влияет; переносы в «Расчётный выпуск» не входят
-    (REQ-1). `check_fresh=False`: снимок — чтение, оси записи не охраняет.
+    Замки записи версии НЕ ХРАНЯТСЯ: берётся канон экрана (месяц строго позже
+    месяца as_of слепка открыт); as_of — «сейчас» записи. Окно записи не
+    хранится тоже — берётся КАНОН (`canonical_repro_window`, 038/REQ-4, П.4;
+    диагностика 033 §A/§C): непрерывный ряд от месяца as_of слепка версии до
+    конца окна пользователя, иначе окно, начатое с первого открытого месяца,
+    теряло влитие недобора M0 и Δ зависела от начала окна. Итоги считаются по
+    исходному пересечению (`months` ∩ `basis_months`) — добавленные месяцы в
+    сумму не входят. Отнесение остатков не хранится — направленческие итоги
+    читают остатки по месяцам (В9), поле не влияет; переносы в «Расчётный
+    выпуск» не входят (REQ-1). `check_fresh=False`: снимок — чтение, оси записи
+    не охраняет.
+
+    Итог направления — только золото (038/REQ-2): Σ золотых пар разреза
+    `pairs` (`direction_totals`); серебро — в разрезе справочно.
 
     None — пересечения нет (caller не зовёт при пустом `basis_plan`).
     Отказ операндов (слепок базиса вычищен, справочник потерял код) —
@@ -795,32 +825,50 @@ async def basis_repro_sums(
     as_of_month = capture.as_of.date().replace(day=1) if capture.as_of else None
     # as_of непуст в контракте захвата; None (синтетика фикстур) — «всё закрыто»
     # (та же консервативная ветка, что working_brak): ЕщеЗаяв 0, замков нет.
+    repro_months = canonical_repro_window(months, as_of_month)
     locks = (
-        tuple(month > as_of_month for month in months)
+        tuple(month > as_of_month for month in repro_months)
         if as_of_month is not None
-        else (False,) * len(months)
+        else (False,) * len(repro_months)
     )
     body = PlanVersionBody(
         client_ref=REPRO_CLIENT_REF,
         capture_id=capture_id,
         basis_batch_id=own_basis,
         declared_batch_ids=declared_ids,
-        months=tuple(months),
+        months=repro_months,
         locks=locks,
         ost_assign=None,
         plan_identity=None,
         comment=None,
     )
-    rollup = compute_rollup(await load_operands(session, body, check_fresh=False))
-    pv: dict[str, Decimal] = {}
-    for direction, per in rollup.dir_calc.items():
-        value = release_output(per, tuple(months), basis_months)
-        pv[direction] = ZERO if value is None else value
-    pn = {
-        direction: release_orders(rollup.row_calc, direction, tuple(months), basis_months)
-        for direction in sorted(pv)
+    operands = await load_operands(session, body, check_fresh=False)
+    rollup = compute_rollup(operands)
+    gold = operands.gold or frozenset(g.group for g in operands.groups)
+    pairs = tuple(
+        BasisReproPair(
+            direction=direction,
+            group=group,
+            # Пересечение непусто (проверено выше): None здесь невозможен.
+            pv=pair_output(per, repro_months, basis_months) or ZERO,
+            pn=pair_orders(
+                rollup.row_calc.get((direction, group)), repro_months, basis_months
+            ),
+        )
+        for (direction, group), per in sorted(rollup.pair_calc.items())
+    )
+    directions = sorted({pair.direction for pair in pairs})
+    totals = {
+        direction: direction_totals(
+            rollup.pair_calc, rollup.row_calc, gold, direction, repro_months, basis_months
+        )
+        for direction in directions
     }
-    return BasisReproSums(pv=pv, pn=pn)
+    return BasisReproSums(
+        pv={direction: totals[direction][0] for direction in directions},
+        pn={direction: totals[direction][1] for direction in directions},
+        pairs=pairs,
+    )
 
 
 # ─── Сборка write-payload (чистая) ──────────────────────────────────────────────────

@@ -887,6 +887,7 @@ async def release_plan(
     # базиса вычищен, справочник потерял код) НЕ роняет снимок — блок пуст,
     # Δ на экране «—» (как «Изм от» без базиса), причина — в логе.
     basis_repro: list[dict[str, Any]] | None = None
+    basis_repro_pairs: list[dict[str, Any]] | None = None
     if basis_plan:
         try:
             repro = await basis_repro_sums(
@@ -912,6 +913,18 @@ async def release_plan(
                     "pn": str(repro.pn[direction].quantize(GRAMS_2)),
                 }
                 for direction in sorted(repro.pv)
+            ]
+            # 038/REQ-1 (П.1): разрез пар «направление × группа» — числа строк
+            # групп в блоке «Выпуск»; золото в сумме = итогу направления (П.2),
+            # серебро — справочно. Живёт и гаснет вместе с basis_repro.
+            basis_repro_pairs = [
+                {
+                    "direction_code": pair.direction,
+                    "analytic_group_code": pair.group,
+                    "pv": str(pair.pv.quantize(GRAMS_2)),
+                    "pn": str(pair.pn.quantize(GRAMS_2)),
+                }
+                for pair in repro.pairs
             ]
 
     # 031/П.2: годовой — ПО ГОДУ МЕСЯЦА окна (не «один latest на всё окно»):
@@ -1004,5 +1017,8 @@ async def release_plan(
         # null — воспроизведения нет: базиса/пересечения нет либо операнды
         # мертвы (деградация блока, не снимка).
         "basis_repro": basis_repro,
+        # 038/REQ-1: разрез пар воспроизведения (direction_code,
+        # analytic_group_code, pv, pn); null — вместе с basis_repro.
+        "basis_repro_pairs": basis_repro_pairs,
         "annual_plan": annual_plan,
     }

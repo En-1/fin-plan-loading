@@ -183,12 +183,12 @@ export interface GroupMonthCalc {
   /** Остатки, входящие в плановый выпуск ЭТОГО месяца: вся сумма — только месяцу отнесения (В2). */
   ostIn: number;
   zap: number | null;
-  /** 033/REQ-4: брак — РАБОЧЕЕ значение (закрытый месяц = факт; месяц as_of =
-   *  max(факт, фактЗапуск × %АГ); будущий = 0). В формуле ПВ — только оно. */
+  /** 038/REQ-3: брак — РАБОЧЕЕ значение (закрытый месяц = факт; всякий
+   * незакрытый = max(факт, фактЗапуск × %АГ)). В формуле ПВ — только оно. */
   brak: number;
   /** Факт брака (сырьё тултипа «факт X · прогноз Y»); null — факта нет. */
   brakFact: number | null;
-  /** Прогнозная часть (фактЗапуск × %АГ) — только в месяце as_of; null — прочие. */
+  /** Прогнозная часть (фактЗапуск × %АГ) — в незакрытых месяцах с фактом запуска; null — прочие. */
   brakForecast: number | null;
   /** Запущено − брак (рабочее значение брака, REQ-4). */
   zmb: number;
@@ -210,7 +210,9 @@ export interface GroupMonthCalc {
 
 /** 033/REQ-1: расчёт месяца НАПРАВЛЕНИЯ — операнды «Расчётного выпуска»
  *  (ΣЗапуск − ΣБрак рабочего) + Остатки + ΣЕщеЗаяв; суммы пар (направление ×
- *  группа) и строк заказов направления. */
+ *  группа) и строк заказов направления. С 038 — агрегация `pairCalc` по ВСЕМ
+ *  парам направления (золото и серебро вместе): справочная величина паритета,
+ *  итог направления за пересечение — только по золотым парам (`directionTotals`). */
 export interface DirMonthCalc {
   /** Σ факта запуска пар направления; null — запуска нет ни у одной пары. */
   zap: number | null;
@@ -218,11 +220,31 @@ export interface DirMonthCalc {
   brak: number;
   /** Σ факта брака пар; null — факта нет. */
   brakFact: number | null;
-  /** Σ прогнозов пар — только в месяце as_of (REQ-4); null — прочие месяцы. */
+  /** Σ прогнозов пар — в незакрытых месяцах с фактом запуска; null — прочие. */
   brakForecast: number | null;
   /** Σ остатков строк направления за месяц; null — ни у одной строки нет. */
   ost: number | null;
   /** ЕщеЗаяв направления = Σ ЕщеЗаяв строк. */
+  ez: number;
+}
+
+/** 038/REQ-1 (П.1): расчёт месяца ПАРЫ «направление × группа» — операнды
+ *  «Расчётного выпуска» одной пары: запуск и брак — из разреза пар (брак —
+ *  рабочее значение по ставке своей группы), остатки и ЕщеЗаяв — из строки
+ *  заказов той же пары. Итог направления (П.2) — сумма ЗОЛОТЫХ пар, поэтому
+ *  слагаемые здесь те же, из чего сложен `dirCalc`. */
+export interface PairMonthCalc {
+  /** Факт запуска пары; null — запуска нет или пары в разрезе нет. */
+  zap: number | null;
+  /** Рабочее значение брака пары (REQ-3). */
+  brak: number;
+  /** Факт брака пары; null — факта нет. */
+  brakFact: number | null;
+  /** Прогноз брака пары — в незакрытых месяцах с фактом запуска; null — прочие. */
+  brakForecast: number | null;
+  /** Остатки строки пары за месяц; null — остатка нет. */
+  ost: number | null;
+  /** ЕщеЗаяв строки пары. */
   ez: number;
 }
 
@@ -250,6 +272,12 @@ export interface Vitrine {
   ostAssign: MonthKey | null;
   /** 033/REQ-1: расчёт по направлениям («Расчётный выпуск»: zap/брак/ost/ez). */
   dirCalc: Map<string, DirMonthCalc[]>;
+  /** 038/REQ-1: расчёт по парам «направление × группа» (key `direction|group`) —
+   *  числа строк групп в блоке «Выпуск» и слагаемые итога направления. */
+  pairCalc: Map<string, PairMonthCalc[]>;
+  /** Золото-группы (классификатор экрана, model.ts `isGoldGroup`): итог
+   *  направления за пересечение — только они. */
+  gold: string[];
 }
 
 /** Действующая корректировка ключа: последняя в списке (черновики кладутся после). */
@@ -278,15 +306,16 @@ export function transferCell(group: string, month: MonthKey, transfers: ManualTr
 }
 
 /**
- * Брак(X) — РАБОЧЕЕ значение (033/REQ-4, решение владельца 14.12; порт
+ * Брак(X) — РАБОЧЕЕ значение (038/REQ-3, решение владельца 24.12; порт
  * `working_brak` сервера — паритет держат общие фикстуры):
  *   X закрыт (month < asOf) → факт (null = 0);
- *   X = месяц as_of → max(факт, фактЗапуск × %АГ);
- *   X будущий → 0.
- * Возвращает {brak, forecast}: рабочее входит во все формулы (ПВ, балансы,
- * свёртка записи); прогноз — только в месяце as_of (тултип «факт X · прогноз Y»).
- * Закрытость — от месяца as_of СЛЕПКА, не от замков экрана. asOfMonth = null
- * (слепка нет — фикстуры): всё «закрыто» → факт, консервативно.
+ *   X не закрыт (as_of и будущие) → max(факт, фактЗапуск × %АГ).
+ * «Будущие = 0» 033/REQ-4 отменено (П.3 брифа 038). Возвращает {brak, forecast}:
+ * рабочее входит во все формулы (ПВ, балансы, свёртка записи); прогноз — в каждом
+ * незакрытом месяце, где есть факт запуска (тултип «факт X · прогноз Y»), в
+ * закрытом и без запуска — null. Закрытость — от месяца as_of СЛЕПКА, не от
+ * замков экрана. asOfMonth = null (слепка нет — фикстуры): всё «закрыто» →
+ * факт, консервативно.
  *
  * Прогноз = фактЗапуск × %АГ считается ЦЕЛОЧИСЛЕННО, без r2 (review 033 к.2,
  * must_fix): r2 — двойное округление через масштаб 1e-3, спроектированное для
@@ -306,15 +335,13 @@ export function workingBrak(
   rate: number,
   asOfMonth: MonthKey | null,
 ): { brak: number; forecast: number | null } {
-  if (asOfMonth == null || month < asOfMonth) return { brak: r2(brak ?? 0), forecast: null };
-  if (month === asOfMonth) {
-    const zapInt = Math.round((zap ?? 0) * 1000);
-    const rateInt = Math.round(rate * 10000);
-    const product = zapInt * rateInt; // zap × rate в масштабе 1e-7
-    const forecast = Math.floor((product + 50000) / 100000) / 100;
-    return { brak: Math.max(r2(brak ?? 0), forecast), forecast };
-  }
-  return { brak: 0, forecast: null };
+  const fact = r2(brak ?? 0);
+  if (asOfMonth == null || month < asOfMonth || zap == null) return { brak: fact, forecast: null };
+  const zapInt = Math.round(zap * 1000);
+  const rateInt = Math.round(rate * 10000);
+  const product = zapInt * rateInt; // zap × rate в масштабе 1e-7
+  const forecast = Math.floor((product + 50000) / 100000) / 100;
+  return { brak: Math.max(fact, forecast), forecast };
 }
 
 /** Индекс первого открытого месяца окна (M1). */
@@ -457,76 +484,84 @@ export function computeAll(
     groups.set(g.group, per);
   }
 
-  // 033/REQ-1: направленческий расчёт — операнды «Расчётного выпуска»:
-  // (ΣЗапуск − ΣБрак рабочего) + Остатки + ΣЕщеЗаяв. Состав направлений —
-  // пары dirGroups ∪ строки заказов (ost/ez живут в строках); порядок сортирован —
-  // детерминизм (как сервер compute_rollup).
+  // 038/REQ-1: разрез по ПАРАМ «направление × группа» — операнды «Расчётного
+  // выпуска»: запуск и брак — из разреза пар (брак — рабочее значение по ставке
+  // СВОЕЙ группы), остатки и ЕщеЗаяв — из строки заказов той же пары. Состав
+  // пар — dirGroups ∪ строки заказов (ost/ez живут в строках); порядок сортирован
+  // по кортежу — детерминизм, как сервер compute_rollup (sorted tuple).
+  const pairKey = (direction: string, group: string): string => `${direction}|${group}`;
+  const dirGroupOfPair = new Map<string, DirGroupInput>();
+  for (const dg of input.dirGroups ?? []) dirGroupOfPair.set(pairKey(dg.direction, dg.group), dg);
+  const rowOfPair = new Map<string, OrdersRowInput>();
+  for (const row of input.rows) rowOfPair.set(pairKey(row.direction, row.group), row);
+  const pairs = [
+    ...new Map<string, { direction: string; group: string }>([
+      ...[...dirGroupOfPair.values()].map((dg) => [pairKey(dg.direction, dg.group), dg] as const),
+      ...[...rowOfPair.values()].map((row) => [pairKey(row.direction, row.group), row] as const),
+    ]).values(),
+  ].sort((a, b) =>
+    a.direction < b.direction ? -1 : a.direction > b.direction ? 1 : a.group < b.group ? -1 : a.group > b.group ? 1 : 0,
+  );
+  const pairCalc = new Map<string, PairMonthCalc[]>();
+  for (const pair of pairs) {
+    const key = pairKey(pair.direction, pair.group);
+    const dgMonths = dirGroupOfPair.get(key)?.months ?? {};
+    const rowMonths = rowOfPair.get(key)?.months ?? {};
+    const rowPer = rowCalc.get(key);
+    const per: PairMonthCalc[] = [];
+    for (let mi = 0; mi < months.length; mi++) {
+      const keyMonth = months[mi];
+      const gm = dgMonths[keyMonth];
+      const rate = input.scrapRates?.[pair.group] ?? 0;
+      const w = gm == null ? { brak: 0, forecast: null } : workingBrak(keyMonth, gm.zap, gm.brak, rate, asOfMonth);
+      per.push({
+        zap: gm?.zap ?? null,
+        brak: w.brak,
+        brakFact: gm?.brak ?? null,
+        brakForecast: w.forecast,
+        ost: rowMonths[keyMonth]?.ost ?? null,
+        ez: rowPer?.[mi]?.ez ?? 0,
+      });
+    }
+    pairCalc.set(key, per);
+  }
+
+  // 033/REQ-1: направленческий расчёт — агрегация пар направления (золото и
+  // серебро вместе; итог за пересечение по золоту — `directionTotals`).
   const dirCodes = new Set<string>();
-  for (const dg of input.dirGroups ?? []) dirCodes.add(dg.direction);
-  for (const row of input.rows) dirCodes.add(row.direction);
+  for (const pair of pairs) dirCodes.add(pair.direction);
   const dirCalc = new Map<string, DirMonthCalc[]>();
   for (const direction of [...dirCodes].sort()) {
-    const pairsOfDir = (input.dirGroups ?? []).filter((dg) => dg.direction === direction);
-    const rowsOfDir = input.rows.filter((r) => r.direction === direction);
     const perDir: DirMonthCalc[] = [];
     for (let mi = 0; mi < months.length; mi++) {
-      const key = months[mi];
-      let zap = 0;
-      let zapAny = false;
-      let brak = 0;
-      let fact = 0;
-      let factAny = false;
-      let forecast = 0;
-      let forecastAny = false;
-      for (const dg of pairsOfDir) {
-        const gm = dg.months[key];
-        if (gm == null) continue;
-        if (gm.zap != null) {
-          zap += gm.zap;
-          zapAny = true;
-        }
-        if (gm.brak != null) {
-          fact += gm.brak;
-          factAny = true;
-        }
-        const rate = input.scrapRates?.[dg.group] ?? 0;
-        const w = workingBrak(key, gm.zap, gm.brak, rate, asOfMonth);
-        brak += w.brak;
-        if (w.forecast != null) {
-          forecast += w.forecast;
-          forecastAny = true;
-        }
-      }
-      let ez = 0;
-      let ost = 0;
-      let ostAny = false;
-      for (const row of rowsOfDir) {
-        const rc = rowCalc.get(`${row.direction}|${row.group}`)?.[mi];
-        if (rc) ez += rc.ez;
-        const om = row.months[key]?.ost;
-        if (om != null) {
-          ost += om;
-          ostAny = true;
-        }
-      }
+      const column = pairs
+        .filter((pair) => pair.direction === direction)
+        .map((pair) => pairCalc.get(pairKey(pair.direction, pair.group))![mi]);
+      const zapAny = column.some((c) => c.zap != null);
+      const factAny = column.some((c) => c.brakFact != null);
+      const forecastAny = column.some((c) => c.brakForecast != null);
+      const ostAny = column.some((c) => c.ost != null);
+      const total = (pick: (c: PairMonthCalc) => number): number =>
+        column.reduce((acc, c) => acc + pick(c), 0);
       perDir.push({
-        zap: zapAny ? r2(zap) : null,
-        brak: r2(brak),
-        brakFact: factAny ? r2(fact) : null,
-        brakForecast: forecastAny ? r2(forecast) : null,
-        ost: ostAny ? r2(ost) : null,
-        ez: r2(ez),
+        zap: zapAny ? r2(total((c) => c.zap ?? 0)) : null,
+        brak: r2(total((c) => c.brak)),
+        brakFact: factAny ? r2(total((c) => c.brakFact ?? 0)) : null,
+        brakForecast: forecastAny ? r2(total((c) => c.brakForecast ?? 0)) : null,
+        ost: ostAny ? r2(total((c) => c.ost ?? 0)) : null,
+        ez: r2(total((c) => c.ez)),
       });
     }
     dirCalc.set(direction, perDir);
   }
 
+  // В4/П.4: балансы и Δ — золото-группы («как в Сравнении Итогов»); серебро
+  // остаётся видимым в таблицах, но в балансы не входит.
+  const gold = input.gold ?? input.groups.map((g) => g.group);
+  const balGroups = new Set(gold);
   const bal: BalanceMonth[] = months.map((month, mi) => {
     let b1 = 0;
     let b2 = 0;
-    // В4/П.4: балансы и Δ — золото-группы («как в Сравнении Итогов»); серебро
-    // остаётся видимым в таблицах, но в балансы не входит.
-    const balGroups = new Set(input.gold ?? input.groups.map((g) => g.group));
     for (const g of input.groups) {
       if (!balGroups.has(g.group)) continue;
       const gc = groups.get(g.group)?.[mi];
@@ -545,7 +580,7 @@ export function computeAll(
     bal[i].div = r2(d1 - d2);
   }
 
-  return { rowCalc, groups, bal, fo, ostAssign, dirCalc };
+  return { rowCalc, groups, bal, fo, ostAssign, dirCalc, pairCalc, gold };
 }
 
 /**
@@ -593,6 +628,85 @@ export function releaseOrders(
     }
   }
   return r2(sum);
+}
+
+/** Ключ пары «направление × группа» — тот же, что у `rowCalc`/`pairCalc`. */
+export function pairKey(direction: string, group: string): string {
+  return `${direction}|${group}`;
+}
+
+/**
+ * «Расчётный выпуск» ПАРЫ «направление × группа» за ПЕРЕСЕЧЕНИЕ (038/П.1) —
+ * точный порт серверной `pair_output`: та же формула, что `releaseOutput`, по
+ * одной паре, БЕЗ переносов. Слагаемые пары — те же, из чего сложен итог
+ * направления, поэтому Σ золотых пар = итогу направления точно до сотой.
+ * Пересечения нет → null; пары в разрезе нет → 0.
+ */
+export function pairOutput(
+  per: PairMonthCalc[] | undefined,
+  months: MonthKey[],
+  basisMonths: ReadonlySet<MonthKey>,
+): number | null {
+  if (basisMonths.size === 0) return null;
+  if (per == null) return 0;
+  let sum = 0;
+  for (let mi = 0; mi < months.length; mi++) {
+    if (!basisMonths.has(months[mi])) continue;
+    const p = per[mi];
+    if (p) sum += (p.zap ?? 0) - p.brak + (p.ost ?? 0) + p.ez;
+  }
+  return r2(sum);
+}
+
+/** Σ ПланНовый СТРОКИ пары за пересечение (038/П.1) — порт `pair_orders`:
+ *  пара без строки заказов (запуск есть, заявок нет) — 0. */
+export function pairOrders(
+  per: RowMonthCalc[] | undefined,
+  months: MonthKey[],
+  basisMonths: ReadonlySet<MonthKey>,
+): number {
+  let sum = 0;
+  if (per != null) {
+    for (let mi = 0; mi < months.length; mi++) {
+      if (basisMonths.has(months[mi])) sum += per[mi].pn;
+    }
+  }
+  return r2(sum);
+}
+
+export interface DirectionTotals {
+  /** «Расчётный выпуск» направления за пересечение; null — пересечения нет. */
+  rv: number | null;
+  /** Σ ПланНовый строк направления за пересечение. */
+  pn: number;
+}
+
+/**
+ * Итог НАПРАВЛЕНИЯ за пересечение — только золото (038/REQ-2, П.2) — порт
+ * серверной `direction_totals`: Σ ЗОЛОТЫХ пар разреза (классификатор —
+ * `isGoldGroup` модели, металл из снимка = серверный `metal_of`); серебро не
+ * входит ни при каком положении фильтра «Серебро». Итог — сумма квантованных
+ * величин пар: «сумма групп = итогу направления» держится по построению.
+ * Экран (OrdersTable), Excel и «в т.ч. серебро» (той же функцией по
+ * серебряным парам) читают одно это место.
+ */
+export function directionTotals(
+  vitrine: Pick<Vitrine, "pairCalc" | "rowCalc">,
+  gold: ReadonlySet<string>,
+  direction: string,
+  months: MonthKey[],
+  basisMonths: ReadonlySet<MonthKey>,
+): DirectionTotals {
+  if (basisMonths.size === 0) return { rv: null, pn: 0 };
+  let rv = 0;
+  let pn = 0;
+  for (const [key, per] of vitrine.pairCalc) {
+    const cut = key.lastIndexOf("|");
+    if (key.slice(0, cut) !== direction || !gold.has(key.slice(cut + 1))) continue;
+    rv += pairOutput(per, months, basisMonths) ?? 0;
+    pn += pairOrders(vitrine.rowCalc.get(key), months, basisMonths);
+  }
+  return { rv: r2(rv), pn: r2(pn) };
 }
 
 /** «Изм ПВ» (033/REQ-5): Σ(ПВ_тек − «Итого»-строки базиса) за ПЕРЕСЕЧЕНИЕ.

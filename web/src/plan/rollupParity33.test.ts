@@ -129,7 +129,7 @@ function screenInput33(): ScreenInput {
   };
 }
 
-test("workingBrak: три ветви месяца от as_of слепка (033/REQ-4)", () => {
+test("workingBrak: закрытый = факт, всякий незакрытый = max(факт, Запуск × %) (038/REQ-3)", () => {
   const asOf = "2026-12-01";
   // Закрытый: факт (null = 0), прогноза нет.
   assert.deepEqual(workingBrak("2026-11-01", null, null, 0.1, asOf), { brak: 0, forecast: null });
@@ -140,8 +140,17 @@ test("workingBrak: три ветви месяца от as_of слепка (033/R
   assert.deepEqual(workingBrak("2026-12-01", 10, 6, 0.1, asOf), { brak: 6, forecast: 1 });
   // Ставки нет (0%): прогноз 0, рабочее = факт.
   assert.deepEqual(workingBrak("2026-12-01", 40, 1, 0, asOf), { brak: 1, forecast: 0 });
-  // Будущий: 0 — даже при факте.
-  assert.deepEqual(workingBrak("2027-01-01", 99, 9, 0.1, asOf), { brak: 0, forecast: null });
+  // Запуска нет: прогноза нет; факт решает.
+  assert.deepEqual(workingBrak("2026-12-01", null, 3, 0.1, asOf), { brak: 3, forecast: null });
+  // Будущий — то же правило, что месяц as_of (038/П.3; «будущие = 0» отменено):
+  // 99 × 10% = 9,90 > факт 9 → рабочее 9,90, прогноз показывается.
+  assert.deepEqual(workingBrak("2027-01-01", 99, 9, 0.1, asOf), { brak: 9.9, forecast: 9.9 });
+  // Будущий, факт больше прогноза: рабочее = факт, прогноз — в тултипе.
+  assert.deepEqual(workingBrak("2027-02-01", 50, 9, 0.1, asOf), { brak: 9, forecast: 5 });
+  // Будущий, ставки нет (запись справочника отсутствует = 0%): факт.
+  assert.deepEqual(workingBrak("2027-03-01", 99, 7, 0, asOf), { brak: 7, forecast: 0 });
+  // Будущий без запуска и без факта: 0, прогноза нет.
+  assert.deepEqual(workingBrak("2027-04-01", null, null, 0.1, asOf), { brak: 0, forecast: null });
   // Слепка нет (null): всё «закрыто» → факт (консервативно).
   assert.deepEqual(workingBrak("2027-01-01", 99, 9, 0.1, null), { brak: 9, forecast: null });
 });
@@ -166,8 +175,12 @@ test("workingBrak: округление прогноза = серверу, бе�
     assert.equal(w.forecast, expected, `forecast zap=${zap} rate=${rate}`);
     assert.equal(w.brak, expected, `brak zap=${zap} rate=${rate}`);
   }
-  // Запуска нет (null) — прогноз 0, как прежде (факт решает).
-  assert.deepEqual(workingBrak(asOf, null, 0, 0.1, asOf), { brak: 0, forecast: 0 });
+  // Запуска нет (null) — прогноза нет (038/П.3: без фактЗапуска показывать нечего).
+  assert.deepEqual(workingBrak(asOf, null, 0, 0.1, asOf), { brak: 0, forecast: null });
+  // Будущий месяц — та же арифметика одиночного округления (038/П.3).
+  const future = "2027-01-01";
+  assert.deepEqual(workingBrak(future, 1.249, 0, 0.1, asOf), { brak: 0.12, forecast: 0.12 });
+  assert.deepEqual(workingBrak(future, 100, 3, 0.1235, asOf), { brak: 12.35, forecast: 12.35 });
 });
 
 test("computeAll: группы — ПВ по рабочему браку, состав тултипа (033/REQ-4)", () => {

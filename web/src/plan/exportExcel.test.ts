@@ -287,8 +287,10 @@ test("Заказы: «Расч. выпуск»/«Δвып»/«Δзак» — и�
   assert.equal(ws.getCell(headVe, 7).value, 7681.06);
   const headRr = findRow(ws, "Розница", 1);
   assert.ok(headRr > 0);
-  assert.equal(ws.getCell(headRr, 5).value, 96000);
-  assert.equal(ws.getCell(headRr, 6).value, 6000);
+  // 038/П.3: брак будущего месяца = max(факт, Запуск × %) — факт января 500
+  // (прежде «будущий = 0» его отбрасывал): 40 000 − 1 000 + 35 000 − 500.
+  assert.equal(ws.getCell(headRr, 5).value, 95500);
+  assert.equal(ws.getCell(headRr, 6).value, 5500);
   assert.equal(ws.getCell(headRr, 7).value, -54000); // отрицательная дельта — число, не текст
   assert.equal(ws.getCell(headRr, 7).numFmt, "#,##0.00");
   // Строки групп: rv/Δ — итог НАПРАВЛЕНИЯ («—» на экране, 0 в файле, 031/П.8)
@@ -311,14 +313,15 @@ test("Заказы: без basis_repro Δвып/Δзак НЕ заполняют
 });
 
 // 033/REQ-5+REQ-7е: «Изм ПВ» = Σ(ПВ_тек − «Итого»-строки базиса) за пересечение.
-// Бриллианты: (58181.06 − 52681.06) + (50000 − 0) = 55500; Цепи: (14800 − 15000) +
-// (2500 − 0) = 2300; Серебро: 1000 − 0; Итого (золото): 55500 + 2300.
+// Бриллианты: (58181.06 − 52681.06) + (49500 − 0) = 55000 (038/П.3: брак января
+// = факт 500, прежде «будущий = 0»); Цепи: (14800 − 15000) + (2500 − 0) = 2300;
+// Серебро: 1000 − 0; Итого (золото): 55000 + 2300.
 test("Выпуск: «Изм ПВ» — итог за пересечение по группам и Итого (REQ-5)", async () => {
   const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Выпуск")!;
   assert.equal(ws.getCell(2, 18).value, "Изм ПВ (за пересечение)");
   const rBr = findRow(ws, "Бриллианты", 1);
   assert.ok(rBr > 0);
-  assert.equal(ws.getCell(rBr, 18).value, 55500);
+  assert.equal(ws.getCell(rBr, 18).value, 55000);
   assert.equal(ws.getCell(rBr, 18).numFmt, "#,##0.00");
   const rCe = findRow(ws, "Цепи", 1);
   assert.ok(rCe > 0);
@@ -328,7 +331,7 @@ test("Выпуск: «Изм ПВ» — итог за пересечение п�
   assert.equal(ws.getCell(rAg, 18).value, 1000);
   const rIt = findRow(ws, "Итого", 1);
   assert.ok(rIt > 0);
-  assert.equal(ws.getCell(rIt, 18).value, 57800); // золото-группы: 55500 + 2300
+  assert.equal(ws.getCell(rIt, 18).value, 57300); // золото-группы: 55000 + 2300
 });
 
 test("Выпуск: без базиса «Изм ПВ» НЕ заполняется (как «Изм от», В11/П.3)", async () => {

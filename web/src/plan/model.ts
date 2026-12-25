@@ -109,6 +109,17 @@ export interface ScreenModel {
   snapshot: ReleasePlanSnapshot;
 }
 
+/**
+ * Единственный классификатор металла на экране (038/К1, П.2): золото = металл не
+ * «Серебро». Металл приходит из снимка (`groups[].metal` = серверный `metal_of`,
+ * производный имени группы), скрытые группы строк не порождают. Его зовут фильтр
+ * строк таблицы заказов, итоги направления (`directionTotals` через `input.gold`),
+ * блок «Выпуск» и Excel — одного классификатора на фильтр, итоги и выгрузку.
+ */
+export function isGoldGroup(model: Pick<ScreenModel, "groupMetal">, group: string): boolean {
+  return model.groupMetal.get(group) !== "Серебро";
+}
+
 /** Сборка модели из снимка. */
 export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
   const months = snapshot.window;
@@ -169,8 +180,8 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
   const silverGroups: string[] = [];
   for (const g of snapshot.groups) {
     if (HIDDEN_GROUPS.has(g.code)) continue;
-    if (g.metal === "Серебро") silverGroups.push(g.code);
-    else goldGroups.push(g.code);
+    if (isGoldGroup({ groupMetal }, g.code)) goldGroups.push(g.code);
+    else silverGroups.push(g.code);
   }
 
   // Строки заказов: пары (направление × группа) из фактов ∪ плана «План прошлый»
@@ -315,6 +326,15 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
   // брака. Слепка нет (snapshot null) — null: рабочее = факт.
   const asOfMonth = snapshot.snapshot ? `${snapshot.snapshot.as_of.slice(0, 7)}-01` : null;
 
+  // Золото-группы для формул — тем же классификатором, что фильтр строк и Excel:
+  // справочник (после скрытия) ∪ группы пар/строк модели, чтобы `directionTotals`
+  // и таблица не разошлись на группе вне справочника.
+  const goldCodes = new Set<string>(goldGroups);
+  for (const pair of pairs.keys()) {
+    const group = pair.slice(pair.indexOf("|") + 1);
+    if (isGoldGroup({ groupMetal }, group)) goldCodes.add(group);
+  }
+
   return {
     months,
     // gold — золото-группы (после скрытия): балансы/ИТОГО без серебра (В4/П.4)
@@ -322,7 +342,7 @@ export function buildScreenModel(snapshot: ReleasePlanSnapshot): ScreenModel {
       months,
       rows: rowList,
       groups: groupInputs,
-      gold: goldGroups,
+      gold: [...goldCodes],
       dirGroups,
       // 033/REQ-3: справочник «% планового брака» — из снимка (review к.1:
       // прежде было жёстко {} — ставки не доходили до экрана). Код группы →
@@ -367,5 +387,5 @@ export function draftBase(
 
 /** Итоговая ширина/высота и геометрия таблиц витрины — общий модуль для таблиц П.2. */
 export function metalOf(model: ScreenModel, group: string): "Au" | "Ag" {
-  return model.groupMetal.get(group) === "Серебро" ? "Ag" : "Au";
+  return isGoldGroup(model, group) ? "Au" : "Ag";
 }

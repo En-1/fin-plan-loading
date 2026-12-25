@@ -47,7 +47,8 @@ export interface DraftCorrection {
 }
 
 /** Черновик переноса X→X+1: знаковая масса (минус = обратный перенос X+1 → X,
- *  033/П.6; 0 запрещён), состав — в комментарии. */
+ *  033/П.6); mass 0 в стор не кладётся — ввод 0 снимает черновик
+ *  (`applyTransferClear`, 038/П.7), состав — в комментарии. */
 export interface DraftTransfer {
   id: string;
   group: string;
@@ -224,6 +225,50 @@ export function removeOutgoingTransferDraft(
   return {
     ...drafts,
     transfers: drafts.transfers.filter((x) => !(x.group === group && x.from === from)),
+  };
+}
+
+/** Исход 038/П.7 «ввод 0 = убрать перенос» (таблица Р.3, вариант Б). */
+export type TransferClearOutcome =
+  /** Черновик без сохранённой записи той же пары — снят: переноса нет. */
+  | "cleared_draft"
+  /** Черновик поверх сохранённого переноса — снят: действует сохранённая запись. */
+  | "restored_saved"
+  /** Только сохранённый перенос: убрать нельзя (сервер не принимает 0), ничего не меняется. */
+  | "saved_only"
+  /** Переноса нет — ничего не меняется. */
+  | "nothing";
+
+/**
+ * Ввод 0 в клетку/редактор переноса (038/П.7, решение владельца — вариант Б:
+ * сервер не трогаем). Исходящий черновик из X ищется как в
+ * `putTransferDraft` / `removeOutgoingTransferDraft` (Q8: из X той же группы
+ * не больше одного); «поверх сохранённого» = в снимке есть перенос той же
+ * пары (группа · X · X+1), `savedTransferMass !== null`:
+ *  - черновик есть, сохранённого нет → снять черновик (`cleared_draft`);
+ *  - черновик поверх сохранённого → снять черновик, сохранённый снова
+ *    действует (`restored_saved`);
+ *  - только сохранённый → ничего не меняется (`saved_only`): строка mass 0
+ *    ушла бы в пачку и получила 422 — откат FR-031 (`cancelSavedTransfer`)
+ *    здесь НЕ создаётся и не трогается;
+ *  - переноса нет → ничего не меняется (`nothing`).
+ * Черновик с mass 0 в стор не попадает — строкой переноса 0 не уходит.
+ */
+export function applyTransferClear(
+  drafts: Drafts,
+  saved: ManualInputs | undefined,
+  group: string,
+  from: string,
+  to: string,
+): { drafts: Drafts; outcome: TransferClearOutcome } {
+  const hasDraft = drafts.transfers.some((x) => x.group === group && x.from === from);
+  const savedMass = savedTransferMass(saved, group, from, to);
+  if (!hasDraft) {
+    return { drafts, outcome: savedMass != null ? "saved_only" : "nothing" };
+  }
+  return {
+    drafts: removeOutgoingTransferDraft(drafts, group, from),
+    outcome: savedMass != null ? "restored_saved" : "cleared_draft",
   };
 }
 

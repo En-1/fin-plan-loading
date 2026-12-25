@@ -382,9 +382,9 @@ test("пример владельца: ⟲ База 46 681,06 + запуск +5 
   );
 });
 
-test("быстрый путь: печать числа = итог (база 0); итог 0 — не записывается (033/П.6)", () => {
+test("быстрый путь: печать числа = итог (база 0); итог 0 — масса 0, не null (038/П.7)", () => {
   const quick = buildTransferDraft(0, 51000);
-  assert.ok(quick != null && quick.mass === 51000);
+  assert.ok(quick.mass === 51000);
   const withQuick: ManualInputs = {
     corrections: [...MANUAL.corrections],
     transfers: [
@@ -394,8 +394,14 @@ test("быстрый путь: печать числа = итог (база 0); 
   };
   // Массовка дек: исходящий t2 −40 000 замещается итогом −51 000
   assert.equal(transferCell("00002", "2026-12", withQuick.transfers), r2(-40000 - 51000));
-  // 033/П.6: итог РОВНО 0 не записывается; минус — жив (тест П.6 ниже)
-  assert.equal(buildTransferDraft(46681.06, -46681.06), null);
+  // 038/П.7 (Р.3, вариант Б): итог РОВНО 0 легален — масса 0 это сигнал снять
+  // черновик (applyTransferClear, drafts.ts), а не строка переноса: состав
+  // строится как прежде; в пачку 0 не уходит (saveflow.ts — страховка)
+  const zero = buildTransferDraft(46681.06, -46681.06);
+  assert.deepEqual(zero, { mass: 0, comp: `База 46\u00A0681,06 + запуск \u221246\u00A0681,06` });
+  assert.deepEqual(buildTransferDraft(0, 0), { mass: 0, comp: `База 0,00 + запуск +0,00` });
+  assert.equal(buildTransferDraft(0.1, -0.1).mass, 0); // float-шум суммы гасится r2
+  assert.equal(buildTransferDraft(0, 0) == null, false);
 });
 
 test("033/П.6: перенос со знаком — минус = обратный перенос X+1 → X, ПВ в обе стороны", () => {

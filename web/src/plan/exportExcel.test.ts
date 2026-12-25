@@ -22,6 +22,14 @@ import {
 } from "./drafts.ts";
 import { buildPlanWorkbook, planExportFilename, writePlanBuffer, type PlanExportInput } from "./exportExcel.ts";
 import type { Worksheet } from "exceljs";
+import {
+  directionRelease,
+  pairRelease,
+  readRepro,
+  silverRelease,
+  totalRelease,
+  type ReleaseCell,
+} from "./ordersTotals.ts";
 
 // ─── Фикстура: окно окт.26–янв.27, срез 15.12.2026 (окт/ноя закрыты) ──────────
 
@@ -135,6 +143,16 @@ function snapshotFixture(): ReleasePlanSnapshot {
       { direction_code: "ВЭД", pv: "27000", pn: "90000" },
       { direction_code: "Розница", pv: "90000", pn: "60000" },
     ],
+    // 038/П.1: разрез пар базиса (та же сумма золотых пар: ВЭД pv 27000,
+    // pn 90000); серебро-пара — справочная. Пары текущей стороны считаются
+    // по строкам заказов; Розница × 00005 (ФактПлан 12000) строки заказов не
+    // имеет — в разрезе её нет (только в итоге направления).
+    basis_repro_pairs: [
+      { direction_code: "ВЭД", analytic_group_code: "00001", pv: "20000", pn: "60000" },
+      { direction_code: "ВЭД", analytic_group_code: "00005", pv: "7000", pn: "30000" },
+      { direction_code: "ВЭД", analytic_group_code: "00006", pv: "1000", pn: "5000" },
+      { direction_code: "Розница", analytic_group_code: "00001", pv: "90000", pn: "60000" },
+    ],
     annual_plan: [
       { direction_code: "Розница", analytic_group_code: "00001", period: "2026-12-01", mass_g: "50000" },
       { direction_code: "Розница", analytic_group_code: "00001", period: "2027-01-01", mass_g: "45000" },
@@ -185,6 +203,7 @@ function buildInput(overrides?: Partial<PlanExportInput>, snapshot: ReleasePlanS
     locks: LOCKS,
     ostAssign: 2,
     filters: { pod: true, silver: true },
+    showRelease: true, // 038/П.5: блок показан; скрытый — отдельный тест
     basisLabel: "v101",
     now: new Date(2026, 11, 16, 17, 15),
     ...overrides,
@@ -268,48 +287,92 @@ test("Заказы: колонки «Коррект ручная» — толь�
   assert.deepEqual([ws.getCell(3, 14).value, ws.getCell(3, 15).value], ["дек.26", "янв.27"]);
 });
 
-// 033/REQ-7е («что видно — то выгружается»): колонки направления за пересечение
-// {дек.26, янв.27} (basis_plan фикстуры). rv = (ΣЗапуск − ΣБрак) + Остатки +
-// ΣЕщеЗаяв: ВЭД — запуска нет, только ЕщеЗаяв строк (дек 14681.06 = 17681.06 +
-// 5000 − 8000 перезаказ серебра, янв 15000); Розница — (61000 − 1000) + 1000
-// (дек) + 35000 (янв). Дельты — от basis_repro (ВЭД pv 27000/pn 90000):
-// Δвып 2681.06, Δзак = Σ ПН строк 97681.06 − 90000.
-test("Заказы: «Расч. выпуск»/«Δвып»/«Δзак» — итог направления за пересечение (REQ-1/REQ-2)", async () => {
-  const ws = (await buildPlanWorkbook(buildInput())).getWorksheet("Заказы")!;
-  assert.equal(ws.getCell(2, 5).value, "Расч. выпуск (за пересечение)");
-  assert.equal(ws.getCell(2, 6).value, "Δвып (за пересечение)");
-  assert.equal(ws.getCell(2, 7).value, "Δзак (за пересечение)");
-  const headVe = findRow(ws, "Клиенты ВЭД", 1);
-  assert.ok(headVe > 0, "строка заголовка ВЭД");
-  assert.equal(ws.getCell(headVe, 5).value, 29681.06);
-  assert.equal(ws.getCell(headVe, 5).numFmt, "#,##0.00");
-  assert.equal(ws.getCell(headVe, 6).value, 2681.06);
-  assert.equal(ws.getCell(headVe, 7).value, 7681.06);
-  const headRr = findRow(ws, "Розница", 1);
-  assert.ok(headRr > 0);
-  // 038/П.3: брак будущего месяца = max(факт, Запуск × %) — факт января 500
-  // (прежде «будущий = 0» его отбрасывал): 40 000 − 1 000 + 35 000 − 500.
-  assert.equal(ws.getCell(headRr, 5).value, 95500);
-  assert.equal(ws.getCell(headRr, 6).value, 5500);
-  assert.equal(ws.getCell(headRr, 7).value, -54000); // отрицательная дельта — число, не текст
-  assert.equal(ws.getCell(headRr, 7).numFmt, "#,##0.00");
-  // Строки групп: rv/Δ — итог НАПРАВЛЕНИЯ («—» на экране, 0 в файле, 031/П.8)
-  const g = findRow2(ws, "Клиенты ВЭД", "Бриллианты");
-  assert.ok(g > 0);
-  assert.equal(ws.getCell(g, 5).value, 0);
-  assert.equal(ws.getCell(g, 6).value, 0);
-  assert.equal(ws.getCell(g, 7).value, 0);
+// 033/REQ-7е → 038/П.1, REQ-6: колонки за пересечение {дек.26, янв.27} — итог
+// направления И строки групп (пара «направление × группа»); числа листа — тот
+// же читатель, что у экрана (ordersTotals.ts), итог — только золото (П.2).
+// ВЭД: Бриллианты rv 32681.06 (ЕщеЗаяв дек 17681.06 + янв 15000, запуска нет),
+// Цепи 5000 (ЕщеЗаяв дек) → итог 37681.06; серебро с перезаказом −8000 —
+// строкой «в т.ч. серебро», в итог не входит. Розница: (40000 − 1000) + 1000 +
+// 12000 (золотая группа 00005 без строки заказов) + (35000 − 500) = 86500 —
+// 038/П.3: брак января = факт 500 (прежде «будущий = 0» его отбрасывал).
+// Δ — от basis_repro и разреза его пар: пара без записи базиса — базис 0.
+const RV: [string, ReleaseCell][] = [
+  ["Клиенты ВЭД", { rv: 37681.06, dv: 10681.06, dz: 7681.06 }],
+  ["Розница", { rv: 86500, dv: -3500, dz: -54000 }],
+];
+// [направление в листе, имя группы, код группы, клетки]
+const RV_PAIR: [string, string, string, ReleaseCell][] = [
+  ["Клиенты ВЭД", "Бриллианты", "00001", { rv: 32681.06, dv: 12681.06, dz: 22681.06 }],
+  ["Клиенты ВЭД", "Цепи", "00005", { rv: 5000, dv: -2000, dz: -15000 }],
+  ["", "Серебро", "00006", { rv: -8000, dv: -9000, dz: -5000 }], // серебро-строка: без направления
+  ["Розница", "Бриллианты", "00001", { rv: 74500, dv: -15500, dz: -54000 }],
+];
+const RV_SUB: [string, ReleaseCell][] = [
+  ["Клиенты ВЭД — в т.ч. серебро", { rv: -8000, dv: -9000, dz: -5000 }],
+  ["ИТОГО — в т.ч. серебро", { rv: 1000, dv: 0, dz: -5000 }],
+];
+test("Заказы: «Расч. выпуск»/«Δвып»/«Δзак» — направление и строки групп за пересечение (038/П.1)", async () => {
+  const input = buildInput();
+  const ws = (await buildPlanWorkbook(input)).getWorksheet("Заказы")!;
+  assert.deepEqual(
+    [5, 6, 7].map((c) => ws.getCell(2, c).value),
+    ["Расч. выпуск (за пересечение)", "Δвып (за пересечение)", "Δзак (за пересечение)"],
+  );
+  const expect = (r: number, want: ReleaseCell, what: string): void => {
+    assert.ok(r > 0, `строка «${what}»`);
+    assert.equal(ws.getCell(r, 5).value, want.rv, `${what}: Расч. выпуск`);
+    assert.equal(ws.getCell(r, 5).numFmt, "#,##0.00");
+    assert.equal(ws.getCell(r, 6).value, want.dv, `${what}: Δвып`);
+    assert.equal(ws.getCell(r, 7).value, want.dz, `${what}: Δзак`);
+    assert.equal(ws.getCell(r, 7).numFmt, "#,##0.00"); // отрицательная дельта — число
+  };
+  for (const [direction, want] of RV) expect(findRow(ws, direction, 1), want, direction);
+  for (const [direction, group, , want] of RV_PAIR) expect(findRow2(ws, direction, group), want, `${direction} × ${group}`);
+  for (const [label, want] of RV_SUB) expect(findRow(ws, label, 1), want, label);
+  // ИТОГО (золото): 37681.06 + 86500; Δзак = Σ ПН 103681.06 − 150000
+  expect(findRow(ws, "ИТОГО (золото)", 1), { rv: 124181.06, dv: 7181.06, dz: -46318.94 }, "ИТОГО");
+  // Δ строк групп золотого направления в сумме = Δ итога направления (до сотой)
+  for (const key of ["dv", "dz"] as const) {
+    const sum = RV_PAIR.filter(([d]) => d === "Клиенты ВЭД").reduce((a, [, , , c]) => a + (c[key] ?? 0), 0);
+    assert.equal(Math.round(sum * 100) / 100, RV[0][1][key]);
+  }
+  // REQ-6: Excel = экран — те же клетки даёт общий читатель на том же входе
+  const { model, vitrine } = input;
+  const months = model.months;
+  const basisMonths = new Set(model.snapshot.basis_plan.map((r) => r.period));
+  const repro = readRepro(model.snapshot);
+  const rel = ({ rv, dv, dz }: ReleaseCell): ReleaseCell => ({ rv, dv, dz });
+  const same = (r: number, cell: ReleaseCell, what: string): void => {
+    const got = [5, 6, 7].map((col) => ws.getCell(r, col).value);
+    assert.deepEqual(got, [cell.rv ?? 0, cell.dv, cell.dz], `${what}: Excel ≠ экран`);
+  };
+  for (const [direction] of RV) same(findRow(ws, direction, 1), rel(directionRelease(vitrine, direction, months, basisMonths, repro)), direction);
+  for (const [pairDir, group, code] of RV_PAIR) {
+    // серебро-строка лежит в направлении «Клиенты ВЭД» (в листе — без имени)
+    const direction = pairDir === "" ? "Клиенты ВЭД" : pairDir;
+    same(findRow2(ws, pairDir, group), rel(pairRelease(vitrine, direction, code, months, basisMonths, repro)), `${direction} × ${group}`);
+  }
+  same(findRow(ws, "ИТОГО (золото)", 1), rel(totalRelease(vitrine, months, basisMonths, repro)), "ИТОГО");
+  same(findRow(ws, "Клиенты ВЭД — в т.ч. серебро", 1), rel(silverRelease(vitrine, "Клиенты ВЭД", months, basisMonths, repro)), "серебро ВЭД");
+  same(findRow(ws, "ИТОГО — в т.ч. серебро", 1), rel(silverRelease(vitrine, null, months, basisMonths, repro)), "серебро ИТОГО");
 });
 
 test("Заказы: без basis_repro Δвып/Δзак НЕ заполняются (как «Изм от» без базиса)", async () => {
   const snap = snapshotFixture();
   snap.basis_repro = null;
+  snap.basis_repro_pairs = null;
   const ws = (await buildPlanWorkbook(buildInput(undefined, snap))).getWorksheet("Заказы")!;
   const headVe = findRow(ws, "Клиенты ВЭД", 1);
   assert.ok(headVe > 0);
-  assert.equal(ws.getCell(headVe, 5).value, 29681.06, "rv остаётся: пересечение есть");
+  assert.equal(ws.getCell(headVe, 5).value, 37681.06, "rv остаётся: пересечение есть");
   assert.equal(ws.getCell(headVe, 6).value, null, "Δвып без воспроизведения — пусто");
   assert.equal(ws.getCell(headVe, 7).value, null, "Δзак без воспроизведения — пусто");
+  // строка группы — та же пара: выпуск есть, Δ пусты
+  const g = findRow2(ws, "Клиенты ВЭД", "Бриллианты");
+  assert.ok(g > 0);
+  assert.equal(ws.getCell(g, 5).value, 32681.06);
+  assert.equal(ws.getCell(g, 6).value, null);
+  assert.equal(ws.getCell(g, 7).value, null);
 });
 
 // 033/REQ-5+REQ-7е: «Изм ПВ» = Σ(ПВ_тек − «Итого»-строки базиса) за пересечение.
@@ -360,10 +423,62 @@ test("Заказы: «что видно — то выгружается» — ф
   ).getWorksheet("Заказы")!;
   assert.equal(findRow(off, "Серебро", 2), -1, "фильтр выкл — серебро-строк нет");
   assert.equal(findRow(off, "В тч подряд (Д)", 2), -1, "фильтр выкл — подряд-строк нет");
-  // Итог направления серебро включает и при скрытых строках (как на экране)
+  // 038/П.2: итог направления — только золото и НЕ зависит от фильтра серебра:
+  // строки и «в т.ч. серебро» скрыты, итог тот же. ЗяУтв дек = 30000 + 10000
+  // (серебро 8000 вне итога), ПН дек = 62681.06, ПН янв = 35000 + 15000.
   const head = findRow(off, "Клиенты ВЭД", 1);
   assert.ok(head > 0);
+  assert.equal(off.getCell(head, 12).value, 40000, "ЗяУтв дек — без серебра");
   assert.equal(off.getCell(head, 20).value, 62681.06);
+  assert.equal(off.getCell(head, 21).value, 35000);
+  assert.equal(findRow(off, "в т.ч. серебро", 1), -1, "фильтр выкл — справочной строки нет");
+  const headOn = findRow(on, "Клиенты ВЭД", 1);
+  assert.ok(headOn > 0);
+  assert.deepEqual(
+    [3, 4, 5, 6, 7, 17, 18, 19, 20].map((c) => on.getCell(headOn, c).value),
+    [3, 4, 5, 6, 7, 17, 18, 19, 20].map((c) => off.getCell(head, c).value),
+    "итог направления одинаков при вкл/выкл серебра (ЗяНеСогл…ПН)",
+  );
+  assert.ok(findRow(on, "Клиенты ВЭД — в т.ч. серебро", 1) > 0, "фильтр вкл — «в т.ч. серебро» выгружается");
+  assert.ok(findRow(on, "ИТОГО (золото)", 1) > 0, "строка «ИТОГО (золото)» выгружается");
+});
+
+// 038/П.5: Excel следует за кнопкой «Выпуск» — скрыт: трёх колонок нет ни на
+// одном листе, поля месяцев начинаются сразу после «Остатков»; показан —
+// колонки на месте. Остальное содержимое от кнопки не зависит.
+test("038/П.5: Excel следует кнопке «Выпуск» — скрыт: трёх колонок нет", async () => {
+  const shown = (await buildPlanWorkbook(buildInput())).getWorksheet("Заказы")!;
+  const hidden = (await buildPlanWorkbook(buildInput({ showRelease: false }))).getWorksheet("Заказы")!;
+  // 7 служебных + pp/zu/ez/pn × 3 мес + km × 2 = 21; скрытый блок: 18
+  assert.equal(shown.columnCount, 21);
+  assert.equal(hidden.columnCount, 18);
+  assert.equal(hidden.getCell(2, 5).value, "План прошлый", "поля — сразу после «Остатков»");
+  assert.equal(hidden.getCell(3, 5).value, "ноя.26");
+  const hdr = (ws: Worksheet): unknown[] => {
+    const out: unknown[] = [];
+    for (let r = 1; r <= ws.rowCount; r++) for (let c = 1; c <= ws.columnCount; c++) out.push(ws.getCell(r, c).value);
+    return out;
+  };
+  for (const name of ["Выпуск", "Правки", "Сравнение итогов"]) {
+    const texts = JSON.stringify(hdr((await buildPlanWorkbook(buildInput({ showRelease: false }))).getWorksheet(name)!));
+    assert.ok(!/Расч\. выпуск|Δвып|Δзак/.test(texts), `лист «${name}»: колонок блока нет`);
+  }
+  // тело листа одно и то же: показанный без трёх колонок блока (5–7) = скрытый
+  const body = (ws: Worksheet, skipBlock: boolean): unknown[][] => {
+    const out: unknown[][] = [];
+    for (let r = 4; r <= ws.rowCount; r++) {
+      const row: unknown[] = [];
+      for (let c = 1; c <= ws.columnCount; c++) {
+        if (skipBlock && c >= 5 && c <= 7) continue;
+        row.push(ws.getCell(r, c).value);
+      }
+      out.push(row);
+    }
+    return out;
+  };
+  assert.equal(hidden.rowCount, shown.rowCount, "состав строк от кнопки не зависит");
+  assert.deepEqual(body(shown, true), body(hidden, false));
+  assert.ok(findRow(hidden, "ИТОГО (золото)", 1) > 0, "«ИТОГО (золото)» — строка таблицы, от кнопки не зависит");
 });
 
 test("Выпуск: плановый выпуск и Итого — числа; перенос со знаком; остатки отнесением", async () => {

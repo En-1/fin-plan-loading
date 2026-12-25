@@ -750,13 +750,15 @@ export function balSignal(b: BalanceMonth): { cls: BalanceSignalCls; label: stri
 // ─── Редактор переноса «База ⟲ ± Плановый запуск = итог» (итерация 6) ───────────────────
 
 /** Черновик переноса из редактора: знаковая масса + состав в комментарии
- *  (033/П.6: минус = обратный перенос X+1 → X). Итог 0 — не пишется. */
+ *  (033/П.6: минус = обратный перенос X+1 → X). Итог 0 легален (038/П.7, Р.3 —
+ *  ввод 0 = убрать перенос): масса 0 — не строка переноса, а сигнал
+ *  `applyTransferClear` (drafts.ts) снять черновик / вернуть сохранённую запись;
+ *  в пачку 0 не уходит — страховка в saveflow.ts. */
 export function buildTransferDraft(base: number, delta: number): {
   mass: number;
   comp: string;
-} | null {
+} {
   const mass = r2(base + delta);
-  if (mass === 0) return null;
   const comp = `База ${fmt(base)} + запуск ${delta >= 0 ? "+" : "−"}${fmt(Math.abs(delta))}`;
   return { mass, comp };
 }

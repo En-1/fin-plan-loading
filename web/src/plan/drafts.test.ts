@@ -13,6 +13,7 @@ import {
   type ScreenInput,
 } from "./formulas.ts";
 import {
+  applyTransferClear,
   attachAuditBasis,
   cancelSavedTransfer,
   corrKey,
@@ -154,6 +155,89 @@ test("Q8: черновик переноса (знаковая масса) зам
   d = removeOutgoingTransferDraft(d, "00002", M[1]);
   assert.ok(!d.transfers.some((t) => t.group === "00002" && t.from === M[1]));
   assert.ok(d.transfers.some((t) => t.group === "00002" && t.from === M[0]));
+});
+
+// ─── 038/П.7 (Р.3, вариант Б): ввод 0 = убрать перенос — четыре исхода ────────
+
+test("038/П.7 исход 1: черновик без сохранённого — ввод 0 снимает черновик, переноса нет", () => {
+  let d = putTransferDraft(EMPTY_DRAFTS, {
+    group: "00002",
+    from: M[1],
+    to: M[2],
+    mass: 51000,
+    comp: "База 0 + запуск +51 000,00",
+  });
+  // приходящий в X (из X−1) и чужая группа из того же X — соседи, не трогаются
+  d = putTransferDraft(d, { group: "00002", from: M[0], to: M[1], mass: 15000 });
+  d = putTransferDraft(d, { group: "00005", from: M[1], to: M[2], mass: 5000 });
+  assert.equal(draftCount(d), 3);
+  const r = applyTransferClear(d, undefined, "00002", M[1], M[2]);
+  assert.equal(r.outcome, "cleared_draft");
+  assert.equal(draftCount(r.drafts), 2); // черновиков минус один
+  assert.ok(!r.drafts.transfers.some((t) => t.group === "00002" && t.from === M[1]));
+  assert.ok(r.drafts.transfers.some((t) => t.group === "00002" && t.from === M[0] && t.mass === 15000));
+  assert.ok(r.drafts.transfers.some((t) => t.group === "00005" && t.mass === 5000));
+  // черновик mass 0 не появился, откат FR-031 не создан
+  assert.ok(!r.drafts.transfers.some((t) => t.mass === 0));
+  assert.equal(r.drafts.cancels.length, 0);
+  // сохранённых нет и в пустом снимке — тот же исход
+  const rEmpty = applyTransferClear(d, { corrections: [], transfers: [] }, "00002", M[1], M[2]);
+  assert.equal(rEmpty.outcome, "cleared_draft");
+  // сохранённый ДРУГОЙ пары — не «поверх»: тот же исход 1
+  const savedOther: ManualInputs = {
+    corrections: [],
+    transfers: [{ group: "00002", from: M[0], to: M[1], mass: 40000 }],
+  };
+  assert.equal(applyTransferClear(d, savedOther, "00002", M[1], M[2]).outcome, "cleared_draft");
+});
+
+test("038/П.7 исход 2: черновик поверх сохранённого — ввод 0 снимает черновик, действует сохранённый", () => {
+  const saved: ManualInputs = {
+    corrections: [],
+    transfers: [{ group: "00002", from: M[1], to: M[2], mass: 40000 }],
+  };
+  const d = putTransferDraft(EMPTY_DRAFTS, { group: "00002", from: M[1], to: M[2], mass: 51000 }, 40000);
+  assert.equal(draftCount(d), 1);
+  const r = applyTransferClear(d, saved, "00002", M[1], M[2]);
+  assert.equal(r.outcome, "restored_saved");
+  assert.equal(draftCount(r.drafts), 0); // черновиков минус один
+  assert.equal(r.drafts.transfers.length, 0);
+  // перенос вернулся к сохранённой записи — она снова действует в эффективном виде
+  const eff = effectiveManual(saved, r.drafts);
+  const t = eff.transfers.find((x) => x.group === "00002" && x.from === M[1]);
+  assert.ok(t != null && t.mass === 40000 && t.isDraft !== true);
+  // вариант Б: откат (cancels) не создаётся, сохранённый не помечен откатом
+  assert.equal(r.drafts.cancels.length, 0);
+  assert.equal(transferIsCancelled(r.drafts, "00002", M[1], M[2]), false);
+});
+
+test("038/П.7 исход 3: только сохранённый перенос — ввод 0 ничего не меняет, откат не создаётся", () => {
+  const saved: ManualInputs = {
+    corrections: [],
+    transfers: [{ group: "00002", from: M[1], to: M[2], mass: 40000 }],
+  };
+  // соседняя корректировка — живёт, счётчик не меняется
+  const d = putCorrectionDraft(EMPTY_DRAFTS, { direction: "Розница", group: "00005", month: M[1], value: 9000 });
+  const r = applyTransferClear(d, saved, "00002", M[1], M[2]);
+  assert.equal(r.outcome, "saved_only");
+  assert.equal(r.drafts, d); // тот же объект: ничего не меняется
+  assert.equal(draftCount(r.drafts), 1);
+  assert.equal(r.drafts.transfers.length, 0); // строки mass 0 не появилось
+  assert.equal(r.drafts.cancels.length, 0); // вариант Б: откат FR-031 не создаётся
+  assert.equal(transferIsCancelled(r.drafts, "00002", M[1], M[2]), false);
+});
+
+test("038/П.7 исход 4: переноса не было — ввод 0 ничего не меняет", () => {
+  const r = applyTransferClear(EMPTY_DRAFTS, undefined, "00002", M[1], M[2]);
+  assert.equal(r.outcome, "nothing");
+  assert.equal(r.drafts, EMPTY_DRAFTS);
+  // в клетке X только приходящий черновик (из X−1) — это не перенос ИЗ X:
+  // он живёт, его снимают в клетке X−1
+  const d = putTransferDraft(EMPTY_DRAFTS, { group: "00002", from: M[0], to: M[1], mass: 15000 });
+  const r2 = applyTransferClear(d, { corrections: [], transfers: [] }, "00002", M[1], M[2]);
+  assert.equal(r2.outcome, "nothing");
+  assert.equal(r2.drafts, d);
+  assert.equal(draftCount(r2.drafts), 1);
 });
 
 test("FR-031: откат сохранённого переноса — отменяющая запись, идемпотентен", () => {

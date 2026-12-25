@@ -18,10 +18,21 @@
 // тонкая выгрузка exportPlanExcel — Blob + <a download> по паттерну fetchAndDownload
 // (web/src/api.ts:394-419), но БЕЗ серверного запроса: файл собран здесь.
 
-import { draftBase, CODE_TO_VITRINE, type ScreenModel } from "./model.ts";
+import { draftBase, type ScreenModel } from "./model.ts";
 import { dateShort, monthMeta } from "./months.ts";
-import { pvChange, r2, releaseOrders, releaseOutput, type Vitrine } from "./formulas.ts";
+import { pvChange, r2, type Vitrine } from "./formulas.ts";
 import type { Drafts } from "./drafts.ts";
+import {
+  buildOrdersLines,
+  directionRelease,
+  pairRelease,
+  readRepro,
+  rowsTotals,
+  silverRelease,
+  totalRelease,
+  type OrdersLine,
+  type ReleaseCell,
+} from "./ordersTotals.ts";
 import type { Cell, Workbook, Worksheet } from "exceljs";
 
 // ─── Загрузка exceljs (однократно; Node и Vite оба отдают модуль через default) ──
@@ -59,6 +70,8 @@ export interface PlanExportInput {
   ostAssign: number;
   /** Фильтры строк таблицы заказов (Подряд/Серебро). */
   filters: { pod: boolean; silver: boolean };
+  /** 038/П.5: блок «Выпуск» показан на экране — Excel следует за кнопкой. */
+  showRelease: boolean;
   /** Подпись базиса («v101» / «—»). */
   basisLabel: string;
   /** Момент выгрузки: подпись шапки + имя файла + метки книги (детерминизм). */
@@ -160,28 +173,30 @@ const ORDERS_TITLES: Record<OrdersField, string> = {
 };
 
 function buildOrdersSheet(ws: Worksheet, input: PlanExportInput): void {
-  const { model, vitrine, selected, locks, filters } = input;
+  const { model, vitrine, selected, locks, filters, showRelease } = input;
   const months = model.months;
   const openShown = selected.filter((i) => locks[i]);
 
-  // 033/REQ-7е: «Расч. выпуск»/«Δвып»/«Δзак» — одномоментные колонки
-  // направления за пересечение (как OrdersTable): пересечение = месяцы окна
-  // с плановыми строками базиса; Δ — от блока basis_repro (воспроизведение,
-  // REQ-2; Коды справочника → имена витрины).
+  // 038/REQ-6: лист «Заказы» читает ТОТ ЖЕ набор строк и те же суммы, что и
+  // экран (ordersTotals.ts): итог направления = Σ золотых строк (П.2), «в т.ч.
+  // серебро», «ИТОГО (золото)»; блок «Выпуск» — пара «направление × группа»
+  // (П.1) и следует кнопке: скрыт — трёх колонок нет (П.5). Пересечение —
+  // месяцы окна с плановыми строками базиса; Δ — от блока basis_repro
+  // (воспроизведение; без него Δ НЕ заполняются — как «Изм от», В11/П.3).
   const basisMonths = new Set(model.snapshot.basis_plan.map((r) => r.period));
-  const repro = new Map<string, { pv: number; pn: number }>();
-  for (const item of model.snapshot.basis_repro ?? []) {
-    const dir = CODE_TO_VITRINE[item.direction_code] ?? item.direction_code;
-    repro.set(dir, { pv: Number(item.pv), pn: Number(item.pn) });
-  }
+  const repro = readRepro(model.snapshot);
+  const lines = buildOrdersLines(model, months, filters);
 
-  // Колонки полей после 7 служебных: km — только открытые показанные месяцы
+  // Колонки полей после служебных: km — только открытые показанные месяцы
   // (как на экране: «Коррект ручная» появляется с открытием замка).
   const spec: { field: OrdersField; mi: number }[] = [];
   for (const f of ORDERS_FIELDS) {
     for (const mi of f === "km" ? openShown : selected) spec.push({ field: f, mi });
   }
-  sheetHeader(ws, sliceSignature(input), [20, 26, 14, 14, 14, 13, 13, ...spec.map(() => 13)]);
+  // Служебных колонок 4 (Направление, Группа, ЗаяНеСогл, Остатки) + 3 блока
+  // «Выпуск», когда он показан; FC — первая колонка полей месяцев.
+  const FC = showRelease ? 8 : 5;
+  sheetHeader(ws, sliceSignature(input), [20, 26, 14, 14, ...(showRelease ? [14, 13, 13] : []), ...spec.map(() => 13)]);
 
   // Шапка (строки 2–3): поле сверху, месяц снизу; служебные — вертикальный merge.
   const snap = model.snapshot.snapshot;
@@ -194,154 +209,131 @@ function buildOrdersSheet(ws: Worksheet, input: PlanExportInput): void {
   thCell(ws, 2, 3, `ЗаяНеСогл (на ${todayShort})`);
   ws.mergeCells(2, 4, 3, 4);
   thCell(ws, 2, 4, `Остатки (Σ за слепок)`);
-  // 033/REQ-7е: три одномоментные колонки направления (экран OrdersTable).
-  ws.mergeCells(2, 5, 3, 5);
-  thCell(ws, 2, 5, "Расч. выпуск (за пересечение)");
-  ws.mergeCells(2, 6, 3, 6);
-  thCell(ws, 2, 6, "Δвып (за пересечение)");
-  ws.mergeCells(2, 7, 3, 7);
-  thCell(ws, 2, 7, "Δзак (за пересечение)");
+  if (showRelease) {
+    // 038/П.1 (033/REQ-7е): «Расч. выпуск»/«Δвып»/«Δзак» — за пересечение,
+    // только золото; заполнены в строках направлений и групп.
+    ws.mergeCells(2, 5, 3, 5);
+    thCell(ws, 2, 5, "Расч. выпуск (за пересечение)");
+    ws.mergeCells(2, 6, 3, 6);
+    thCell(ws, 2, 6, "Δвып (за пересечение)");
+    ws.mergeCells(2, 7, 3, 7);
+    thCell(ws, 2, 7, "Δзак (за пересечение)");
+  }
   for (const f of ORDERS_FIELDS) {
     const first = spec.findIndex((s) => s.field === f);
     const count = spec.filter((s) => s.field === f).length;
     if (count === 0) continue;
-    const col = 8 + first;
+    const col = FC + first;
     if (count > 1) ws.mergeCells(2, col, 2, col + count - 1);
     thCell(ws, 2, col, ORDERS_TITLES[f]);
   }
   spec.forEach((s, i) => {
-    thCell(ws, 3, 8 + i, monthMeta(months[s.mi]).short);
+    thCell(ws, 3, FC + i, monthMeta(months[s.mi]).short);
   });
 
-  const rowCalc = (direction: string, group: string, mi: number) =>
-    vitrine.rowCalc.get(`${direction}|${group}`)![mi];
-
-  let r = 4;
-  for (const direction of model.dirOrder) {
-    const rowsOfDir = model.input.rows.filter((row) => row.direction === direction);
-    if (!rowsOfDir.length) continue;
-
-    // Заголовок направления с итогами — включая СКРЫТОЕ серебро (как на экране).
-    let ns: number | null = null;
-    let os = 0;
-    let osHas = false;
-    for (const row of rowsOfDir) {
-      if (row.nesogl != null) ns = (ns ?? 0) + row.nesogl;
-      for (const m of months) {
-        const ost = row.months[m]?.ost;
-        if (ost != null) {
-          os += ost;
-          osHas = true;
-        }
-      }
-    }
-    ws.mergeCells(r, 1, r, 2);
-    leftCell(ws.getCell(r, 1), direction, true);
-    massCell(ws.getCell(r, 3), ns);
-    massCell(ws.getCell(r, 4), osHas ? r2(os) : null);
-    // 033/REQ-7е: расчётный выпуск (REQ-1) и дельты от воспроизведения
-    // (REQ-2) — как в заголовке направления на экране; без basis_repro
-    // дельты НЕ заполняются (как «Изм от» без базиса, В11/П.3).
-    const rv = releaseOutput(vitrine.dirCalc.get(direction), months, basisMonths);
-    massCell(ws.getCell(r, 5), rv);
-    if (repro.size === 0) {
+  /** Три клетки блока «Выпуск» на строке r (с колонки 5). «Расч. выпуск» —
+   *  числом (NULL → 0, 031/П.8); Δ без воспроизведения — пустые. */
+  const releaseCells = (r: number, cell: ReleaseCell): void => {
+    if (!showRelease) return;
+    massCell(ws.getCell(r, 5), cell.rv);
+    if (cell.dv == null || cell.dz == null) {
       ws.getCell(r, 6).value = null;
       ws.getCell(r, 7).value = null;
     } else {
-      massCell(ws.getCell(r, 6), r2((rv ?? 0) - (repro.get(direction)?.pv ?? 0)));
-      massCell(
-        ws.getCell(r, 7),
-        r2(releaseOrders(vitrine.rowCalc, direction, months, basisMonths) - (repro.get(direction)?.pn ?? 0)),
-      );
+      massCell(ws.getCell(r, 6), cell.dv);
+      massCell(ws.getCell(r, 7), cell.dz);
     }
+  };
+
+  /** Строка-итог (направление / «в т.ч. серебро» / ИТОГО): сумма строк набора
+   *  по показанным месяцам — та же функция, что на экране. */
+  const emitTotals = (
+    line: Extract<OrdersLine, { kind: "dirhead" | "subsum" | "itogo" }>,
+  ): void => {
+    const totals = rowsTotals(vitrine, line.rows, months, selected, openShown);
+    const label =
+      line.kind === "dirhead"
+        ? line.direction
+        : line.kind === "itogo"
+          ? "ИТОГО (золото)"
+          : `${line.direction ?? "ИТОГО"} — в т.ч. серебро`;
+    ws.mergeCells(r, 1, r, 2);
+    leftCell(ws.getCell(r, 1), label, line.kind !== "subsum");
+    massCell(ws.getCell(r, 3), totals.ns);
+    massCell(ws.getCell(r, 4), totals.os);
+    releaseCells(
+      r,
+      line.kind === "dirhead"
+        ? directionRelease(vitrine, line.direction, months, basisMonths, repro)
+        : line.kind === "itogo"
+          ? totalRelease(vitrine, months, basisMonths, repro)
+          : silverRelease(vitrine, line.direction, months, basisMonths, repro),
+    );
     spec.forEach((s, i) => {
-      const cell = ws.getCell(r, 8 + i);
-      if (s.field === "km") {
-        let v: number | null = null;
-        let has = false;
-        for (const row of rowsOfDir) {
-          const c = rowCalc(direction, row.group, s.mi);
-          if (c.km != null) {
-            v = (v ?? 0) + c.km;
-            has = true;
-          }
-        }
-        massCell(cell, has ? v : null);
-      } else {
-        let v = 0;
-        for (const row of rowsOfDir) {
-          const c = rowCalc(direction, row.group, s.mi);
-          if (s.field === "pp") v += c.pp ?? 0;
-          if (s.field === "zu") v += c.zu ?? 0;
-          if (s.field === "ez") v += c.ez;
-          if (s.field === "pn") v += c.pn;
-        }
-        massCell(cell, r2(v));
-      }
+      const value = totals[s.field][s.field === "km" ? openShown.indexOf(s.mi) : selected.indexOf(s.mi)];
+      // «Коррект ручная» итога: ни у одной строки нет значения — 0 (как раньше);
+      // остальные поля — сумма с округлением до сотой.
+      massCell(ws.getCell(r, FC + i), s.field === "km" && value == null ? null : r2(value ?? 0));
     });
     r += 1;
+  };
 
-    // Группы: золото всегда, серебро — фильтром (как на экране).
-    const gold = rowsOfDir.filter((row) => model.groupMetal.get(row.group) !== "Серебро");
-    const silver = rowsOfDir.filter((row) => model.groupMetal.get(row.group) === "Серебро");
-    const emitGroup = (row: (typeof rowsOfDir)[number], isSilver: boolean): void => {
-      const per = vitrine.rowCalc.get(`${row.direction}|${row.group}`)!;
-      leftCell(ws.getCell(r, 1), isSilver ? "" : row.direction);
-      leftCell(ws.getCell(r, 2), model.groupName.get(row.group) ?? row.group);
-      massCell(ws.getCell(r, 3), row.nesogl);
-      massCell(
-        ws.getCell(r, 4),
-        months.reduce<number | null>((acc, m) => {
-          const v = row.months[m]?.ost;
-          return v == null ? acc : (acc ?? 0) + v;
-        }, null),
-      );
-      // 033/REQ-7е: rv/Δ — итог НАПРАВЛЕНИЯ (строка заголовка); для строки
-      // группы на экране «—» — в файле 0 (031/П.8, колонки суммируются).
-      massCell(ws.getCell(r, 5), null);
-      massCell(ws.getCell(r, 6), null);
-      massCell(ws.getCell(r, 7), null);
-      spec.forEach((s, i) => {
-        const c = per[s.mi];
-        const cell = ws.getCell(r, 8 + i);
-        if (s.field === "pp") massCell(cell, c.pp);
-        else if (s.field === "zu") massCell(cell, c.zu);
-        // серебро: ввод заблокирован — «—» (как на экране)
-        else if (s.field === "km") corrCell(cell, isSilver ? null : c.km);
-        else if (s.field === "ez") massCell(cell, c.ez);
-        else massCell(cell, c.pn);
-      });
-      r += 1;
-    };
-    for (const row of gold) emitGroup(row, false);
-    if (filters.silver) for (const row of silver) emitGroup(row, true);
+  let r = 4;
+  for (const line of lines) {
+    if (line.kind === "dirhead" || line.kind === "subsum" || line.kind === "itogo") {
+      emitTotals(line);
+      continue;
+    }
 
-    // «В тч подряд» = ЗаяУтвД (фильтр «Подряд»): справочно, только поле ЗаяУтв.
-    const hasDavalka = rowsOfDir.some((row) =>
-      months.some(
-        (m) => (row.months[m]?.zayaUtvD ?? 0) !== 0 || row.months[m]?.zayaUtvD != null,
-      ),
-    );
-    if (filters.pod && hasDavalka) {
+    if (line.kind === "davalka") {
+      // «В тч подряд» = ЗаяУтвД (фильтр «Подряд»): справочно, только поле ЗаяУтв;
+      // блок «Выпуск» — 0 (038/В12: строка вне выпуска и Δ).
+      const { rows: rowsOfDir } = line;
       leftCell(ws.getCell(r, 1), "");
       leftCell(ws.getCell(r, 2), "В тч подряд (Д)");
       massCell(ws.getCell(r, 3), null);
       massCell(ws.getCell(r, 4), null);
-      // 033/REQ-7е: rv/Δ — итог направления, справочная строка — «—» → 0.
-      massCell(ws.getCell(r, 5), null);
-      massCell(ws.getCell(r, 6), null);
-      massCell(ws.getCell(r, 7), null);
+      releaseCells(r, { rv: null, dv: null, dz: null });
       spec.forEach((s, i) => {
         if (s.field === "zu") {
           let v = 0;
           for (const row of rowsOfDir) v += row.months[months[s.mi]]?.zayaUtvD ?? 0;
-          massCell(ws.getCell(r, 8 + i), r2(v));
+          massCell(ws.getCell(r, FC + i), r2(v));
         } else {
-          massCell(ws.getCell(r, 8 + i), null);
+          massCell(ws.getCell(r, FC + i), null);
         }
       });
       r += 1;
+      continue;
     }
+
+    // строка группы: золото всегда, серебро — фильтром (как на экране).
+    const row = line.row;
+    const isSilver = line.isSilver;
+    const per = vitrine.rowCalc.get(`${row.direction}|${row.group}`)!;
+    leftCell(ws.getCell(r, 1), isSilver ? "" : row.direction);
+    leftCell(ws.getCell(r, 2), model.groupName.get(row.group) ?? row.group);
+    massCell(ws.getCell(r, 3), row.nesogl);
+    massCell(
+      ws.getCell(r, 4),
+      months.reduce<number | null>((acc, m) => {
+        const v = row.months[m]?.ost;
+        return v == null ? acc : (acc ?? 0) + v;
+      }, null),
+    );
+    // 038/П.1: «Расч. выпуск» и Δ своей пары «направление × группа».
+    releaseCells(r, pairRelease(vitrine, row.direction, row.group, months, basisMonths, repro));
+    spec.forEach((s, i) => {
+      const c = per[s.mi];
+      const cell = ws.getCell(r, FC + i);
+      if (s.field === "pp") massCell(cell, c.pp);
+      else if (s.field === "zu") massCell(cell, c.zu);
+      // серебро: ввод заблокирован — «—» (как на экране)
+      else if (s.field === "km") corrCell(cell, isSilver ? null : c.km);
+      else if (s.field === "ez") massCell(cell, c.ez);
+      else massCell(cell, c.pn);
+    });
+    r += 1;
   }
 
   ws.views = [{ state: "frozen", xSplit: 2, ySplit: 3 }];

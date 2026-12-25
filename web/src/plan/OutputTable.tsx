@@ -380,7 +380,8 @@ export function OutputTable({
 }
 
 /** Тултип клетки «Перенос»: итог и состав (база ± запуск черновика либо сохранённого).
- *  033/REQ-7д: одна фраза о смысле — итог и состав; инструкция ввода убрана. */
+ *  033/REQ-7д: одна фраза о смысле — итог и состав; инструкция ввода убрана.
+ *  038/П.7: исходящий черновик в клетке — подсказка «0 — снять черновик». */
 function trCellTip(
   month: string,
   tr: number,
@@ -391,7 +392,7 @@ function trCellTip(
   const comp =
     outDraft?.comp ??
     model.savedManual.transfers.find((t) => t.group === group && t.from === month)?.comp;
-  return `Итог ${fmt(tr)} г${comp ? ` · состав: ${comp}` : ""}`;
+  return `Итог ${fmt(tr)} г${comp ? ` · состав: ${comp}` : ""}${outDraft ? " · 0 — снять черновик" : ""}`;
 }
 
 /** Клетка «Изм ПВ» (033/REQ-5, паттерн izd): цвет по знаку, жирная;

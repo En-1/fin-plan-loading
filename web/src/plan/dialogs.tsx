@@ -315,6 +315,10 @@ export function TransferEditorModal({
   const vb = base.trim() === "" ? null : parseNum(base);
   const vd = delta.trim() === "" ? null : parseNum(delta);
   const mass = vb != null && vd != null ? r2(vb + vd) : null;
+  // 038/П.7 (Р.3): итог 0 (пустое поле = 0, как в submit) — кнопка «Убрать перенос»
+  const be = base.trim() === "" ? 0 : vb;
+  const de = delta.trim() === "" ? 0 : vd;
+  const clearing = be != null && de != null && r2(be + de) === 0;
 
   const submit = () => {
     const b = base.trim() === "" ? 0 : parseNum(base);
@@ -325,10 +329,6 @@ export function TransferEditorModal({
     }
     if (d == null) {
       setErrD("Введите число (например +5000 или −5000)");
-      return;
-    }
-    if (r2(b + d) === 0) {
-      setErrD("Итог не может быть 0 (минус — обратный перенос X+1 → X; убрать черновик — маркер ●)");
       return;
     }
     onSubmit(b, d);
@@ -444,7 +444,7 @@ export function TransferEditorModal({
             <Button variant="default" onClick={onClose}>
               Отменить
             </Button>
-            <Button onClick={submit}>Записать черновик</Button>
+            <Button onClick={submit}>{clearing ? "Убрать перенос" : "Записать черновик"}</Button>
           </Group>
         </Group>
       </Stack>

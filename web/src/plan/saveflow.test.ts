@@ -10,6 +10,7 @@ import type { ReleasePlanSnapshot } from "../api.ts";
 import { vitrineDirectionCode } from "./model.ts";
 import type { ManualInputs } from "./formulas.ts";
 import {
+  applyTransferClear,
   cancelSavedTransfer,
   effectiveManual,
   putCorrectionDraft,
@@ -332,6 +333,47 @@ test("откат сохранённого переноса (FR-031): масса 
   const info = r.rows.find((x) => x.kind === "cancel");
   assert.equal(info?.oldMass, 40000);
   assert.equal(info?.newMass, 0);
+});
+
+test("038/П.7: 0 строкой переноса не уходит — mass 0 в черновиках отклоняется сборкой; после applyTransferClear их нет", () => {
+  const s = snap({
+    transfers: [
+      {
+        batch_id: 602,
+        direction_code: "Сети",
+        analytic_group_code: "00002",
+        period: M[2],
+        request_period: M[1],
+        mass_g: "40000.000",
+      },
+    ],
+  });
+  const saved: ManualInputs = {
+    corrections: [],
+    transfers: [{ group: "00002", from: M[1], to: M[2], mass: 40000 }],
+  };
+  // страховка: mass 0 всё же попал в transfers (напр., через putTransferDraft
+  // напрямую, минуя правило П.7) — пачка не собирается, сервер 0 не получит
+  const zero = draftTrf(EMPTY_DRAFTS, "00002", M[1], M[2], 0);
+  assert.equal(zero.transfers.length, 1);
+  const rz = build(zero, { snapshot: s, savedManual: saved });
+  assert.ok(!rz.ok);
+  if (!rz.ok) assert.match(rz.error, /масса 0 запрещена/);
+  // правило П.7 (вариант Б): ввод 0 поверх черновика — черновик снят, в пачке
+  // нет ни строки mass 0, ни строки переноса, ни отменяющей записи
+  let d = draftTrf(EMPTY_DRAFTS, "00002", M[1], M[2], 51000, "правка переноса");
+  d = draftCorr(d, "Розница", "00005", M[2], 100, "осн");
+  const cleared = applyTransferClear(d, saved, "00002", M[1], M[2]);
+  assert.equal(cleared.outcome, "restored_saved");
+  assert.ok(!cleared.drafts.transfers.some((t) => t.mass === 0));
+  assert.equal(cleared.drafts.cancels.length, 0);
+  const out = build(cleared.drafts, { snapshot: s, savedManual: saved });
+  assert.ok(out.ok);
+  if (!out.ok) return;
+  assert.ok(!out.payload.rows.some((x) => x.mass_g === "0.000"));
+  assert.ok(!out.rows.some((x) => x.kind === "trf" || x.kind === "cancel"));
+  assert.equal(out.payload.rows.length, 1); // осталась только соседняя корректировка
+  assert.equal(out.rows[0].kind, "corr");
 });
 
 test("дубль полного ключа развязан: откат + черновик того же ключа → ОДНА строка (черновик)", () => {

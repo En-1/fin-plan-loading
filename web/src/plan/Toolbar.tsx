@@ -1,15 +1,42 @@
-// Sticky-тулбар витрины (спека §3.2, итерация 3): ОДНА строка — сегмент страниц
-// «Планирование | Сравнение итогов», селекты среза (старт/горизонт/базис), чипы
-// месяцев (мультивыбор показа колонок + ручной замок 🔓/🔒), кнопки ⤓ Excel /
-// «Сбросить черновики» / «Сохранить (N)». Перенос при <1280 — flex-wrap; строка
-// пояснений и отдельная легенда ОТСУТСТВУЮТ (происхождение — ⓘ и «?» блоков).
+// Sticky-тулбар витрины (спека §3.2): ОДНА строка — сегмент страниц
+// «Планирование | Сравнение итогов», тройка полей «Базис / Версия / Слепок»,
+// окно (стрелки + горизонт), чипы месяцев (мультивыбор показа колонок + ручной
+// замок 🔓/🔒), кнопки «Шаблон» / ⤓ Excel и три кнопки-иконки «Согласовать» /
+// «Отмена» / «Сохранить». Перенос при <1280 — flex-wrap; строка пояснений и
+// отдельная легенда ОТСУТСТВУЮТ (происхождение — тултипы).
+//
+// 038/П.6 (REQ-6, по прототипу 038): точки статуса — ВНУТРИ полей «Базис» /
+// «Версия» (и «есть план» — внутри «Слепка»); текст режима записи («Корректировка
+// №X» / «Новый план») — тултипом поля «Версия», режим виден голубым фоном поля
+// (класс corr); «Согласовать» / «Отмена» / «Сохранить» — квадратные кнопки-иконки
+// 28×28 (название — тултип + aria-label, у «Сохранить» число черновиков — бейдж в
+// углу). Тексты тултипов — ТОЛЬКО из ./toolbarTips (чистый модуль + тест длин).
 
 import { Button, SegmentedControl, Select, type ComboboxItem } from "@mantine/core";
-import { IconDeviceFloppy, IconFileText, IconDownload } from "@tabler/icons-react";
-import type { ReactNode } from "react";
+import { IconCheck, IconDeviceFloppy, IconDownload, IconFileText, IconX } from "@tabler/icons-react";
+import type { CSSProperties, ReactNode } from "react";
 
 import { addMonths, defaultWindowStart, monthMeta } from "./months";
 import { captureIsStale, type CaptureOption, NEW_VERSION_VALUE, STATUS_WORD, statusDot, type VersionOption } from "./toolbarOptions";
+import {
+  APPROVE_TIP,
+  basisFieldTip,
+  CAPTURE_PLAN_DOT_TIP,
+  captureFieldTip,
+  EXCEL_TIP,
+  FRESH_CAPTURE_TIP,
+  FRESH_VERSION_TIP,
+  monthChipTip,
+  monthLockTip,
+  RESET_TIP,
+  saveTip,
+  statusDotTip,
+  TEMPLATE_TIP,
+  UNSAVED_FORMATION_TIP,
+  versionFieldTip,
+  WINDOW_EARLIER_TIP,
+  WINDOW_LATER_TIP,
+} from "./toolbarTips";
 
 export interface ToolbarProps {
   tab: "plan" | "cmp";
@@ -86,7 +113,7 @@ export function MonthChips({
               type="button"
               onClick={() => onToggleMonth(mi)}
               aria-pressed={sel}
-              data-tip={sel ? "Скрыть колонки месяца" : "Показать колонки месяца"}
+              data-tip={monthChipTip(sel)}
             >
               {meta.short}
             </button>
@@ -96,11 +123,7 @@ export function MonthChips({
               onClick={() => onToggleLock(mi)}
               aria-pressed={open}
               aria-label={`${open ? "Закрыть" : "Открыть"} месяц ${meta.label}`}
-              data-tip={
-                open
-                  ? "Месяц открыт для ввода — нажми, чтобы закрыть"
-                  : "Месяц закрыт для ввода — нажми, чтобы открыть"
-              }
+              data-tip={monthLockTip(open)}
             >
               {open ? "🔓" : "🔒"}
             </button>
@@ -129,8 +152,8 @@ function renderVersionOption({ option }: { option: ComboboxItem }): ReactNode {
         {o.capture_id != null ? ` · сл.${o.capture_id}` : ""}
         {word == null ? " · файл" : ""}
       </span>
-      {word != null && (
-        <span className={`fp-dot-s ${o.status ?? ""}`} data-tip={word}>
+      {o.status != null && (
+        <span className={`fp-dot-s ${o.status}`} data-tip={statusDotTip(o.status)}>
           {" "}
           {statusDot(o.status)}
         </span>
@@ -139,20 +162,62 @@ function renderVersionOption({ option }: { option: ComboboxItem }): ReactNode {
   );
 }
 
+/** 038/П.6: точка ВНУТРИ поля (обёртка .fp-tfwrap поверх Select, absolute у
+ *  левого края): ⬤ согласован / ⬡ черновик / ● «есть план». Клик сквозь неё
+ *  (pointer-events: none в screen.css — поле открывается по всей площади),
+ *  поэтому тултип точки — по фокусу с клавиатуры (tabIndex); наведение мыши
+ *  показывает тултип ПОЛЯ, в котором есть слово статуса. Форма точки
+ *  различает статус без опоры на цвет (a11y). */
+function FieldDot({
+  status,
+  label,
+  tip,
+}: {
+  status: "agreed" | "draft" | "plan";
+  label: string;
+  tip: string;
+}) {
+  return (
+    <span
+      className={`fp-tfdot ${status}`}
+      role="img"
+      aria-label={label}
+      data-tip={tip}
+      tabIndex={0}
+    />
+  );
+}
+
+/** 038/П.6 (И.11): «Согласовать» / «Отмена» / «Сохранить» — квадратные
+ *  кнопки-иконки 28×28 (size xs без подписи; глиф — .fp-ico-glyph, бейдж числа
+ *  — .fp-badge-n в правом верхнем углу, за рамкой → root overflow visible).
+ *  В loading Mantine прячет inner целиком (opacity 0 + сдвиг) — здесь inner
+ *  остаётся на месте (бейдж виден всегда), гаснет только глиф (CSS). Тон рамки
+ *  и глифа — токен (зелёный / красный), «Сохранить» — primary без тона. */
+const ICO_STYLES = {
+  root: { width: 28, minWidth: 28, height: 28, padding: 0, overflow: "visible" },
+  inner: { opacity: 1, transform: "none" },
+  label: { overflow: "visible", opacity: 1 },
+} as const;
+
+function icoStyles(tone?: string): Record<string, CSSProperties> {
+  return {
+    ...ICO_STYLES,
+    root: { ...ICO_STYLES.root, ...(tone ? { color: tone, borderColor: tone } : {}) },
+  };
+}
+
 export function PlanToolbar(props: ToolbarProps) {
   // Старт окна (В1): по умолчанию — прошлый месяц (окно данных = прошлый + 3 = тек + 2);
   // 035/П.6: стрелки сдвигают СТАРТ окна, действующее значение не пусто.
   const startValue = props.start ?? defaultWindowStart();
-  /** Тултипы полей тройки (035/П.6: дата/статус — в тултипах, метки компактны). */
-  const tipOf = (o: { load_batch_id: number; when: string; capture_id: number | null; status: string | null } | undefined) =>
-    o == null
-      ? undefined
-      : `v${o.load_batch_id}${o.when ? ` · ${o.when}` : ""}${o.capture_id != null ? ` · сл.${o.capture_id}` : ""}${
-          o.status != null ? ` · ${STATUS_WORD[o.status] ?? o.status}` : " · файл"
-        }`;
   const basisOpt = props.basisOptions.find((o) => o.value === String(props.basisId ?? ""));
   const versionOpt = props.versionOptions.find((o) => o.value === props.versionValue);
   const captureOpt = props.captures.find((o) => o.value === String(props.captureId ?? ""));
+  const isNewVersion = props.versionValue === NEW_VERSION_VALUE;
+  const captureHasPlan = captureOpt != null && captureOpt.plan_count > 0;
+  // 038/П.6: тултип и aria-label «Сохранить» повторяют число бейджа.
+  const saveLabel = saveTip(props.draftCount);
 
   return (
     <div className="fp-toolbar">
@@ -166,68 +231,89 @@ export function PlanToolbar(props: ToolbarProps) {
         aria-label="Страницы"
       />
       <div className="fp-tsep" />
-      {/* 034/П.1 (REQ-1) → 035/П.6 → 033/П.7: тройка «Базис / Версия / Слепок»
-          компактными значениями «v26» / «v27» / «15.12 06:03» (ширины
-          ~90/90/110) — подпись-серым/значение-основным (.fp-tfield/.fp-flabel);
-          дата/статус — в тултипах полей и полных строках пунктов (renderOption,
+      {/* 034/П.1 (REQ-1) → 035/П.6 → 033/П.7 → 038/П.6: тройка «Базис / Версия /
+          Слепок» компактными значениями «v26» / «v27» / «15.12 06:03» (ширины
+          ~90/90/110) — подпись-серым/значение-основным (.fp-tfield/.fp-flabel),
+          подпись СЛЕВА от поля (И.10: одноэтажное поле 28px); дата/статус — в
+          тултипах полей (toolbarTips) и полных строках пунктов (renderOption,
           .fp-capopt). 033/REQ-7а: дропдауны — ПО СОДЕРЖИМОМУ (comboboxProps
-          width max-content): опция помещается целиком, дропдаун шире поля.
-          033/REQ-7б: точка статуса — У ПОЛЯ (⬤ зелёная согласован / ⬡ серая
-          черновик, .fp-dot-s), файловые — «файл» без точки. */}
-      <div className="fp-tfield" data-tip={tipOf(basisOpt)}>
+          width max-content). 033/REQ-7б → 038/П.6: точка статуса — ВНУТРИ поля
+          (⬤ зелёная согласован / ⬡ серая черновик, .fp-tfdot в обёртке
+          .fp-tfwrap; input — класс .fp-tfinput: высота 28px, отступ слева под
+          точку — .hasdot), файловые — «файл» без точки. */}
+      <div className="fp-tfield" data-tip={basisFieldTip(basisOpt)}>
         <span className="fp-flabel">Базис</span>
-        <Select
-          size="xs"
-          w={90}
-          comboboxProps={{ width: "max-content" }}
-          value={props.basisId == null ? "" : String(props.basisId)}
-          onChange={(v) => props.onBasisChange(v ? Number(v) : null)}
-          data={props.basisOptions}
-          placeholder="—"
-          aria-label="Базис — эталон: согласованная версия или файловый план (дефолт — последний согласованный)"
-          allowDeselect={false}
-          disabled={props.basisOptions.length === 0}
-          renderOption={renderVersionOption}
-        />
-        {basisOpt?.status != null && (
-          <span
-            className={`fp-dot-s ${basisOpt.status}`}
-            data-tip={STATUS_WORD[basisOpt.status] ?? basisOpt.status}
-          >
-            {statusDot(basisOpt.status)}
-          </span>
-        )}
+        <span className={`fp-tfwrap${basisOpt?.status != null ? " hasdot" : ""}`}>
+          <Select
+            size="xs"
+            w={90}
+            comboboxProps={{ width: "max-content" }}
+            value={props.basisId == null ? "" : String(props.basisId)}
+            onChange={(v) => props.onBasisChange(v ? Number(v) : null)}
+            data={props.basisOptions}
+            placeholder="—"
+            aria-label="Базис — эталон: согласованная версия или файловый план (дефолт — последний согласованный)"
+            allowDeselect={false}
+            disabled={props.basisOptions.length === 0}
+            classNames={{ input: "fp-tfinput" }}
+            renderOption={renderVersionOption}
+          />
+          {basisOpt?.status != null && (
+            <FieldDot
+              status={basisOpt.status === "agreed" ? "agreed" : "draft"}
+              label={`Статус: ${STATUS_WORD[basisOpt.status] ?? basisOpt.status}`}
+              tip={statusDotTip(basisOpt.status)}
+            />
+          )}
+        </span>
       </div>
-      <div className="fp-tfield" data-tip={tipOf(versionOpt)}>
+      {/* 038/П.6 (REQ-6): режим записи («Корректировка №X» / «Новый план») —
+          тултипом этого поля (2 строки + данные версии), отдельного элемента
+          в тулбаре нет; режим корректировки виден голубым фоном поля (класс corr
+          на обёртке → .fp-tfinput). 028/П.5: режим = производная (базис,
+          версия), слепок его НЕ меняет (решения 16.12). */}
+      <div
+        className="fp-tfield"
+        data-tip={versionFieldTip({
+          modeText: props.modeText,
+          modeIsCorrection: props.modeIsCorrection,
+          isNew: isNewVersion,
+          version: versionOpt,
+        })}
+      >
         <span className="fp-flabel">Версия</span>
-        <Select
-          size="xs"
-          w={90}
-          comboboxProps={{ width: "max-content" }}
-          value={props.versionValue}
-          onChange={(v) => props.onVersionChange(v === NEW_VERSION_VALUE ? null : Number(v ?? 0) || null)}
-          data={props.versionOptions}
-          placeholder="новая"
-          aria-label="Версия — рабочая версия под базисом (родитель записи; сюда переключает stale-диалог)"
-          allowDeselect={false}
-          styles={props.versionValue === NEW_VERSION_VALUE ? { input: { color: "var(--fp-null)" } } : undefined}
-          renderOption={renderVersionOption}
-        />
-        {versionOpt?.status != null && (
-          <span
-            className={`fp-dot-s ${versionOpt.status}`}
-            data-tip={STATUS_WORD[versionOpt.status] ?? versionOpt.status}
-          >
-            {statusDot(versionOpt.status)}
-          </span>
-        )}
+        <span
+          className={`fp-tfwrap${props.modeIsCorrection ? " corr" : ""}${versionOpt?.status != null ? " hasdot" : ""}`}
+        >
+          <Select
+            size="xs"
+            w={90}
+            comboboxProps={{ width: "max-content" }}
+            value={props.versionValue}
+            onChange={(v) => props.onVersionChange(v === NEW_VERSION_VALUE ? null : Number(v ?? 0) || null)}
+            data={props.versionOptions}
+            placeholder="новая"
+            aria-label="Версия — рабочая версия под базисом (родитель записи; сюда переключает stale-диалог)"
+            allowDeselect={false}
+            classNames={{ input: "fp-tfinput" }}
+            styles={isNewVersion ? { input: { color: "var(--fp-null)" } } : undefined}
+            renderOption={renderVersionOption}
+          />
+          {versionOpt?.status != null && (
+            <FieldDot
+              status={versionOpt.status === "agreed" ? "agreed" : "draft"}
+              label={`Статус: ${STATUS_WORD[versionOpt.status] ?? versionOpt.status}`}
+              tip={statusDotTip(versionOpt.status)}
+            />
+          )}
+        </span>
         {/* 034/П.4 (REQ-4): маркер несохранённых правок — точка у поля «Версия»
             (переезд индикатора 032/П.3): клик выставляет пару формирования. */}
         {props.unsavedFormation && (
           <button
             type="button"
             className="fp-unsaved-dot"
-            data-tip="Несохранённое формирование — клик выставляет пару базис + слепок"
+            data-tip={UNSAVED_FORMATION_TIP}
             aria-label={`Несохранённое формирование: базис v${props.unsavedFormation.basis_batch_id}, слепок ${props.unsavedFormation.capture_id}. Перейти`}
             onClick={() => props.onJumpToFormation(props.unsavedFormation!)}
           >
@@ -239,78 +325,60 @@ export function PlanToolbar(props: ToolbarProps) {
             выбор версии — решение пользователя, 036/П.1 («свежего поверх
             выбора» не существует); НИЧЕГО не переключает. */}
         {props.versionFresh && (
-          <button
-            type="button"
-            className="fp-fresh-dot"
-            data-tip="Есть свежая версия"
-            aria-label="Есть свежая версия"
-          >
+          <button type="button" className="fp-fresh-dot" data-tip={FRESH_VERSION_TIP} aria-label={FRESH_VERSION_TIP}>
             <span className="dot" />
           </button>
         )}
       </div>
-      <div className="fp-tfield" data-tip={captureOpt?.full}>
+      <div className="fp-tfield" data-tip={captureFieldTip(captureOpt, props.captures)}>
         <span className="fp-flabel">Слепок</span>
-        {/* 034/П.5 → 035/П.6: свёрнутая метка «15.12 06:03» (дата+время, сл.NN —
-            в тултипе и полной строке пункта); «есть план» (plan_count > 0) —
-            точкой ● (подсветка 028 сохранена). */}
-        <Select
-          size="xs"
-          w={110}
-          comboboxProps={{ width: "max-content" }}
-          value={props.captureId == null ? "" : String(props.captureId)}
-          onChange={(v) => v && props.onCaptureChange(Number(v))}
-          data={props.captures}
-          placeholder="нет"
-          aria-label="Слепок — срез факта (последний по умолчанию)"
-          allowDeselect={false}
-          disabled={props.captures.length === 0}
-          renderOption={(info) => (
-            <div
-              className="fp-capopt"
-              style={
-                (info.option as CaptureOption).plan_count > 0
-                  ? { background: "var(--fp-m-blue-bg)" }
-                  : undefined
-              }
-            >
-              <span>{(info.option as CaptureOption).full ?? info.option.label}</span>
-              {(info.option as CaptureOption).plan_count > 0 && (
-                <span className="fp-dot-p" data-tip="по этому слепку уже есть план">
-                  {" "}
-                  ●
-                </span>
-              )}
-            </div>
+        {/* 034/П.5 → 035/П.6 → 038/П.6: свёрнутая метка «15.12 06:03» (дата+время,
+            сл.NN — в тултипе и полной строке пункта); «есть план» (plan_count
+            > 0) — точкой ● ВНУТРИ поля (подсветка 028 сохранена). */}
+        <span className={`fp-tfwrap${captureHasPlan ? " hasdot" : ""}`}>
+          <Select
+            size="xs"
+            w={110}
+            comboboxProps={{ width: "max-content" }}
+            value={props.captureId == null ? "" : String(props.captureId)}
+            onChange={(v) => v && props.onCaptureChange(Number(v))}
+            data={props.captures}
+            placeholder="нет"
+            aria-label="Слепок — срез факта (последний по умолчанию)"
+            allowDeselect={false}
+            disabled={props.captures.length === 0}
+            classNames={{ input: "fp-tfinput" }}
+            renderOption={(info) => (
+              <div
+                className="fp-capopt"
+                style={
+                  (info.option as CaptureOption).plan_count > 0
+                    ? { background: "var(--fp-m-blue-bg)" }
+                    : undefined
+                }
+              >
+                <span>{(info.option as CaptureOption).full ?? info.option.label}</span>
+                {(info.option as CaptureOption).plan_count > 0 && (
+                  <span className="fp-dot-p" data-tip={CAPTURE_PLAN_DOT_TIP}>
+                    {" "}
+                    ●
+                  </span>
+                )}
+              </div>
+            )}
+          />
+          {captureHasPlan && (
+            <FieldDot status="plan" label={CAPTURE_PLAN_DOT_TIP} tip={CAPTURE_PLAN_DOT_TIP} />
           )}
-        />
+        </span>
         {/* 035/П.6 → 036/П.2 (REQ-4д): «есть свежее» — ТОЧКА у поля «Слепок»,
             тултип короткий «Есть свежий слепок»; мягкий индикатор, не блокер
             (028/П.3). */}
         {captureIsStale(props.captures, props.captureId) && (
-          <button
-            type="button"
-            className="fp-fresh-dot"
-            data-tip="Есть свежий слепок"
-            aria-label="Есть свежий слепок"
-          >
+          <button type="button" className="fp-fresh-dot" data-tip={FRESH_CAPTURE_TIP} aria-label={FRESH_CAPTURE_TIP}>
             <span className="dot" />
           </button>
         )}
-      </div>
-      {/* 028/П.5 → 035/П.3: режим = производная (базис, версия): «Корректировка №X»
-          (запись — новая версия цепочки: входы последней версии + текущие
-          черновики) либо «Новый план»; полный текст — тултип. Слепок режим НЕ
-          меняет (строгость v8 «слепок = основе версии» снята, решения 16.12). */}
-      <div
-        className={`fp-mode${props.modeIsCorrection ? " corr" : ""}`}
-        data-tip={
-          props.modeIsCorrection
-            ? "Корректировка: «Сохранить» запишет новую версию того же плана"
-            : "Новый план: «Сохранить» создаст новый план"
-        }
-      >
-        {props.modeText}
       </div>
       <div className="fp-tsep" />
       {/* 035/П.6: окно — стрелки ‹ › (сдвиг старта на месяц) + микро-селект «3/4»
@@ -321,7 +389,7 @@ export function PlanToolbar(props: ToolbarProps) {
           className="fp-wbtn"
           onClick={() => props.onStartChange(addMonths(startValue, -1))}
           aria-label="Окно на месяц раньше"
-          data-tip="Сдвинуть окно на месяц раньше"
+          data-tip={WINDOW_EARLIER_TIP}
         >
           ‹
         </button>
@@ -330,7 +398,7 @@ export function PlanToolbar(props: ToolbarProps) {
           className="fp-wbtn"
           onClick={() => props.onStartChange(addMonths(startValue, 1))}
           aria-label="Окно на месяц позже"
-          data-tip="Сдвинуть окно на месяц позже"
+          data-tip={WINDOW_LATER_TIP}
         >
           ›
         </button>
@@ -355,8 +423,10 @@ export function PlanToolbar(props: ToolbarProps) {
         onToggleLock={props.onToggleLock}
       />
       <div className="fp-tspace" />
-      {/* 035/П.6: текст — только у «Сохранить N» (primary); остальные — глифы
-          с тултипами (владелец: «4 кнопки — это много»), ⤓ Excel — как был. */}
+      {/* 038/П.6 (И.11, Р.5): «Шаблон» и ⤓ Excel — БЕЗ ИЗМЕНЕНИЙ (глиф / глиф +
+          подпись, размер xs; решение владельца 25.12) — меняется только текст
+          тултипа (единый механизм data-tip у всех кнопок тулбара). Дальше — три
+          квадратные кнопки-иконки 28×28: название — тултип + aria-label. */}
       <div className="fp-actions">
         {props.tab === "plan" && (
           <Button
@@ -364,7 +434,7 @@ export function PlanToolbar(props: ToolbarProps) {
             variant="default"
             onClick={props.onDownloadBasisTemplate}
             disabled={!props.canEdit}
-            title="Шаблон с базисом: заполнить и загрузить в «Загрузке плана» — файл станет базисом"
+            data-tip={TEMPLATE_TIP}
           >
             {/* 033/REQ-7в: иконка «документ» (прежде эмодзи 📄) — простой
                 контурный глиф, как у «Согласовать»/«Отменить». */}
@@ -377,47 +447,59 @@ export function PlanToolbar(props: ToolbarProps) {
           leftSection={<IconDownload size={14} />}
           onClick={props.onExport}
           disabled={!props.canEdit}
-          title="Выгрузка текущего экрана — «что видно — то выгружается»"
+          data-tip={EXCEL_TIP}
         >
           ⤓ Excel
         </Button>
-        {/* 036/П.2 (REQ-4в): «Согласовать» — ЗЕЛЁНАЯ (токен --fp-ok #257a35 на
-            #fff — 4,9:1 ≥ 4,5:1 для глифа-действия с тултипом). */}
+        {/* 036/П.2 (REQ-4в): «Согласовать» — ЗЕЛЁНАЯ рамка и глиф (токен --fp-ok
+            #257a35 на #fff — 4,9:1 ≥ 4,5:1). Логика disabled/loading прежняя. */}
         {props.canApprove && (
           <Button
             size="xs"
             variant="outline"
             onClick={props.onApprove}
             loading={props.approving ?? false}
-            title="Согласовать черновик: статус → согласованный, версия станет эталоном"
-            styles={{ root: { color: "var(--fp-ok)", borderColor: "var(--fp-ok)" } }}
+            data-tip={APPROVE_TIP}
+            aria-label="Согласовать"
+            styles={icoStyles("var(--fp-ok)")}
           >
-            ✓
+            <span className="fp-ico-glyph">
+              <IconCheck size={15} />
+            </span>
           </Button>
         )}
-        {/* 036/П.2 (REQ-4г, решение В2): «Отменить» — значок ✕, КРАСНАЯ
-            (токен --fp-danger #c92a2a на #fff — 5,9:1). */}
+        {/* 036/П.2 (REQ-4г, решение В2): «Отмена» — КРАСНАЯ рамка и глиф (токен
+            --fp-danger #c92a2a на #fff — 5,9:1); disabled при 0 черновиков. */}
         <Button
           size="xs"
           variant="outline"
           onClick={props.onResetDrafts}
           disabled={props.draftCount === 0}
-          title="Отменить несохранённые правки черновиков"
-          styles={{ root: { color: "var(--fp-danger)", borderColor: "var(--fp-danger)" } }}
+          data-tip={RESET_TIP}
+          aria-label="Отмена"
+          styles={icoStyles("var(--fp-danger)")}
         >
-          ✕
+          <span className="fp-ico-glyph">
+            <IconX size={15} />
+          </span>
         </Button>
-        {/* 035/П.5: «Сохранить» — ЕДИНСТВЕННАЯ кнопка с текстом (primary):
-            диалог подтверждения открывается сразу (снимок сверки + «Записать»).
-            033/REQ-7в: иконка «дискета» (IconDeviceFloppy) — простой глиф. */}
+        {/* «Сохранить» — единственная ЗАЛИТАЯ кнопка (primary): диалог
+            подтверждения открывается сразу (снимок сверки + «Записать»). Число
+            несохранённых черновиков — бейджем в правом верхнем углу (виден
+            всегда, включая 0); тултип и aria-label повторяют число. */}
         <Button
           size="xs"
-          leftSection={<IconDeviceFloppy size={14} />}
           onClick={props.onSave}
           disabled={!props.canEdit || props.draftCount === 0}
           loading={props.saving ?? false}
+          data-tip={saveLabel}
+          aria-label={saveLabel}
+          styles={ICO_STYLES}
         >
-          Сохранить <span className="fp-badge-n">{props.draftCount}</span>
+          <span className="fp-ico-glyph">
+            <IconDeviceFloppy size={15} />
+          </span>
+          <span className="fp-badge-n fp-badge-corner">{props.draftCount}</span>
         </Button>
       </div>
     </div>

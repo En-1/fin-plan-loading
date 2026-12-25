@@ -49,7 +49,7 @@ export function InlineNumInput({
   placeholder: string;
   ariaLabel: string;
   tip?: string;
-  /** Проверка числа (итог переноса > 0): текст ошибки либо null. */
+  /** Дополнительная проверка числа: текст ошибки либо null (число не выходит). */
   check?: (v: number) => string | null;
   onCommit: (v: number) => void;
   onCancel: () => void;
@@ -276,10 +276,7 @@ export function TrfCell({
           initial={outDraft?.mass ?? null}
           placeholder="85 000"
           ariaLabel={ariaLabel}
-          tip="Итог переноса X → X+1 (минус = обратный перенос X+1 → X): в X минус, в следующем плюс · Enter — черновик · Esc — отмена · двойной клик — редактор «База ± Плановый запуск»"
-          check={(v) =>
-            v === 0 ? "Итог переноса не может быть 0 (минус — обратный перенос; состав «база ± запуск» — ⋯ или двойной клик)" : null
-          }
+          tip="Итог переноса X → X+1 (минус = обратный перенос X+1 → X): в X минус, в следующем плюс · 0 — снять черновик · Enter — черновик · Esc — отмена · двойной клик — редактор «База ± Плановый запуск»"
           onCommit={onCommit}
           onCancel={onCancel}
           onOpenForm={onOpenEditor}

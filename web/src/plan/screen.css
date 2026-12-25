@@ -122,7 +122,16 @@
 
 /* 034/П.1: тройка «Базис / Версия / Слепок» — подпись-серым значение-основным:
    .fp-tfield (flex, flex:none) + .fp-flabel (--fp-null #5c5f66 на #fff — 5,9:1
-   ≥ 4,5:1). Ширины селектов узкие (w-пропы в Toolbar.tsx). */
+   ≥ 4,5:1). Ширины селектов узкие (w-пропы в Toolbar.tsx).
+   038/П.6 (REQ-6, прототип 038 .tf): подпись — СЛЕВА от поля, поле одноэтажное
+   28px (И.10). Точка статуса — ВНУТРИ поля: обёртка .fp-tfwrap (position:
+   relative) вокруг Select, точка .fp-tfdot — absolute у левого края; input
+   Select несёт класс .fp-tfinput (classNames в Toolbar.tsx): высота 28px
+   (min-height Mantine xs = 30px — гасим тоже), отступ слева под точку —
+   .hasdot, голубой фон корректировки — .corr (режим записи виден полем, его
+   текст — тултип, 038/П.6). Специфичность (0,2,0)+ — выше правил Mantine
+   styles.css (не в @layer) и выше `.fp-screen [data-tip] { position: relative }`
+   для точки-носителя тултипа. */
 .fp-tfield {
   display: flex;
   align-items: center;
@@ -133,6 +142,50 @@
   color: var(--fp-null);
   font-size: 11px;
   white-space: nowrap;
+}
+.fp-tfwrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.fp-screen .fp-tfinput {
+  height: 28px;
+  min-height: 28px;
+}
+.fp-screen .fp-tfwrap.hasdot .fp-tfinput {
+  padding-left: 22px;
+}
+.fp-screen .fp-tfwrap.corr .fp-tfinput {
+  background-color: var(--fp-calc-bg);
+}
+/* Точка ВНУТРИ поля: согласован — залитая (--fp-ok #257a35 на #fff — 4,9:1
+   ≥ 3:1 для графического объекта), черновик — кольцо того же размера
+   (--fp-null — 5,9:1; форма различает статус без опоры на цвет, a11y),
+   «есть план» — залитая --fp-m-blue. Клик сквозь точку (pointer-events: none):
+   поле открывается по всей площади; тултип точки — по фокусу с клавиатуры
+   (tabIndex, :focus-visible::after), наведение мыши — тултип поля. */
+.fp-screen .fp-tfwrap > .fp-tfdot {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-block;
+  z-index: 1;
+  pointer-events: none;
+}
+.fp-screen .fp-tfdot.agreed {
+  background: var(--fp-ok);
+}
+.fp-screen .fp-tfdot.draft {
+  border: 2px solid var(--fp-null);
+  background: transparent;
+}
+.fp-screen .fp-tfdot.plan {
+  background: var(--fp-m-blue);
 }
 /* 034/П.1: точка статуса в пунктах списков (renderOption): ⬤ согласован
    (--fp-ok #257a35 на #fff — 4,9:1 ≥ 3:1) / ⬡ черновик (--fp-null — 5,9:1);
@@ -221,22 +274,10 @@
   background: var(--fp-warn);
 }
 
-/* 028/П.5: индикатор режима записи — «Корректировка: план №X (слепок N)» /
-   «Новый план (слепок N)». Контраст ≥ 4,5:1 (класс граблей 023/024/025):
-   текст --fp-ink на светлых фонах (--fp-svc-bg / --fp-calc-bg). */
-.fp-mode {
-  flex: none;
-  padding: 2px 8px;
-  border: 1px solid var(--fp-line);
-  border-radius: 4px;
-  background: var(--fp-svc-bg);
-  color: var(--fp-ink);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.fp-mode.corr {
-  background: var(--fp-calc-bg);
-}
+/* 028/П.5 → 038/П.6: индикатор режима записи («Корректировка: план №X» / «Новый
+   план», .fp-mode) из тулбара СНЯТ — его текст несёт тултип поля «Версия»
+   (toolbarTips.versionFieldTip), режим корректировки виден голубым фоном поля
+   (.fp-tfwrap.corr выше). */
 
 /* 028/П.3: опция селекта слепка с планами (подсветка) и мягкий индикатор
    «есть свежее» при выборе не-последнего слепка.
@@ -312,6 +353,32 @@
   justify-content: center;
   font-size: 11px;
   font-weight: 700;
+}
+/* 038/П.6 (И.11): кнопки-иконки «Согласовать» / «Отмена» / «Сохранить» —
+   квадрат 28×28 и обход скрытия inner в loading заданы styles-пропом Mantine
+   (ICO_STYLES в Toolbar.tsx: root overflow visible — бейдж за рамкой). Здесь —
+   то, что зависит от состояния: глиф (.fp-ico-glyph) гаснет в loading — вместо
+   скрытия inner целиком у Mantine (бейдж числа обязан быть виден всегда), и
+   бейдж числа — в правом верхнем углу кнопки, поверх рамки (белая обводка 2px).
+   Базовое правило .fp-badge-n выше не меняется. */
+.fp-ico-glyph {
+  display: inline-flex;
+  align-items: center;
+  transition: opacity 100ms ease;
+}
+.fp-screen [data-loading] .fp-ico-glyph {
+  opacity: 0;
+}
+.fp-badge-n.fp-badge-corner {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  font-size: 9.5px;
+  box-shadow: 0 0 0 2px #fff;
 }
 
 /* чипы месяцев: имя (показ/скрытие колонок, мультивыбор) + ручной замок */
@@ -594,6 +661,23 @@
 }
 .fp-tr.sumrow .fp-td.c-calc {
   background: #e8ebf8;
+}
+/* 038/П.1: блок «Выпуск» — последние колонки; заголовок блока — расчётная
+   заливка, как у колонок полей. 038/П.2: «в т.ч. серебро» — справочная строка
+   (обычный вес, курсив), вне итога направления и «ИТОГО (золото)». */
+.fp-th.rcalc {
+  background: var(--fp-calc-bg);
+  color: var(--fp-calc);
+}
+.fp-tr.subsum .fp-td {
+  background: #fbfbfc;
+  color: var(--fp-null);
+  font-style: italic;
+  font-weight: 400;
+}
+.fp-tr.subsum .fp-td.c-calc {
+  background: var(--fp-calc-bg);
+  color: var(--fp-calc);
 }
 .fp-tr.svc .fp-td {
   background: var(--fp-svc-bg);

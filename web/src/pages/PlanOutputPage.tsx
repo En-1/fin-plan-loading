@@ -9,6 +9,7 @@ import {
   Text,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
+import { useLocalStorage } from "@mantine/hooks";
 import { IconAlertCircle, IconRefresh } from "@tabler/icons-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
@@ -54,6 +55,7 @@ import {
 } from "../plan/toolbarOptions";
 import type { EditingCell } from "../plan/InputCells";
 import {
+  applyTransferClear,
   attachAuditBasis,
   cancelSavedTransfer,
   draftCount,
@@ -211,6 +213,12 @@ export default function PlanOutputPage() {
   const [lockOverrides, setLockOverrides] = useState<Record<string, boolean>>({});
   const [ostCutOverride, setOstCutOverride] = useState<number | null>(null);
   const [filters, setFilters] = useState({ pod: false, silver: false });
+  // 038/П.5: блок «Выпуск» скрыт по умолчанию; состояние кнопки — в браузере
+  // (К2: ключ в стиле `fin_plan_navbar_rail`, App.tsx).
+  const [showRelease, setShowRelease] = useLocalStorage<boolean>({
+    key: "fin_plan_release_block",
+    defaultValue: false,
+  });
 
   // ── ввод (П.3): черновики, инлайн-клетка, диалоги ──
   const [drafts, setDrafts] = useState<Drafts>(EMPTY_DRAFTS);
@@ -619,6 +627,22 @@ export default function PlanOutputPage() {
     const from = months[key.mi];
     const to = addMonths(from, 1);
     const savedMass = savedTransferMass(model?.savedManual, key.group, from, to);
+    // 038/П.7 (Р.3, вариант Б): ввод 0 = убрать перенос — четыре исхода таблицы Р.3;
+    // строкой переноса 0 в пачку не уходит, откат FR-031 не создаётся.
+    if (v === 0) {
+      const res = applyTransferClear(drafts, model?.savedManual, key.group, from, to);
+      if (res.drafts !== drafts) setDrafts(res.drafts);
+      toast(
+        res.outcome === "cleared_draft"
+          ? "Черновик переноса снят: переноса нет"
+          : res.outcome === "restored_saved"
+            ? `Черновик снят — перенос возвращён к сохранённому (${fmt(savedMass)})`
+            : res.outcome === "saved_only"
+              ? "Сохранённый перенос с экрана не убрать: сервер не принимает нулевой перенос"
+              : "Переноса не было",
+      );
+      return;
+    }
     setDrafts((d) =>
       putTransferDraft(
         d,
@@ -729,9 +753,10 @@ export default function PlanOutputPage() {
   };
 
   const submitTrfEditor = (key: TrfKey, base: number, delta: number) => {
-    const t = buildTransferDraft(base, delta); // итог 0 — не записывается
-    if (!t) {
-      toast("Итог переноса не может быть 0 (минус — обратный перенос; убрать черновик — маркер ●)");
+    const t = buildTransferDraft(base, delta); // итог 0 легален (038/П.7): 0 = убрать перенос
+    if (t.mass === 0) {
+      setTrfEd(null);
+      commitTrf(key, 0); // то же правило Р.3, что и ввод 0 в клетке
       return;
     }
     const from = months[key.mi];
@@ -1066,6 +1091,7 @@ export default function PlanOutputPage() {
         locks,
         ostAssign: ostCut,
         filters,
+        showRelease,
         basisLabel,
         now: new Date(),
       });
@@ -1352,6 +1378,8 @@ export default function PlanOutputPage() {
                 locks={locks}
                 filters={filters}
                 onFiltersChange={setFilters}
+                showRelease={showRelease}
+                onShowReleaseChange={setShowRelease}
                 basisLabel={basisLabel}
                 snapshotId={snapshot.snapshot.capture_id}
                 todayShort={todayShort}

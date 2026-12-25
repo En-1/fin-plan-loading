@@ -20,8 +20,10 @@ SHA: 2e578f4 (последний КОД-коммит; диапазон инкр�
   env -u PYTHONPATH .venv/bin/python -m ruff check src tests -> All checks passed!
   cd web; npm test -> 191 pass / 0 fail / 0 skipped
 СОСТАВ ЧИСЛА:
-  pytest 1122 = 1115 (база — дерево 62932d0, число заморозки 033; между 62932d0 и
-  de5539e тесты и код не менялись — git log пуст) + 7 новых:
+  pytest 1122 = 1115 (база — измерена дважды: полный прогон, запущенный на чистом
+  дереве de5539e на старте окна, до правок: 1115 passed / 11 deselected, 21:19,
+  лог _scratch/038/pytest_base.log; и дерево 62932d0 заморозки 033 — между 62932d0
+  и de5539e тесты и код не менялись, git log пуст) + 7 новых:
   4 — tests/test_planning_formulas_038.py (канон окна, снимок §E, инвариант Δ,
   числа приёмки), 3 — tests/test_plan_versions.py; tests/test_planning_formulas_033.py
   изменён без изменения числа (3 → 3).

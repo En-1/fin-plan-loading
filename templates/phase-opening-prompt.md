@@ -13,8 +13,10 @@
 > третьего лица, и не пересказывает того, что окно прочитает само.
 >
 > Зачем разрез и сколько стоит его пропустить —
-> [agent-workflow.template.md](agent-workflow.template.md), раздел «Окно»;
+> [agent-workflow.template.md](http://gitlab.karatov.co/eslavyaninov/standarts/-/blob/main/templates/agent-workflow.template.md), раздел «Окно»;
 > точки по маршрутам — [../docs/process/risk-classification.md](../docs/process/risk-classification.md).
+> На Hermes под `model_map` стартовый уровень фиче-чата — по таблице умолчаний
+> [../docs/process/model-and-effort.md](../docs/process/model-and-effort.md); маркер ⏸️ там не печатается.
 
 ## Перед разрезом: чек-лист самодостаточности
 
@@ -29,7 +31,7 @@
 - [ ] **отвергнутые варианты** названы в `research.md` строкой «рассмотрено и отвергнуто, потому что …»
       — иначе следующее окно предложит то же самое;
 - [ ] **устные ответы владельца** помечены «не проверено» с адресом, где проверяются
-      ([agent-workflow.template.md](agent-workflow.template.md), «описывают ПРОШЛОЕ»).
+      ([agent-workflow.template.md](http://gitlab.karatov.co/eslavyaninov/standarts/-/blob/main/templates/agent-workflow.template.md), «описывают ПРОШЛОЕ»).
 
 Отдельный пункт: дословные выводы инструментов (схема БД, длинные ответы MCP) в артефакты попадают
 пересказом. Если следующая фаза будет на них опираться — сохранить файлом, а не надеяться на пересказ.

@@ -52,9 +52,22 @@
   2.0.36). `create_async_engine(url, fast_executemany=True)` **сконструируется без ошибки**,
   а упадёт только на первом `executemany` — то есть на боевой загрузке: обёртка курсора
   `AsyncAdapt_aioodbc_cursor` слотирована и без `__dict__`, а диалект делает
-  `cursor.fast_executemany = True`. Массовую вставку ведём штатным `insertmanyvalues`
-  (на MS SQL это `floor(2099/<число колонок>)` строк на запрос). Ускоритель доступен только
-  через синхронное соединение `pyodbc` в рабочем потоке.
+  `cursor.fast_executemany = True`. Async-писатели (план, объявленные входы) поэтому ведут
+  массовую вставку штатным `insertmanyvalues` (`floor(2099/<число колонок>)` строк на запрос).
+  **Публикация захвата с F21 идёт иначе** — синхронный движок `mssql+pyodbc` в рабочем потоке
+  (`db/session.get_capture_engine`, `capture/writer.publish_capture`; роутер зовёт через
+  `run_in_threadpool`): при `fast_executemany=True` диалект выключает `insertmanyvalues`, и
+  порция `CHUNK_ROWS` уходит одним `cursor.executemany`. Положение задаёт переключатель
+  `CAPTURE_LOAD_WRITER` (`fast_executemany` по умолчанию | `insertmanyvalues` — страницы того
+  же движка, откат). Слой `pyodbc` автотесты не исполняют (SQLite) — доказательство первая
+  живая публикация (`docs/handoff/037-freeze.md`).
+- **`fast_executemany`: pyodbc выводит размер параметра из ПЕРВОЙ строки массива.** `NULL` или
+  короткая строка первой строкой даёт «String data, right truncation» на следующих строках.
+  SQLAlchemy 2.0 на этом пути `cursor.setinputsizes()` НЕ ставит (документация диалекта:
+  «except for cursor.executemany() calls when fast_executemany=True»). Лечится событием движка
+  `before_cursor_execute` с размерами по ТИПАМ КОЛОНОК (`capture/insert_sizes.py`): длина — из
+  `Unicode(n)`, точность/масштаб — из `Numeric(p,s)`, `BINARY(16)` — для ссылок; порядок —
+  `compiled.params.keys()`. Хардкод длин и правка внутренностей SQLAlchemy запрещены (бриф 037).
 - **`UnicodeText` на MS SQL — это `NTEXT`, а `LargeBinary(16)` — `IMAGE`.** Оба типа
   устаревшие, и длина у второго молча теряется. Нужны `Unicode(None)` → `NVARCHAR(max)` и
   `.with_variant(mssql.BINARY(16), "mssql")`. DDL при этом создаётся без ошибки, поэтому

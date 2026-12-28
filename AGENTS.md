@@ -324,6 +324,7 @@ env -u PYTHONPATH .venv/bin/python -m ruff check src tests
 - Хосты только через дефис
 - Но код сервиса в `retail_users` — `fin_plan`, через ПОДЧЁРКИВАНИЕ
 - `fast_executemany` на `mssql+aioodbc` не работает
+- `fast_executemany`: pyodbc берёт размер параметра из первой строки массива — размеры задаёт слушатель по типам колонок
 - `UnicodeText` на MS SQL — это `NTEXT`, а `LargeBinary(16)` — `IMAGE`
 - `ALTER INDEX … REBUILD (ONLINE = ON)` падает после `UPDATE`, если в индексе есть LOB
 - Массовое УДАЛЕНИЕ порциями — только диапазоном кластерного ключа

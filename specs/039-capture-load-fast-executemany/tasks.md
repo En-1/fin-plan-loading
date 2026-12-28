@@ -24,7 +24,7 @@ quickstart.md — все на месте.
 Проект существует; настроек не нужно. Миграций нет (Р-4), зависимостей нет (Р-5), `.gitlab-ci.yml`
 не трогается.
 
-- [ ] T001 Зафиксировать в задачах точку входа: `git merge-base --is-ancestor 2e578f4 HEAD` истинно;
+- [x] T001 Зафиксировать в задачах точку входа: `git merge-base --is-ancestor 2e578f4 HEAD` истинно;
   `git diff --stat 2e578f4..HEAD -- src tests` пуст (сделано оркестратором 28.12, HEAD `41a121c`).
 
 **Checkpoint**: дерево чистое, `.specify/feature.json` → `specs/039-capture-load-fast-executemany`.
@@ -37,7 +37,7 @@ quickstart.md — все на месте.
 
 **Tests first**
 
-- [ ] T002 [P] Создать `tests/unit/test_capture_insert_sizes.py` (REQ-5, FR-003): (а) скомпилировать
+- [x] T002 [P] Создать `tests/unit/test_capture_insert_sizes.py` (REQ-5, FR-003): (а) скомпилировать
   `insert(CaptureRow).values(**{k: row[k] for k in sorted(row)})` под
   `sqlalchemy.dialects.mssql.pyodbc.dialect()` — строка `row` несёт `channel=None`,
   `contractor_ref=None`, короткую `grain`; `capture_param_sizes(compiled, dialect)` даёт список из
@@ -50,7 +50,7 @@ quickstart.md — все на месте.
   `context.compiled` = INSERT `capture_row` → вызван ровно с списком (а); `executemany=False` →
   не вызван; INSERT другой таблицы (`capture_batch`) → не вызван; курсор без `setinputsizes` →
   no-op без исключения. Импорт `app.capture.insert_sizes` — RED до T003.
-- [ ] T003 [P] Создать `tests/test_capture_load_writer_path.py` (REQ-6): (а) параметризованный
+- [x] T003 [P] Создать `tests/test_capture_load_writer_path.py` (REQ-6): (а) параметризованный
   `test_switch_routes_engine`: для `(fast_executemany → True, insertmanyvalues → False)` —
   `get_capture_engine()` при `database_url="mssql+pyodbc://u:p@h/db?driver=X"` (monkeypatch env
   `DATABASE_URL`, `CAPTURE_LOAD_WRITER`; `reset_engine()` до и после) даёт
@@ -63,11 +63,11 @@ quickstart.md — все на месте.
 
 **Implementation**
 
-- [ ] T004 В `src/app/config.py` добавить поле `capture_load_writer: Literal["fast_executemany",
+- [x] T004 В `src/app/config.py` добавить поле `capture_load_writer: Literal["fast_executemany",
   "insertmanyvalues"] = "fast_executemany"` с комментарием: назначение, переменная
   `CAPTURE_LOAD_WRITER`, откат сменой окружения и рестартом, иное значение — отказ старта
   (FR-004). Стиль комментариев — как у `capture_purge_chunk_rows`.
-- [ ] T005 Создать `src/app/capture/insert_sizes.py` (FR-003, contracts §4):
+- [x] T005 Создать `src/app/capture/insert_sizes.py` (FR-003, contracts §4):
   `capture_param_sizes(compiled, dialect) -> list[tuple]` — по `compiled.params.keys()` берёт
   `compiled.binds[name].type.dialect_impl(dialect)` и отображает по таблице research R-3 (`String` →
   `(SQL_WVARCHAR, length, 0)`, `Numeric` → `(SQL_DECIMAL, precision, scale)`, `_Binary`/`LargeBinary`
@@ -76,14 +76,14 @@ quickstart.md — все на месте.
   `TypeError` с именем типа (не молча). `bind_capture_param_sizes(engine)`: слушатель
   `before_cursor_execute` — условия из T002(б); модульная docstring объясняет, почему SQLAlchemy
   здесь размеры не ставит (research R-3) и ловушку `NULL` в первой строке.
-- [ ] T006 В `src/db/session.py` добавить `_coerce_sync_url` (обратное `_coerce_async_url`:
+- [x] T006 В `src/db/session.py` добавить `_coerce_sync_url` (обратное `_coerce_async_url`:
   `mssql+aioodbc → mssql+pyodbc`, `sqlite+aiosqlite → sqlite`, иначе как есть), кэш `_capture_engine`,
   `get_capture_engine()` (правила построения — contracts §2; `fast_executemany=True` только для
   `mssql+pyodbc`; слушатель — только на `fast_executemany`; SQLite — `StaticPool` +
   `check_same_thread=False`), `get_capture_session()` — async-генератор, yield sync `Session`,
   `finally: session.close()`; `reset_engine()` сбрасывает и dispose'ит sync-движок. Модульная
   docstring — дополнить абзацем про второй, синхронный движок (кто им пользуется и почему).
-- [ ] T007 В `tests/conftest.py`: `_make_sqlite_engine()` — in-memory SQLite с shared cache
+- [x] T007 В `tests/conftest.py`: `_make_sqlite_engine()` — in-memory SQLite с shared cache
   (`sqlite+aiosqlite:///file:<uuid>?mode=memory&cache=shared&uri=true`, `StaticPool`,
   `check_same_thread=False`, `PRAGMA foreign_keys=ON`); новая `_make_capture_engine(url)` —
   sync-движок на том же `<uuid>` (`sqlite:///file:<uuid>?…`, `StaticPool`, `check_same_thread=False`,
@@ -106,7 +106,7 @@ quickstart.md — все на месте.
 
 ### Tests for User Story 1
 
-- [ ] T008 [US1] Дополнить `tests/test_capture_load_writer_path.py`: (а) `test_same_file_both_paths_same_data`
+- [x] T008 [US1] Дополнить `tests/test_capture_load_writer_path.py`: (а) `test_same_file_both_paths_same_data`
   (REQ-2, FR-007): один и тот же `make_capture(...)` публикуется дважды — в двух свежих БД
   (две пары fixtures или `reset_engine` + новая база), при `CAPTURE_LOAD_WRITER=fast_executemany`
   и `=insertmanyvalues`; сравнить строки `capture_row` по `row_no` (все колонки, кроме
@@ -127,7 +127,7 @@ quickstart.md — все на месте.
 
 ### Implementation for User Story 1
 
-- [ ] T009 [US1] `src/app/capture/writer.py`: `publish_capture`, `find_capture_version`,
+- [x] T009 [US1] `src/app/capture/writer.py`: `publish_capture`, `find_capture_version`,
   `load_known_group_codes` → sync над `sqlalchemy.orm.Session` (убрать `await`, `AsyncSession`);
   порядок операций, исключения, гонка — прежние (`writer.py:180-247`); вставка порции —
   `session.execute(insert(CaptureRow), rows)` без изменений; `perf_counter()` на входе;
@@ -137,7 +137,7 @@ quickstart.md — все на месте.
   (детали — как сегодня, в лог, не в ответ); docstring модуля и функции — дополнить абзацем про
   синхронное ядро в рабочем потоке и почему (`mssql+aioodbc` + `fast_executemany` не работает,
   pitfalls). `build_capture_payload`, `payload_to_jsonable` и golden не трогать.
-- [ ] T010 [US1] `src/app/routers/capture.py`: в `load_capture` зависимость
+- [x] T010 [US1] `src/app/routers/capture.py`: в `load_capture` зависимость
   `session: Session = Depends(get_capture_session)` вместо `AsyncSession = Depends(get_session)`;
   вызов `await run_in_threadpool(publish_capture, session, document, stream,
   loaded_by=_loaded_by(user))`; docstring — одна фраза про рабочий поток; остальное (форма,
@@ -156,7 +156,7 @@ tests/unit` — зелёный; `ruff check src tests` чист; golden не и�
 
 **Independent Test**: slow-набор зелёный на обоих положениях; T003(а) и T008(а) зелёные.
 
-- [ ] T011 [US2] Прогнать объёмный набор на обоих положениях и записать числа:
+- [x] T011 [US2] Прогнать объёмный набор на обоих положениях и записать числа:
   `env -u PYTHONPATH CAPTURE_LOAD_WRITER=fast_executemany .venv/bin/python -m pytest -q -m slow`
   и то же с `CAPTURE_LOAD_WRITER=insertmanyvalues` — оба зелёные, число одинаково (11); замеры
   `[замер] … полный приём через эндпоинт` перенести в заморозку (SQLite — не показатель для MS SQL).
@@ -169,7 +169,7 @@ tests/unit` — зелёный; `ruff check src tests` чист; golden не и�
 
 **Goal**: владелец/планирующий чат замеряет время ответа скриптом; переменная задокументирована.
 
-- [ ] T012 [US3] Создать `scripts/measure-capture-load.py` (FR-011, contracts §6): docstring с
+- [x] T012 [US3] Создать `scripts/measure-capture-load.py` (FR-011, contracts §6): docstring с
   командой запуска и назначением; `argparse` (`--url`, `--meta`, `--rows`, `--token-env`
   (default `CAPTURE_LOAD_TOKEN`), `--timeout` (default 900)); `httpx.Client`, multipart
   `files={"meta": (имя, байты, "application/json"), "rows": (имя, байты, "application/gzip")}`,
@@ -177,7 +177,7 @@ tests/unit` — зелёный; `ruff check src tests` чист; golden не и�
   `capture_id`, `created`, `row_count`; 4xx/5xx — тело; отсутствие токена — понятный выход с кодом 2
   без печати секрета; `sys.exit` код = 0 при 200/201, 1 иначе. В pytest/CI не включать (имя не
   `test_*`, вне `tests/`).
-- [ ] T013 [US3] В `docs/deployment-profile.md` в раздел переменных добавить `CAPTURE_LOAD_WRITER`
+- [x] T013 [US3] В `docs/deployment-profile.md` в раздел переменных добавить `CAPTURE_LOAD_WRITER`
   (значения, default, отказ старта на ином значении, откат = смена + рестарт) и фразу, что на бой
   она попадает через `render_env` (`.gitlab-ci.yml`) — строка там вне окна 037 (бэклог).
 
@@ -190,7 +190,7 @@ usage; ruff чист по `scripts/` (если `scripts/` входит в про
 
 **Goal**: прежние ожидания без правок; golden без изменений; миграций нет.
 
-- [ ] T014 [US4] Доказать инварианты: `git diff --stat 2e578f4..HEAD -- tests/golden migrations
+- [x] T014 [US4] Доказать инварианты: `git diff --stat 2e578f4..HEAD -- tests/golden migrations
   web docs/consumer-guide.md` пуст; `git diff --stat -- tests/test_capture_load.py` пуст (файл не
   правился); `pytest -q tests/test_capture_load.py` зелёный (число — как в базе); сравнительный
   тест T008(а) зелёный.
@@ -199,14 +199,14 @@ usage; ruff чист по `scripts/` (если `scripts/` входит в про
 
 ## Phase 7: Polish & Cross-Cutting Concerns
 
-- [ ] T015 Обновить пункт `docs/pitfalls.md:51-57` про `fast_executemany` (FR-012): действующее
+- [x] T015 Обновить пункт `docs/pitfalls.md:51-57` про `fast_executemany` (FR-012): действующее
   состояние — на `mssql+aioodbc` не работает (причина та же); работает через синхронное
   соединение `pyodbc` в рабочем потоке (`capture/writer.py` + `db/session.get_capture_engine`),
   переключатель `CAPTURE_LOAD_WRITER`; добавить вторую ловушку — размеры параметров выводятся
   pyodbc из первой строки массива (`NULL`/короткая строка → «String data, right truncation»),
   лечится `setinputsizes` по типам колонок (`capture/insert_sizes.py`), SQLAlchemy на этом пути их
   не ставит. Указатель в `AGENTS.md` («Грабли») дополнить одной строкой про размеры параметров.
-- [ ] T016 Полный прогон одним числом (фоном с логом, дерево не трогать):
+- [x] T016 Полный прогон одним числом (фоном с логом, дерево не трогать):
   `env -u PYTHONPATH .venv/bin/python -m pytest -q` → `N passed / 0 failed / 0 skipped / 11
   deselected`; состав прироста назвать: `1122 базы + M новых`; `ruff check src tests` чист;
   `cd web && npm test` — фронт не тронут, число по ссылке на заморозку 033/038 (191 pass).

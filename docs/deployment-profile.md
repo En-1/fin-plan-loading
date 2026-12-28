@@ -73,6 +73,17 @@ mssql+pyodbc://${DB_USER}:${DB_PASSWORD}@${DB_HOST}/${DB_NAME}?driver=ODBC+Drive
 | `PUBLIC_BASE_DOMAIN` | базовый домен публикации сервисов |
 | `TRAEFIK_CERT_RESOLVER` | резолвер сертификатов Traefik (по умолчанию `letsencrypt`) |
 
+### Механизм вставки публикации захвата (опциональная)
+
+`CAPTURE_LOAD_WRITER` — положение переключателя пути записи `POST /capture/load` (F21,
+`specs/039`): `fast_executemany` (по умолчанию, переменная может быть не задана) или
+`insertmanyvalues` (прежний механизм — откат). Иное значение — сервис не стартует
+(`ValidationError` с именем настройки). Смена требует рестарта. Применённое значение пишется
+в строку журнала каждой публикации (`путь=…`, логгер `fin_plan.capture.writer`). В контейнер
+на бой переменная попадает только через рендер `.env` в `render_env` (`.gitlab-ci.yml`);
+строки `CAPTURE_LOAD_WRITER` там пока нет — до её добавления откат на бою переключателем
+недоступен (`docs/backlog.md`, строка от 28.12).
+
 ### Собираются в CI, отдельной переменной не требуют
 
 `RETAIL_USERS_BASE_URL` и `RETAIL_USERS_JWKS_URL` выводятся из

@@ -3,10 +3,16 @@
 Окружение выставляется ДО импорта модулей приложения: Settings читает env при
 первом обращении. БД тестов — in-memory SQLite, поэтому реальный MSSQL для
 прогона не нужен и тесты не могут задеть боевые данные.
+
+База у фикстур ИМЕНОВАННАЯ, с shared cache, одна на два движка: async-движок читают
+тесты, а синхронный (`get_capture_session`, публикация в рабочем потоке) пишет в ту же
+базу (specs/039, research R-7). Имя уникально для каждого движка — фикстуры одного
+прогона не видят базу друг друга.
 """
 from __future__ import annotations
 
 import os
+import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -15,8 +21,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import ASGITransport, AsyncClient
 from jose import jwt
-from sqlalchemy import event
+from sqlalchemy import create_engine, event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import sessionmaker as sync_sessionmaker
 from sqlalchemy.pool import StaticPool
 
 # --- окружение до импорта приложения ---------------------------------------
@@ -49,7 +56,7 @@ from app.auth import reset_public_key_cache  # noqa: E402
 from app.config import reset_settings_cache  # noqa: E402
 from app.main import app  # noqa: E402
 from db.models import Base  # noqa: E402
-from db.session import get_session  # noqa: E402
+from db.session import get_capture_session, get_session  # noqa: E402
 from tests.fixtures_planning import seed_dictionaries  # noqa: E402
 
 
@@ -82,24 +89,43 @@ def _reset_caches():
     reset_public_key_cache()
 
 
-def _make_sqlite_engine():
-    """In-memory SQLite со включённой проверкой внешних ключей.
+def _enable_foreign_keys(engine) -> None:
+    """Включить проверку внешних ключей на каждом соединении движка (sync-объект).
 
     SQLite по умолчанию FK НЕ проверяет — без `PRAGMA foreign_keys=ON` негативные тесты записи
     в регистр (неизвестное направление и т.п.) проходили бы «успешно» и доказывали не то.
+    Прагма действует на соединение, поэтому её нужно ставить обоим движкам.
     """
-    engine = create_async_engine(
-        "sqlite+aiosqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
 
-    @event.listens_for(engine.sync_engine, "connect")
-    def _enable_foreign_keys(dbapi_connection, _record):  # noqa: ANN001
+    @event.listens_for(engine, "connect")
+    def _pragma(dbapi_connection, _record):  # noqa: ANN001
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 
+
+def _make_sqlite_engine():
+    """Async-движок на именованной in-memory SQLite со включённой проверкой внешних ключей.
+
+    StaticPool — иначе каждое соединение получило бы свою пустую БД. Имя с shared cache
+    нужно, чтобы синхронный движок публикации (`_make_capture_engine`) видел ту же базу.
+    """
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///file:{uuid.uuid4().hex}?mode=memory&cache=shared&uri=true",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    _enable_foreign_keys(engine.sync_engine)
+    return engine
+
+
+def _make_capture_engine(url):
+    """Синхронный движок публикации на ТОЙ ЖЕ in-memory базе, что у async-движка фикстуры.
+
+    `check_same_thread=False` — публикация выполняется в рабочем потоке роутера.
+    """
+    engine = create_engine(url, poolclass=StaticPool, connect_args={"check_same_thread": False})
+    _enable_foreign_keys(engine)
     return engine
 
 
@@ -135,19 +161,34 @@ async def planning_sessionmaker():
 
 @asynccontextmanager
 async def _asgi_client(sessionmaker):
-    """HTTP-клиент поверх ASGI-приложения с подменённой сессией БД."""
+    """HTTP-клиент поверх ASGI-приложения с подменёнными сессиями БД.
+
+    Две зависимости — два движка, одна база: `get_session` (async, читают тесты) остаётся
+    на движке фикстуры, `get_capture_session` (sync, публикация в рабочем потоке) идёт на
+    синхронном движке с тем же именем базы. URL берётся из самого движка фикстуры, чтобы
+    имя базы не разошлось.
+    """
 
     async def _override_session():
         async with sessionmaker() as session:
             yield session
 
+    capture_engine = _make_capture_engine(sessionmaker.kw["bind"].url.set(drivername="sqlite"))
+    capture_sessionmaker = sync_sessionmaker(capture_engine, expire_on_commit=False)
+
+    async def _override_capture_session():
+        with capture_sessionmaker() as session:
+            yield session
+
     app.dependency_overrides[get_session] = _override_session
+    app.dependency_overrides[get_capture_session] = _override_capture_session
     transport = ASGITransport(app=app)
     try:
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             yield ac
     finally:
         app.dependency_overrides.clear()
+        capture_engine.dispose()
 
 
 @pytest.fixture

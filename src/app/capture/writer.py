@@ -16,6 +16,14 @@
 
 Сборка нагрузки на запись вынесена в ЧИСТУЮ `build_capture_payload` (без БД и без времени) —
 именно она закрыта golden-master-тестом, как того требует конституция для `[Δ]`-пути записи.
+
+Ядро — СИНХРОННОЕ: функции модуля работают с `sqlalchemy.orm.Session` над движком
+`mssql+pyodbc`, а роутер вызывает их в рабочем потоке (`run_in_threadpool`), поэтому цикл
+событий не блокируется. Причина не вкусовая: `fast_executemany` — единственный механизм,
+который вставляет порцию одним `executemany`, — на `mssql+aioodbc` не работает (обёртка
+курсора слотирована, `docs/pitfalls.md`). Механизм задаёт движок по переключателю
+`CAPTURE_LOAD_WRITER` (specs/039): `fast_executemany` или прежние страницы `insertmanyvalues`;
+код вставки порции при этом один и тот же.
 """
 from __future__ import annotations
 
@@ -24,11 +32,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
+from time import perf_counter
 from typing import IO, Any
 
 from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.capture.csv_reader import CHUNK_ROWS, CaptureRowReader
 from app.capture.models import (
@@ -41,6 +50,7 @@ from app.capture.models import (
     decode_unknown_codes,
     encode_unknown_codes,
 )
+from app.config import get_settings
 from db.models import AnalyticGroup, CaptureBatch, CaptureRow
 
 log = logging.getLogger("fin_plan.capture.writer")
@@ -136,7 +146,7 @@ def payload_to_jsonable(payload: CaptureWritePayload) -> dict[str, Any]:
     }
 
 
-async def load_known_group_codes(session: AsyncSession) -> frozenset[str]:
+def load_known_group_codes(session: Session) -> frozenset[str]:
     """Коды зеркала аналитических групп — ТОЛЬКО чтобы раскрыть неизвестные (FR-016).
 
     Отсутствие кода в зеркале не отклоняет строку: захват неизменяем, справочник изменяем,
@@ -144,21 +154,19 @@ async def load_known_group_codes(session: AsyncSession) -> frozenset[str]:
     несвежесть. Блокирующая проверка остаётся на стороне владельца данных, где видны и
     источник, и зеркало.
     """
-    result = await session.execute(select(AnalyticGroup.code))
+    result = session.execute(select(AnalyticGroup.code))
     return frozenset(result.scalars())
 
 
-async def find_capture_version(
-    session: AsyncSession, as_of: datetime, grain: str
-) -> CaptureBatch | None:
-    result = await session.execute(
+def find_capture_version(session: Session, as_of: datetime, grain: str) -> CaptureBatch | None:
+    result = session.execute(
         select(CaptureBatch).where(CaptureBatch.as_of == as_of, CaptureBatch.grain == grain)
     )
     return result.scalar_one_or_none()
 
 
-async def publish_capture(
-    session: AsyncSession,
+def publish_capture(
+    session: Session,
     meta: CaptureMeta,
     rows_stream: IO[bytes],
     *,
@@ -171,17 +179,22 @@ async def publish_capture(
     недельного набора после таймаута стоит доли секунды — а ради него идемпотентность и
     заводилась.
 
+    Выполняется в рабочем потоке роутера над синхронной сессией (`get_capture_session`);
+    механизм вставки порций задаёт движок, здесь он только называется в строке журнала.
+
     Raises:
         CaptureConflictError: на момент и гранулярность уже есть версия с другим
             отпечатком, либо отпечаток тот же, а объявленные характеристики отличаются
             от сохранённых.
         CaptureRejectedError: дефект содержимого; регистр при этом не меняется.
     """
-    existing = await find_capture_version(session, meta.as_of, meta.grain)
+    started = perf_counter()
+    writer_path = get_settings().capture_load_writer
+    existing = find_capture_version(session, meta.as_of, meta.grain)
     if existing is not None:
         return _resolve_existing(existing, meta)
 
-    known_codes = await load_known_group_codes(session)
+    known_codes = load_known_group_codes(session)
     reader = CaptureRowReader(
         rows_stream,
         meta.grain,
@@ -195,15 +208,15 @@ async def publish_capture(
     try:
         batch = CaptureBatch(**build_batch_values(meta, loaded_by=loaded_by))
         session.add(batch)
-        # flush нужен ради capture_id (он же FK строк); refresh — ради `loaded_at`,
-        # которое ставит СУБД, а лениво подгрузить его в async нельзя.
-        await session.flush()
-        await session.refresh(batch)
+        # flush нужен ради capture_id (он же FK строк); refresh — ради `loaded_at`, которое
+        # ставит СУБД: читаем его ЯВНО до коммита, а не ленивой загрузкой после него.
+        session.flush()
+        session.refresh(batch)
         capture_id = batch.capture_id
         loaded_at = batch.loaded_at
 
         for chunk in reader.chunks():
-            await session.execute(
+            session.execute(
                 insert(CaptureRow),
                 [
                     {**row, "capture_id": capture_id, "grain": meta.grain}
@@ -217,17 +230,17 @@ async def publish_capture(
         if unknown_codes:
             # Единственное обновление версии, и оно внутри той же транзакции: список
             # известен лишь после разбора всех строк.
-            await session.execute(
+            session.execute(
                 update(CaptureBatch)
                 .where(CaptureBatch.capture_id == capture_id)
                 .values(unknown_group_codes=encode_unknown_codes(unknown_codes))
             )
-        await session.commit()
+        session.commit()
     except IntegrityError as exc:
         # Гонка: параллельная публикация того же ключа приземлилась между чтением и
         # вставкой. Гарантию даёт UNIQUE(as_of, grain) в СУБД, а не порядок операций здесь.
-        await session.rollback()
-        winner = await find_capture_version(session, meta.as_of, meta.grain)
+        session.rollback()
+        winner = find_capture_version(session, meta.as_of, meta.grain)
         if winner is None:
             # Ошибка целостности пришла НЕ от uq_capture_batch_as_of_grain — значит это не
             # гонка, а рассинхрон схемы или данных. Детали БД (`exc.orig` несёт имя базы,
@@ -242,17 +255,23 @@ async def publish_capture(
             winner.capture_id,
         )
         return _resolve_existing(winner, meta)
-    except Exception:
-        await session.rollback()
+    except Exception as exc:
+        # Отказ пути записи: откат целиком (принцип III), в журнал — путь и класс исключения,
+        # детали — как сегодня, в лог, не в ответ. Автоматической подмены механизма нет.
+        session.rollback()
+        log.warning("Отказ публикации захвата: путь=%s, ошибка=%s", writer_path, type(exc).__name__)
         raise
 
     log.info(
-        "Опубликована версия захвата %s: as_of=%s, grain=%s, строк=%s, неизвестных групп=%s",
+        "Опубликована версия захвата %s: as_of=%s, grain=%s, строк=%s, неизвестных групп=%s, "
+        "путь=%s, длительность=%.3f с",
         capture_id,
         meta.as_of,
         meta.grain,
         reader.row_count,
         len(unknown_codes),
+        writer_path,
+        perf_counter() - started,
     )
     return CaptureAccepted(
         capture_id=capture_id,

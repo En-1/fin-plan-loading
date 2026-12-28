@@ -30,6 +30,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.auth import CurrentUser, RequiredUser
 from app.capture.models import (
@@ -59,7 +61,7 @@ from app.capture.queries import (
 from app.capture.retention import plan_retention, plan_version_deletion
 from app.capture.writer import publish_capture
 from app.config import get_settings
-from db.session import get_session
+from db.session import get_capture_session, get_session
 
 log = logging.getLogger("fin_plan.capture")
 
@@ -185,7 +187,7 @@ async def load_capture(
     request: Request,
     response: Response,
     user: CurrentUser = RequiredUser,
-    session: AsyncSession = Depends(get_session),
+    session: Session = Depends(get_capture_session),
 ) -> dict:
     """Опубликовать версию захвата — одной транзакцией, «всё или ничего».
 
@@ -199,6 +201,9 @@ async def load_capture(
     Форма читается через `async with`: части, ушедшие во временные файлы, закрываются
     детерминированно. Недельный набор — десятки МБ на диске, и полагаться на то, что их
     подберёт сборщик мусора, значит копить временные файлы ночь за ночью.
+
+    Публикация выполняется в рабочем потоке (`run_in_threadpool`) над синхронной сессией
+    захвата: вставка идёт через `fast_executemany` на `pyodbc`, а цикл событий не блокируется.
     """
     async with request.form() as form:
         rows_part = form.get("rows")
@@ -207,8 +212,8 @@ async def load_capture(
         filename = getattr(rows_part, "filename", None)
         try:
             document = parse_capture_meta(meta)
-            result = await publish_capture(
-                session, document, stream, loaded_by=_loaded_by(user)
+            result = await run_in_threadpool(
+                publish_capture, session, document, stream, loaded_by=_loaded_by(user)
             )
         except CaptureRejectedError as exc:
             log.warning(

@@ -69,7 +69,8 @@ before_cursor_execute(conn, cursor, statement, parameters, context, executemany)
 Таблица типов — [research.md R-3](../research.md). Требования:
 
 - длины, точность и масштаб берутся из типа колонки, не из значений первой строки;
-- для `capture_row` список содержит 28 элементов — по числу `?` в выражении;
+- для `capture_row` список содержит 29 элементов — по числу параметров выражения (все колонки,
+  `capture_id` передаётся явно → `SQL_BIGINT`; поправка review S-3 к «28»);
 - на курсоре без `setinputsizes` — no-op; на выражениях не-`capture_row` — no-op.
 
 ## 5. Роутер (`src/app/routers/capture.py`)

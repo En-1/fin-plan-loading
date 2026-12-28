@@ -210,7 +210,7 @@ usage; ruff чист по `scripts/` (если `scripts/` входит в про
   `env -u PYTHONPATH .venv/bin/python -m pytest -q` → `N passed / 0 failed / 0 skipped / 11
   deselected`; состав прироста назвать: `1122 базы + M новых`; `ruff check src tests` чист;
   `cd web && npm test` — фронт не тронут, число по ссылке на заморозку 033/038 (191 pass).
-- [ ] T017 Обновить `tasks.md` (отметить `[x]`) и написать заморозку `docs/handoff/037-freeze.md` по
+- [x] T017 Обновить `tasks.md` (отметить `[x]`) и написать заморозку `docs/handoff/037-freeze.md` по
   шаблону `templates/handoff-template.md` (БАЗА `c033e7f`, SHA, числа, skip по имени, состав
   прироста, «слой pyodbc автотестами не покрыт», uncovered: race в MS SQL, лаг ответа).
   Затем гейты `speckit-verify` + `speckit-review` через `speckit-gate-loop`.

@@ -39,8 +39,8 @@
 (В2 брифа). Переключатель выбирает только механизм вставки строк: флаг движка
 `fast_executemany` (только `mssql+pyodbc`) и событие курсора размеров параметров. Положение
 `insertmanyvalues` идёт через то же ядро — SQLAlchemy 2.0 по умолчанию собирает страницу
-`INSERT … VALUES (…),(…)` с `floor(2099/28)=74` строки (бриф считал ~72 по 29 колонкам;
-параметр 28 — `capture_id` IDENTITY не передаётся; `MSDialect.insertmanyvalues_max_parameters
+`INSERT … VALUES (…),(…)` с `floor(2099/29)=72` строки (29 параметров, включая `capture_id` —
+он передаётся явно, как и строки; поправка review S-3: сначала здесь стояло 28; `MSDialect.insertmanyvalues_max_parameters
 = 2099`, `insertmanyvalues_page_size = 1000`; `sqlalchemy/dialects/mssql/base.py:3024-3039`),
 то есть тот же стейтмент-паттерн, что сегодня.
 
@@ -76,7 +76,8 @@ docs pyodbc.py:306-312: «versionchanged 2.0.9 — fast_executemany … takes ef
 `insertmanyvalues` тот же вызов уходит страницами. Код вставки в ядре — один и тот же.
 
 **Риск.** Проверка — по исходникам и документации, не прогоном: MS SQL на станции нет (В-1).
-`capture_id` — IDENTITY (`_bigint_identity()`), в INSERT не попадает → RETURNING не нужен.
+`capture_id` передаётся в каждой строке явно (не IDENTITY в INSERT — поправка review S-3),
+RETURNING не нужен → `insertmanyvalues` для этой вставки не применяется.
 
 ## R-3. Размеры параметров — событие курсора, SQLAlchemy их не ставит
 
@@ -104,7 +105,9 @@ truncation» на следующих (В4). Патчить внутреннос�
 | `BIT` (`Boolean`) | `SQL_BIT` | contract_type_d, use_flag |
 | `INT` (`Integer`) | `SQL_INTEGER` | row_no |
 
-Итого 28 параметров (29 колонок минус IDENTITY `capture_id`). Длины строк в ридере уже
+Итого 29 параметров — все колонки, включая `capture_id` (`BIGINT` → `SQL_BIGINT`; передаётся явно —
+поправка review S-3: в первом варианте здесь было «28, минус IDENTITY», что код опроверг).
+Длины строк в ридере уже
 проверяются в приложении (`csv_reader.py:18`), поэтому размер по колонке не режет корректные
 данные. Проверка порядка и состава — юнит-тестом с фиктивным курсором (A-5).
 
